@@ -9,6 +9,8 @@ Requiere Git, Docker y Docker Compose.
 ```bash
 git clone --recurse-submodules https://github.com/Mario-Gijon/cretevalleygis.git CreteValleyGIS
 cd CreteValleyGIS
+cp .env.example .env
+# Edit .env and replace the two POSTGIS_*_PASSWORD examples with different random secrets.
 docker compose up --build -d
 ```
 
@@ -17,6 +19,41 @@ Abre el frontend propio en <http://localhost:5177>. QGIS Server se publica local
 La demo QWC2 permanece disponible en <http://localhost:5176/?t=qwc_demo>. Si solo quieres iniciar el frontend propio y QGIS Server, usa `docker compose up --build -d frontend qgis-server`. Vite conserva hot reload. Para ver los registros de este hito: `docker compose logs -f frontend qgis-server qgis-world-data`. Para detener el entorno: `docker compose down`.
 
 El contenedor Vite ejecuta con el UID/GID del host para que los archivos de `Frontend/dist` sigan siendo editables. El valor predeterminado es `1000:1000`; si tu usuario usa otros identificadores, define `HOST_UID` y `HOST_GID` en `.env` antes de arrancar Compose.
+
+## PostgreSQL y PostGIS local
+
+El servicio `postgis` utiliza la imagen oficial `postgis/postgis:18-3.7`, fijada al digest verificado para `linux/amd64`. Su volumen Docker `postgis_data` se monta en `/var/lib/postgresql`; `PGDATA` es `/var/lib/postgresql/18/docker`, dentro de ese volumen según el diseño de PostgreSQL 18. Este volumen es independiente de `qgis_world_data`, que conserva los GeoTIFF, datos Natural Earth y proyectos de QGIS. No borres volúmenes para reiniciar los servicios.
+
+Antes del primer arranque, copia `.env.example` a `.env` si todavía no existe y sustituye los dos valores de ejemplo por secretos aleatorios distintos (por ejemplo, genera cada uno con `openssl rand -hex 32`). El archivo `.env` está ignorado por Git y debe permanecer privado. Compose utiliza las variables `POSTGIS_ADMIN_USER`, `POSTGIS_ADMIN_PASSWORD`, `POSTGIS_APP_PASSWORD` y `POSTGIS_DB`. El administrador de inicialización es propietario de la base y no se pasa al backend. Un script de inicialización crea `cretevalleygis_app` sin superusuario, `CREATEDB`, `CREATEROLE`, propiedad de la base ni privilegios `CREATE` en esquemas. Los privilegios de tablas se definirán en futuras migraciones. El servicio inicializa PostGIS mediante el mecanismo de la imagen en `cretevalleygis` y en la base plantilla `template_postgis` que suministra la propia imagen; crea las extensiones `postgis` y `postgis_topology`. Las tablas `spatial_ref_sys`, `topology.layer` y `topology.topology` son metadatos de esas extensiones, no tablas de negocio. El script local solo configura el rol y el acceso. Las variables de inicialización se aplican únicamente cuando el directorio de datos está vacío: cambiarlas después no altera las credenciales que ya guarda PostgreSQL.
+
+El contenedor de base solo pertenece a la red interna `postgis-private`, sin puerto publicado. Su subred local predeterminada es `10.254.240.0/24` (`POSTGIS_NETWORK_SUBNET`); cámbiala en `.env` si se solapa con otra red del equipo. FastAPI conserva la red Compose habitual para QGIS y se conecta además a la red privada mediante `postgis:5432`. El frontend y QWC2 no pertenecen a esa red. La conexión del backend usa exclusivamente el rol de aplicación y Psycopg 3.3.9; PostgreSQL es opcional para el arranque y para las funcionalidades GIS actuales.
+
+```bash
+docker compose up --build -d postgis backend
+docker compose ps
+curl -i http://localhost:7200/health
+curl -i http://localhost:7200/health/database
+docker compose exec postgis psql -U cretevalleygis_admin -d cretevalleygis -c 'SELECT version(), PostGIS_Full_Version(), current_database(), current_user;'
+```
+
+`/health` conserva su contrato y comprueba el almacenamiento de terreno del backend. El healthcheck Docker de PostGIS con `pg_isready` solo indica que el servidor acepta conexiones. `/health/database` comprueba aparte la autenticación de la aplicación, la identidad esperada y que `PostGIS_Full_Version()` puede ejecutarse; responde `200` cuando ambos servicios están disponibles y `503` con estados públicos genéricos si falla alguna comprobación. El backend no espera a PostGIS durante el arranque y la falta de base no desactiva otras rutas GIS.
+
+Para diagnóstico se pueden consultar `docker compose logs postgis backend` y `docker compose exec postgis psql -U cretevalleygis_admin -d cretevalleygis`. Para verificar la ruta efectiva de almacenamiento usa `SHOW data_directory;`. Una copia lógica básica se puede guardar fuera del repositorio con `docker compose exec -T postgis pg_dump -U cretevalleygis_admin -d cretevalleygis -Fc > cretevalleygis.dump`. Ese archivo no incluye el volumen `qgis_world_data` ni los roles globales; protégelo como información privada y no lo añadas a Git.
+
+El puerto PostgreSQL no se expone por defecto. Para usar DBeaver localmente, añade temporalmente un override Compose como el siguiente y levanta el servicio con ambos archivos; mantén el binding en loopback:
+
+```yaml
+services:
+  postgis:
+    ports:
+      - "127.0.0.1:5432:5432"
+```
+
+```bash
+docker compose -f compose.yaml -f compose.local-db.yaml up -d postgis
+```
+
+Este hito incorpora solamente la infraestructura, la conexión opcional del backend y comprobaciones espaciales; no crea tablas de negocio ni persiste geometrías, alternativas o análisis.
 
 ## Mapas base y datos de análisis
 

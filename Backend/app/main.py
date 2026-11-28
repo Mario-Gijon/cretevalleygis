@@ -20,6 +20,7 @@ from fastapi import FastAPI, HTTPException, Query, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from osgeo import gdal
+from app.database import check_database
 
 from terrain_request import (
     MAX_BBOX_SPAN_DEGREES,
@@ -1315,6 +1316,22 @@ def health() -> dict[str, str]:
     if not REGION_ROOT.is_dir() or not os.access(REGION_ROOT, os.W_OK):
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="terrain storage is not writable")
     return {"status": "ok", "terrain_storage": "available"}
+
+
+@app.get("/health/database")
+async def database_health() -> dict[str, str]:
+    health_state = await check_database()
+    if health_state.postgresql_available and health_state.postgis_available:
+        return {"status": "ok", "postgresql": "available", "postgis": "available"}
+
+    raise HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail={
+            "status": "unavailable",
+            "postgresql": "available" if health_state.postgresql_available else "unavailable",
+            "postgis": "available" if health_state.postgis_available else "unavailable",
+        },
+    )
 
 
 @app.get("/api/search/places")
