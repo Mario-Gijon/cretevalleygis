@@ -24,7 +24,7 @@ El contenedor Vite ejecuta con el UID/GID del host para que los archivos de `Fro
 
 El servicio `postgis` utiliza la imagen oficial `postgis/postgis:18-3.7`, fijada al digest verificado para `linux/amd64`. Su volumen Docker `postgis_data` se monta en `/var/lib/postgresql`; `PGDATA` es `/var/lib/postgresql/18/docker`, dentro de ese volumen según el diseño de PostgreSQL 18. Este volumen es independiente de `qgis_world_data`, que conserva los GeoTIFF, datos Natural Earth y proyectos de QGIS. No borres volúmenes para reiniciar los servicios.
 
-Antes del primer arranque, copia `.env.example` a `.env` si todavía no existe y sustituye los dos valores de ejemplo por secretos aleatorios distintos (por ejemplo, genera cada uno con `openssl rand -hex 32`). El archivo `.env` está ignorado por Git y debe permanecer privado. Compose utiliza las variables `POSTGIS_ADMIN_USER`, `POSTGIS_ADMIN_PASSWORD`, `POSTGIS_APP_PASSWORD` y `POSTGIS_DB`. El administrador de inicialización es propietario de la base y no se pasa al backend. Un script de inicialización crea `cretevalleygis_app` sin superusuario, `CREATEDB`, `CREATEROLE`, propiedad de la base ni privilegios `CREATE` en esquemas. Los privilegios de tablas se definirán en futuras migraciones. El servicio inicializa PostGIS mediante el mecanismo de la imagen en `cretevalleygis` y en la base plantilla `template_postgis` que suministra la propia imagen; crea las extensiones `postgis` y `postgis_topology`. Las tablas `spatial_ref_sys`, `topology.layer` y `topology.topology` son metadatos de esas extensiones, no tablas de negocio. El script local solo configura el rol y el acceso. Las variables de inicialización se aplican únicamente cuando el directorio de datos está vacío: cambiarlas después no altera las credenciales que ya guarda PostgreSQL.
+Antes del primer arranque, copia `.env.example` a `.env` si todavía no existe y sustituye los dos valores de ejemplo por secretos aleatorios distintos (por ejemplo, genera cada uno con `openssl rand -hex 32`). El archivo `.env` está ignorado por Git y debe permanecer privado. Compose utiliza las variables `POSTGIS_ADMIN_USER`, `POSTGIS_ADMIN_PASSWORD`, `POSTGIS_APP_PASSWORD` y `POSTGIS_DB`. El administrador de inicialización es propietario de la base y no se pasa al backend. Un script de inicialización crea `cretevalleygis_app` sin superusuario, `CREATEDB`, `CREATEROLE`, propiedad de la base ni privilegios `CREATE` en esquemas. Las tablas de negocio se crean mediante migraciones explícitas ejecutadas por separado con el perfil administrativo. La imagen instala `postgis` y `postgis_topology` en la base configurada `cretevalleygis`. Las tablas `spatial_ref_sys`, `topology.layer` y `topology.topology` son metadatos de esas extensiones, no tablas de negocio. El script local solo configura el rol y el acceso. Las variables de inicialización se aplican únicamente cuando el directorio de datos está vacío: cambiarlas después no altera las credenciales que ya guarda PostgreSQL.
 
 El contenedor de base solo pertenece a la red interna `postgis-private`, sin puerto publicado. Su subred local predeterminada es `10.254.240.0/24` (`POSTGIS_NETWORK_SUBNET`); cámbiala en `.env` si se solapa con otra red del equipo. FastAPI conserva la red Compose habitual para QGIS y se conecta además a la red privada mediante `postgis:5432`. El frontend y QWC2 no pertenecen a esa red. La conexión del backend usa exclusivamente el rol de aplicación y Psycopg 3.3.9; PostgreSQL es opcional para el arranque y para las funcionalidades GIS actuales.
 
@@ -38,7 +38,7 @@ docker compose exec postgis psql -U cretevalleygis_admin -d cretevalleygis -c 'S
 
 `/health` conserva su contrato y comprueba el almacenamiento de terreno del backend. El healthcheck Docker de PostGIS con `pg_isready` solo indica que el servidor acepta conexiones. `/health/database` comprueba aparte la autenticación de la aplicación, la identidad esperada y que `PostGIS_Full_Version()` puede ejecutarse; responde `200` cuando ambos servicios están disponibles y `503` con estados públicos genéricos si falla alguna comprobación. El backend no espera a PostGIS durante el arranque y la falta de base no desactiva otras rutas GIS.
 
-Para diagnóstico se pueden consultar `docker compose logs postgis backend` y `docker compose exec postgis psql -U cretevalleygis_admin -d cretevalleygis`. Para verificar la ruta efectiva de almacenamiento usa `SHOW data_directory;`. Una copia lógica básica se puede guardar fuera del repositorio con `docker compose exec -T postgis pg_dump -U cretevalleygis_admin -d cretevalleygis -Fc > cretevalleygis.dump`. Ese archivo no incluye el volumen `qgis_world_data` ni los roles globales; protégelo como información privada y no lo añadas a Git.
+Para diagnóstico se pueden consultar `docker compose logs postgis backend` y `docker compose exec postgis psql -U cretevalleygis_admin -d cretevalleygis`. Para verificar la ruta efectiva de almacenamiento usa `SHOW data_directory;`. Una copia lógica básica se puede guardar fuera del repositorio con `docker compose exec -T postgis pg_dump -U cretevalleygis_admin -d cretevalleygis -Fc > /secure/location/cretevalleygis.dump`. Ese archivo no incluye el volumen `qgis_world_data` ni los roles globales; protégelo como información privada y no lo añadas a Git.
 
 El puerto PostgreSQL no se expone por defecto. Para usar DBeaver localmente, añade temporalmente un override Compose como el siguiente y levanta el servicio con ambos archivos; mantén el binding en loopback:
 
@@ -53,7 +53,72 @@ services:
 docker compose -f compose.yaml -f compose.local-db.yaml up -d postgis
 ```
 
-Este hito incorpora solamente la infraestructura, la conexión opcional del backend y comprobaciones espaciales; no crea tablas de negocio ni persiste geometrías, alternativas o análisis.
+### Modelo GIS inicial y migraciones
+
+Las migraciones viven en `Backend/migrations/` y se gestionan con Alembic 1.20.1 y SQLAlchemy 2.1.9. La revisión inicial `0001_projects_geometries` crea el esquema `gis`, sin habilitar ni mover extensiones PostGIS. Alembic se ejecuta únicamente bajo demanda como servicio `db-migrate` del perfil `migrations`; el backend normal no recibe las credenciales administrativas ni aplica DDL al arrancar. Las dependencias son compatibles con Python 3.12 del contenedor. Consulta el [tutorial oficial de Alembic](https://alembic.sqlalchemy.org/en/latest/tutorial.html) y las [versiones soportadas de SQLAlchemy](https://www.sqlalchemy.org/download.html).
+
+```mermaid
+erDiagram
+    projects ||--o{ geometries : contains
+    projects {
+        uuid id PK
+        varchar name
+        varchar description
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    geometries {
+        uuid id PK
+        uuid project_id FK
+        varchar name
+        geometry geometry
+        integer geometry_revision
+        timestamptz created_at
+        timestamptz updated_at
+    }
+```
+
+`gis.projects` contiene proyectos y `gis.geometries` sus entidades geográficas. Ambos usan UUID generados por PostgreSQL, nombres no vacíos y marcas temporales con zona horaria. No hay datos de demostración. La FK de `project_id` es obligatoria y `ON DELETE RESTRICT`; primero habrá que implementar una operación de eliminación explícita en un hito posterior.
+
+La geometría es `geometry(Geometry,4326)` 2D y admite únicamente `Point`, `LineString`, `Polygon` y `MultiPolygon`. Restricciones PostGIS exigen SRID 4326, no vacío, validez topológica, coordenadas finitas dentro de longitud/latitud válidas y tipo permitido. No se reparan ni simplifican geometrías automáticamente; se conservan huecos y componentes separados. Los índices son B-tree en `project_id` y GiST en `geometry`. Las consultas futuras deben filtrar con funciones indexables, por ejemplo `ST_Intersects(geometry, ST_MakeEnvelope(..., 4326))`, y deben comprobar sus planes con `EXPLAIN`; una tabla pequeña puede usar legítimamente un escaneo secuencial.
+
+`geometry_revision` comienza en 1 y un trigger compara EWKB exacto para incrementarlo solo si cambia la representación geométrica. Renombrar no incrementa la revisión. La revisión local de OpenLayers es independiente; todavía no hay sincronización del frontend, historial geométrico ni invalidación persistente de análisis. Las mediciones y los resultados analíticos no se almacenan en estas tablas.
+
+El rol de migración es el administrador local y se inyecta solo en el servicio one-shot del perfil `migrations`. `cretevalleygis_app` no es propietario de ninguna tabla y recibe `USAGE` del esquema más `SELECT`, `DELETE` y permisos de `INSERT`/`UPDATE` por columna para los campos de negocio; no puede modificar UUID, marcas temporales, revisión, DDL, extensiones ni `public.alembic_version`. Estos privilegios son de infraestructura y no implementan autorización de usuarios por proyecto.
+
+Comandos administrativos (requieren `.env` local y PostGIS activo):
+
+```bash
+# Revisar la revisión aplicada, exigir que esté al día y consultar el historial.
+docker compose --profile migrations run --rm db-migrate current
+docker compose --profile migrations run --rm db-migrate current --check-heads
+docker compose --profile migrations run --rm db-migrate history --verbose
+docker compose --profile migrations run --rm db-migrate heads
+
+# Crear un archivo de revisión vacío para añadir DDL escrito y revisado a mano.
+docker compose --profile migrations run --rm db-migrate revision -m "describe schema change"
+
+# Aplicar todas las migraciones pendientes de forma explícita.
+docker compose --profile migrations run --rm db-migrate upgrade head
+```
+
+Antes de futuras migraciones, guarda un `pg_dump -Fc` en almacenamiento privado fuera del repositorio, comprueba que el archivo es legible y prueba su restauración en una base aislada. No uses `docker compose down -v` ni elimines `postgis_data`. En pruebas aisladas, `downgrade -1` revierte la revisión inicial; no ejecutes ese downgrade contra la base persistente. La suite `Backend/tests/test_spatial_schema.py` usa el rol de aplicación, una transacción revertida y una base desechable seleccionada con `SCHEMA_TEST_DATABASE`.
+
+Para repetir esa prueba local, crea una base desechable desde `template1`, instala allí las extensiones y concede conexión al rol de aplicación. Sustituye el nombre de ejemplo por un identificador único; elimínala al terminar:
+
+```bash
+docker compose exec postgis createdb -U cretevalleygis_admin --owner=cretevalleygis_admin --template=template1 cretevalleygis_test
+docker compose exec postgis psql -U cretevalleygis_admin -d cretevalleygis_test -c 'CREATE EXTENSION postgis; CREATE EXTENSION postgis_topology;'
+docker compose exec postgis psql -U cretevalleygis_admin -d postgres -c 'GRANT CONNECT ON DATABASE cretevalleygis_test TO cretevalleygis_app;'
+docker compose --profile migrations run --rm -e MIGRATIONS_DATABASE_NAME=cretevalleygis_test db-migrate upgrade head
+docker compose run --rm --no-deps -v "$PWD/Backend/tests:/app/tests:ro" -e SCHEMA_TEST_DATABASE=cretevalleygis_test backend /opt/backend-venv/bin/python -m unittest -v /app/tests/test_spatial_schema.py
+docker compose --profile migrations run --rm -e MIGRATIONS_DATABASE_NAME=cretevalleygis_test db-migrate downgrade -1
+docker compose exec postgis dropdb -U cretevalleygis_admin cretevalleygis_test
+```
+
+El esquema prepara la persistencia futura, pero todavía no hay endpoints CRUD, autenticación ni integración de persistencia desde el frontend. Almacenamiento en EPSG:4326 no significa que todas las operaciones GIS sean válidas en regiones polares o a través del antimeridiano: las proyecciones locales de análisis existentes tienen límites propios. El esquema no impone los límites de teselas Copernicus a todas las geometrías.
+
+Posibles relaciones futuras, aún no implementadas: vincular un proyecto a una decisión del DSS cuando se defina su identificador externo; marcar explícitamente una geometría como alternativa en una relación funcional; vincular análisis a `geometry_id` y `geometry_revision`; asociar resultados de criterios con análisis y procedencia; y añadir catálogos de capas, usuarios y permisos. Un polígono no se considera automáticamente una alternativa y las tablas no almacenan todavía resultados ni procedencias analíticas.
 
 ## Mapas base y datos de análisis
 

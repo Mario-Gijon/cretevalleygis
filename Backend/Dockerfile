@@ -10,6 +10,8 @@ RUN apt-get update \
     && /opt/backend-venv/bin/pip install --no-cache-dir -r /app/requirements.txt
 
 COPY app /app/app
+COPY alembic.ini /app/alembic.ini
+COPY migrations /app/migrations
 
 ENV PYTHONPATH=/app:/io/scripts \
     QGIS_PREFIX_PATH=/usr \

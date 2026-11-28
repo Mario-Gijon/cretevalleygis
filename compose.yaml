@@ -98,6 +98,30 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  db-migrate:
+    image: cretevalleygis-backend
+    build:
+      context: ./Backend
+      dockerfile: Dockerfile
+    profiles: ["migrations"]
+    entrypoint: ["/opt/backend-venv/bin/alembic", "-c", "/app/alembic.ini"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      MIGRATIONS_DATABASE_HOST: postgis
+      MIGRATIONS_DATABASE_PORT: "5432"
+      MIGRATIONS_DATABASE_NAME: ${POSTGIS_DB:-cretevalleygis}
+      MIGRATIONS_DATABASE_USER: ${POSTGIS_ADMIN_USER:-cretevalleygis_admin}
+      MIGRATIONS_DATABASE_PASSWORD: ${POSTGIS_ADMIN_PASSWORD:?Set POSTGIS_ADMIN_PASSWORD in the ignored local .env file}
+    depends_on:
+      postgis:
+        condition: service_healthy
+    networks:
+      - postgis-private
+    volumes:
+      - ./Backend/migrations:/app/migrations
+    cpus: "1.0"
+    mem_limit: 512m
+
   postgis:
     image: postgis/postgis:18-3.7@sha256:b657d1bae01b38faa865776fd57caf91b64b2a62d5ef38ba048aca081df21f3a
     environment:
