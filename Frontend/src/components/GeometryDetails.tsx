@@ -8,6 +8,7 @@ import { GeometryBufferControl } from "@/components/GeometryBufferControl";
 import { TerrainAnalysisPanel } from "@/components/TerrainAnalysisPanel";
 import type { AreaAnalysisState } from "@/lib/terrain-analysis";
 import { formatArea, formatCoordinate, formatDistance } from "@/lib/geometry-metrics";
+import type { ReactNode } from "react";
 
 type GeometryDetailsProps = {
   element: SelectedElementInfo;
@@ -27,9 +28,10 @@ type GeometryDetailsProps = {
   onGenerateBuffer: (distanceMeters: number) => void;
   onConfirmBuffer: (name: string) => void;
   onCancelBuffer: () => void;
+  persistenceActions?: ReactNode;
 };
 
-export function GeometryDetails({ element, analysis, batchBusy = false, elevationProfile, bufferState, bufferGeometry, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onResumeAnalysis, onViewTerrainModel, onRename, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer }: GeometryDetailsProps) {
+export function GeometryDetails({ element, analysis, batchBusy = false, elevationProfile, bufferState, bufferGeometry, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onResumeAnalysis, onViewTerrainModel, onRename, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
   const [name, setName] = useState(element?.name ?? "");
 
   useEffect(() => setName(element?.name ?? ""), [element?.id, element?.name]);
@@ -74,6 +76,7 @@ export function GeometryDetails({ element, analysis, batchBusy = false, elevatio
           if (event.key === "Escape") setName(element.name);
         }}
       />
+      {persistenceActions}
 
       <dl className="geometry-metrics-list">
         {value.kind === "Point" && (

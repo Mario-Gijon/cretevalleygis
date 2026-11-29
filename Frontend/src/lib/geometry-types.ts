@@ -1,7 +1,13 @@
-import type { GeoJSONMultiPolygon, GeoJSONPolygon } from "ol/format/GeoJSON.js";
+import type {
+  GeoJSONLineString,
+  GeoJSONMultiPolygon,
+  GeoJSONPoint,
+  GeoJSONPolygon,
+} from "ol/format/GeoJSON.js";
 
 /** The stored GeoJSON/OpenLayers type, independent of its functional role. */
 export type DrawingGeometryType = "Point" | "LineString" | "Polygon" | "MultiPolygon";
+export type GeoJSONDrawingGeometry = GeoJSONPoint | GeoJSONLineString | GeoJSONPolygon | GeoJSONMultiPolygon;
 export type SurfaceGeometryType = Extract<DrawingGeometryType, "Polygon" | "MultiPolygon">;
 export type GeoJSONSurfaceGeometry = GeoJSONPolygon | GeoJSONMultiPolygon;
 

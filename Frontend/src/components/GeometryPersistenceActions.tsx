@@ -1,0 +1,62 @@
+import { AlertTriangle, Check, Cloud, LoaderCircle, RefreshCw, Save, Server, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import type { PersistenceView } from "@/hooks/useGeometryPersistence";
+import type { StoredGeometry } from "@/lib/projects-api";
+
+type GeometryPersistenceActionsProps = {
+  state: PersistenceView;
+  persistent: boolean;
+  onSave: () => void;
+  onReconcile: () => void;
+  onUseRemote: () => void;
+  onKeepLocal: () => void;
+  onSaveAsNew: () => void;
+  onRetryUncertain: () => void;
+  onRetryDelete: () => void;
+  onConfirmRemoteDelete: () => void;
+  onAssociateCandidate: (candidate: StoredGeometry) => void;
+  onRemoveLocal: () => void;
+};
+
+export function GeometryPersistenceActions({ state, persistent, onSave, onReconcile, onUseRemote, onKeepLocal, onSaveAsNew, onRetryUncertain, onRetryDelete, onConfirmRemoteDelete, onAssociateCandidate, onRemoveLocal }: GeometryPersistenceActionsProps) {
+  const issue = state.issue;
+  return (
+    <div className={`geometry-persistence geometry-persistence--${state.busy ? "busy" : state.dirty ? "pending" : "saved"}`}>
+      <div className="geometry-persistence-status" role="status">
+        {state.busy ? <LoaderCircle size={13} className="spinner" aria-hidden="true" /> : persistent ? <Server size={13} aria-hidden="true" /> : <Cloud size={13} aria-hidden="true" />}
+        <span>{state.label}</span>
+      </div>
+      {persistent && !state.busy && state.dirty && !issue && (
+        <Button variant="outline" size="small" onClick={onSave}><Save size={13} /> Guardar</Button>
+      )}
+      {issue && <p className="geometry-persistence-message" role="alert"><AlertTriangle size={13} /> {issue.message}</p>}
+      {issue?.kind === "error" && persistent && <Button variant="outline" size="small" onClick={onSave}><RefreshCw size={13} /> Reintentar</Button>}
+      {(issue?.kind === "uncertain-create" || issue?.kind === "uncertain-update" || issue?.kind === "uncertain-delete") && (
+        <div className="geometry-persistence-actions">
+          <Button variant="outline" size="small" onClick={onReconcile}><RefreshCw size={13} /> Consultar servidor</Button>
+          {issue.kind === "uncertain-create" && <Button variant="ghost" size="small" onClick={onRetryUncertain}><AlertTriangle size={13} /> Reintentar con posible duplicado</Button>}
+          {issue.kind === "uncertain-delete" && <Button variant="ghost" size="small" onClick={onRetryDelete}><AlertTriangle size={13} /> Reintentar eliminación</Button>}
+          {issue.kind === "uncertain-create" && issue.candidates?.map((candidate) => (
+            <Button key={candidate.id} variant="ghost" size="small" onClick={() => onAssociateCandidate(candidate)}><Check size={13} /> Asociar «{candidate.name}»</Button>
+          ))}
+        </div>
+      )}
+      {issue?.kind === "conflict" && issue.remote && (
+        <div className="geometry-persistence-actions">
+          <Button variant="outline" size="small" onClick={onUseRemote}><RefreshCw size={13} /> Cargar versión del servidor</Button>
+          <Button variant="ghost" size="small" onClick={onKeepLocal}><Save size={13} /> Conservar mis cambios y volver a guardar</Button>
+        </div>
+      )}
+      {issue?.kind === "conflict" && !issue.remote && <Button variant="outline" size="small" onClick={onReconcile}><RefreshCw size={13} /> Consultar versión actual</Button>}
+      {issue?.kind === "delete-conflict" && issue.remote && <div className="geometry-persistence-actions">
+        <Button variant="outline" size="small" onClick={onConfirmRemoteDelete}><X size={13} /> Eliminar versión actual</Button>
+        <Button variant="ghost" size="small" onClick={onUseRemote}><RefreshCw size={13} /> Cargar y conservar la versión del servidor</Button>
+      </div>}
+      {issue?.kind === "delete-conflict" && !issue.remote && <Button variant="outline" size="small" onClick={onReconcile}><RefreshCw size={13} /> Consultar versión actual</Button>}
+      {issue?.kind === "remote-missing" && persistent && <div className="geometry-persistence-actions">
+        <Button variant="outline" size="small" onClick={onSaveAsNew}><Save size={13} /> Guardar como nuevo elemento</Button>
+        <Button variant="ghost" size="small" onClick={onRemoveLocal}><X size={13} /> Quitar del mapa</Button>
+      </div>}
+    </div>
+  );
+}

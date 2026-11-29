@@ -102,6 +102,8 @@ def _check_if_match(value: str | None, row: dict[str, Any]) -> None:
 
 def _db_http_error(error: psycopg.Error) -> HTTPException:
     code = error.sqlstate or ""
+    if code in {"3F000", "42P01"}:
+        return HTTPException(status_code=503, detail="GIS persistence is not prepared yet. Contact the administrator.")
     if code.startswith("22") or code in {"23502", "23514"}:
         return HTTPException(status_code=422, detail="The submitted data violates the GIS storage contract.")
     if code == "23503":

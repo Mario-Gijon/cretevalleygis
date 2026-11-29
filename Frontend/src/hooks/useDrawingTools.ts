@@ -26,7 +26,7 @@ import Stroke from "ol/style/Stroke.js";
 import Style from "ol/style/Style.js";
 import GeoJSON, { type GeoJSONLineString, type GeoJSONPoint } from "ol/format/GeoJSON.js";
 import { getGeometryInfo, getMeasurementResult, type GeometryInfo, type MeasurementResult } from "@/lib/geometry-metrics";
-import { isSurfaceGeometryType, type DrawingGeometryType, type GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
+import { isSurfaceGeometryType, type DrawingGeometryType, type GeoJSONDrawingGeometry, type GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
 
 export type DrawingTool = "navigate" | "point" | "line" | "polygon" | "select" | "modify";
 export type MeasurementTool = "measure-distance" | "measure-area";
@@ -620,6 +620,71 @@ export function useDrawingTools() {
     return id;
   }, [refreshElements, refreshSelection, source]);
 
+  const clearWorkspace = useCallback(() => {
+    const activeTool = activeToolRef.current;
+    if (isDrawTool(activeTool)) drawInteractionsRef.current[activeTool]?.abortDrawing();
+    if (isMeasurementTool(activeTool)) measurementInteractionsRef.current[activeTool]?.abortDrawing();
+    setActiveTool("navigate");
+    selectedFeaturesRef.current?.clear();
+    source.clear();
+    measurementSource.clear();
+    setMeasurementResult(null);
+    setTraceContextMenu(null);
+    refreshElements();
+    refreshSelection();
+  }, [measurementSource, refreshElements, refreshSelection, setActiveTool, source]);
+
+  const replaceElementsFromGeoJSON = useCallback((items: Array<{ name: string; geometry: GeoJSONDrawingGeometry }>) => {
+    const projection = mapRef.current?.getView().getProjection() ?? "EPSG:3857";
+    const features: Feature<Geometry>[] = items.map(({ name, geometry: geoJson }) => {
+      const geometry = geoJsonFormat.readGeometry(geoJson, {
+        dataProjection: "EPSG:4326",
+        featureProjection: projection,
+      });
+      if (!geometry) throw new Error("El proyecto contiene una geometría vacía.");
+      const geometryType = geometry.getType() as DrawingGeometry;
+      if (!["Point", "LineString", "Polygon", "MultiPolygon"].includes(geometryType)) {
+        throw new Error("El proyecto contiene una geometría no compatible.");
+      }
+      const feature = new Feature<Geometry>({ geometry });
+      feature.setId(`drawing-${nextIdRef.current++}`);
+      feature.set("name", name);
+      countsRef.current[geometryType] += 1;
+      return feature;
+    });
+
+    selectedFeaturesRef.current?.clear();
+    source.clear();
+    source.addFeatures(features);
+    measurementSource.clear();
+    setMeasurementResult(null);
+    setActiveTool("navigate");
+    refreshElements();
+    refreshSelection();
+    return features.map((feature) => ({
+      localId: String(feature.getId()),
+      geometryRevision: feature.getGeometry()?.getRevision() ?? 0,
+    }));
+  }, [measurementSource, refreshElements, refreshSelection, setActiveTool, source]);
+
+  const replaceElementFromGeoJSON = useCallback((localId: string, geoJson: GeoJSONDrawingGeometry, name?: string): number | false => {
+    const feature = source.getFeatureById(localId) as Feature<Geometry> | null;
+    if (!feature) return false;
+    const projection = mapRef.current?.getView().getProjection() ?? "EPSG:3857";
+    const previousRevision = feature.getGeometry()?.getRevision() ?? 0;
+    const geometry = geoJsonFormat.readGeometry(geoJson, {
+      dataProjection: "EPSG:4326",
+      featureProjection: projection,
+    });
+    if (!geometry) return false;
+    while (geometry.getRevision() <= previousRevision) geometry.changed();
+    feature.setGeometry(geometry);
+    if (name !== undefined) feature.set("name", name);
+    refreshElements();
+    refreshSelection();
+    return geometry.getRevision();
+  }, [refreshElements, refreshSelection, source]);
+
   return {
     layer,
     measurementLayer,
@@ -647,5 +712,8 @@ export function useDrawingTools() {
     deleteElement,
     renameElement,
     addSurfaceGeometryFromGeoJSON,
+    clearWorkspace,
+    replaceElementsFromGeoJSON,
+    replaceElementFromGeoJSON,
   };
 }

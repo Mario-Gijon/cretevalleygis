@@ -3,6 +3,9 @@ import { Check, Ellipsis, GitCompareArrows, MapPin, Pencil, Pentagon, Route, Sca
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { formatArea, formatCoordinate, formatDistance } from "@/lib/geometry-metrics";
 import { isSurfaceGeometryType } from "@/lib/geometry-types";
+import type { PersistenceView } from "@/hooks/useGeometryPersistence";
+import type { StoredGeometry } from "@/lib/projects-api";
+import { GeometryPersistenceActions } from "@/components/GeometryPersistenceActions";
 
 type DrawnElementsListProps = {
   elements: DrawnElement[];
@@ -13,6 +16,18 @@ type DrawnElementsListProps = {
   onDelete: (id: string) => void;
   onCompare: () => void;
   onGeometryOperations: () => void;
+  activeProjectId?: string | null;
+  persistenceFor?: (element: DrawnElement) => PersistenceView;
+  onSave?: (element: DrawnElement) => void;
+  onReconcile?: (element: DrawnElement) => void;
+  onUseRemote?: (element: DrawnElement) => void;
+  onKeepLocal?: (element: DrawnElement) => void;
+  onSaveAsNew?: (element: DrawnElement) => void;
+  onRetryUncertain?: (element: DrawnElement) => void;
+  onRetryDelete?: (element: DrawnElement) => void;
+  onConfirmRemoteDelete?: (element: DrawnElement) => void;
+  onAssociateCandidate?: (element: DrawnElement, candidate: StoredGeometry) => void;
+  onRemoveLocal?: (element: DrawnElement) => void;
 };
 
 const geometryLabels = {
@@ -22,7 +37,7 @@ const geometryLabels = {
   MultiPolygon: "Área compuesta",
 } as const;
 
-export function DrawnElementsList({ elements, selectedIds, previewsAvailable = true, onFocus, onRename, onDelete, onCompare, onGeometryOperations }: DrawnElementsListProps) {
+export function DrawnElementsList({ elements, selectedIds, previewsAvailable = true, onFocus, onRename, onDelete, onCompare, onGeometryOperations, activeProjectId = null, persistenceFor, onSave, onReconcile, onUseRemote, onKeepLocal, onSaveAsNew, onRetryUncertain, onRetryDelete, onConfirmRemoteDelete, onAssociateCandidate, onRemoveLocal }: DrawnElementsListProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const polygonCount = elements.filter((element) => isSurfaceGeometryType(element.geometryType)).length;
@@ -71,6 +86,22 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
                   : null;
             return (
               <li className="drawn-element-card" key={element.id}>
+                {persistenceFor && (
+                  <GeometryPersistenceActions
+                    state={persistenceFor(element)}
+                    persistent={Boolean(activeProjectId)}
+                    onSave={() => onSave?.(element)}
+                    onReconcile={() => onReconcile?.(element)}
+                    onUseRemote={() => onUseRemote?.(element)}
+                    onKeepLocal={() => onKeepLocal?.(element)}
+                    onSaveAsNew={() => onSaveAsNew?.(element)}
+                    onRetryUncertain={() => onRetryUncertain?.(element)}
+                    onRetryDelete={() => onRetryDelete?.(element)}
+                    onConfirmRemoteDelete={() => onConfirmRemoteDelete?.(element)}
+                    onAssociateCandidate={(candidate) => onAssociateCandidate?.(element, candidate)}
+                    onRemoveLocal={() => onRemoveLocal?.(element)}
+                  />
+                )}
                 {editingId === element.id ? (
                   <form
                     className="drawn-element-rename"
