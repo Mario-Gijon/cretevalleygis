@@ -38,6 +38,7 @@ import {
 import { DrawnElementsList } from "@/components/DrawnElementsList";
 import { GeometryDetails } from "@/components/GeometryDetails";
 import { ProjectWorkspaceControl } from "@/components/ProjectWorkspaceControl";
+import { ProjectManagerDialog } from "@/components/ProjectManagerDialog";
 import { GeometryPersistenceActions } from "@/components/GeometryPersistenceActions";
 import { ProjectSwitchDialog } from "@/components/ProjectSwitchDialog";
 import { GeometryOperationsPanel } from "@/components/GeometryOperationsPanel";
@@ -59,12 +60,14 @@ import { usePointInspector } from "@/hooks/usePointInspector";
 import { usePlaceSearchMarker } from "@/hooks/usePlaceSearchMarker";
 import { useTerrainAnalysis } from "@/hooks/useTerrainAnalysis";
 import { isSurfaceGeometryType } from "@/lib/geometry-types";
-import { isGeometryRepresentableInWebMercator, loadProject } from "@/lib/projects-api";
+import { getProject, isGeometryRepresentableInWebMercator, loadProject, PersistenceApiError, type GISProject } from "@/lib/projects-api";
 import { savePendingSequentially } from "@/lib/project-switch-saves";
 import { OBJECTIVE_CRITERIA } from "@/lib/objective-criteria";
 import { CRETE_CENTER } from "@/lib/map-config";
 import type { SearchSelection } from "@/lib/place-search";
 import { formatCoordinate } from "@/lib/geometry-metrics";
+import { workspaceFitExtent } from "@/lib/workspace-extent";
+import type { GeoJSONDrawingGeometry } from "@/lib/geometry-types";
 import {
   DEFAULT_OVERLAY_VISIBILITY,
   GEOGRAPHIC_OVERLAYS,
@@ -205,6 +208,8 @@ export default function App() {
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [geometryOperationsOpen, setGeometryOperationsOpen] = useState(false);
   const [projectLoadBusy, setProjectLoadBusy] = useState(false);
+  const [projectManagerOpen, setProjectManagerOpen] = useState(false);
+  const [workspaceFitMessage, setWorkspaceFitMessage] = useState<string | null>(null);
   const [projectActionError, setProjectActionError] = useState<string | null>(null);
   const [missingSavedProject, setMissingSavedProject] = useState(false);
   const [projectSwitchRequest, setProjectSwitchRequest] = useState<{ id: string | null; reload: boolean; requestId: number } | null>(null);
@@ -345,6 +350,58 @@ export default function App() {
     setTerrainCamera(camera);
     setTerrainNavigationRevision((revision) => revision + 1);
   }, []);
+
+  const fitWorkspaceGeometries = useCallback(() => {
+    const geometries = drawingTools.elements
+      .map((element) => element.geoJsonPoint ?? element.geoJsonLineString ?? element.geoJsonGeometry)
+      .filter((geometry): geometry is GeoJSONDrawingGeometry => geometry !== undefined);
+    const fit = workspaceFitExtent(geometries);
+    if (fit.kind === "empty") {
+      setWorkspaceFitMessage("Este espacio de trabajo no contiene geometrías para encuadrar.");
+      return;
+    }
+    if (fit.kind === "antimeridian") {
+      setWorkspaceFitMessage("No se puede encuadrar con precisión una geometría que cruza el antimeridiano.");
+      return;
+    }
+    if (fit.kind === "global") {
+      setWorkspaceFitMessage("La extensión abarca más de medio mundo; el encuadre conjunto se ha omitido.");
+      return;
+    }
+    if (fit.kind === "unsupported-latitude") {
+      setWorkspaceFitMessage("Alguna geometría queda fuera de la cobertura del mapa Web Mercator.");
+      return;
+    }
+    setWorkspaceFitMessage(null);
+    const extent = fit.extent;
+    if (viewModeRef.current === "3d") {
+      const stage = mapStageRef.current?.getBoundingClientRect();
+      const width = Math.max(1, stage?.width ?? window.innerWidth);
+      const height = Math.max(1, stage?.height ?? window.innerHeight);
+      const projected = transformExtent(extent, "EPSG:4326", "EPSG:3857");
+      const minimumSpan = 700;
+      const spanX = Math.max(minimumSpan, projected[2] - projected[0]);
+      const spanY = Math.max(minimumSpan, projected[3] - projected[1]);
+      const worldWidth = 2 * Math.PI * 6378137;
+      const zoom = Math.log2(Math.min(width * worldWidth / (512 * spanX), height * worldWidth / (512 * spanY)));
+      const center = toLonLat([(projected[0] + projected[2]) / 2, (projected[1] + projected[3]) / 2]) as [number, number];
+      requestTerrainNavigation(center, Math.max(1, Math.min(15, zoom)));
+      return;
+    }
+    const map = mapRef.current;
+    const view = map?.getView();
+    if (!map || !view) {
+      setWorkspaceFitMessage("El mapa todavía no está listo para encuadrar las geometrías.");
+      return;
+    }
+    const projectedExtent = transformExtent(extent, "EPSG:4326", view.getProjection());
+    view.fit(projectedExtent, {
+      size: map.getSize(),
+      padding: [34, 34, 34, 34],
+      maxZoom: 16,
+      duration: 540,
+    });
+  }, [drawingTools.elements, requestTerrainNavigation]);
 
   const navigateToSearchSelection = useCallback((selection: SearchSelection) => {
     if (viewModeRef.current === "3d") {
@@ -1020,6 +1077,61 @@ export default function App() {
     return project;
   };
 
+  const createProjectFromManager = async (name: string, description: string): Promise<GISProject> => {
+    const project = await projectCatalog.create({ name, description: description || null });
+    if (!project) throw new Error(projectCatalog.createError ?? "No se pudo crear el proyecto.");
+    return project;
+  };
+
+  const handleDeleteProject = async (project: GISProject) => {
+    const isActive = project.id === projectCatalog.activeProjectId;
+    if (isActive) {
+      if (drawingTools.elements.length > 0 || drawingTools.drawingInProgress || drawingTools.activeTool !== "navigate") {
+        throw new PersistenceApiError("El proyecto activo solo puede eliminarse con el mapa vacío y sin un trazado activo.", { status: 409 });
+      }
+      if (geometryPersistence.hasInFlightOperations || projectLoadBusyRef.current || !geometryPersistence.beginWorkspaceTransition()) {
+        throw new PersistenceApiError("Espera a que terminen las operaciones del espacio de trabajo antes de eliminarlo.", { status: 409 });
+      }
+      projectLoadBusyRef.current = true;
+      setProjectLoadBusy(true);
+    }
+    try {
+      await projectCatalog.remove(project.id, project.version);
+      if (isActive) {
+        projectReadControllerRef.current?.abort();
+        projectReadGenerationRef.current += 1;
+        geometryPersistence.detachAll();
+        drawingTools.clearWorkspace();
+        projectCatalog.setActiveProjectId(null);
+        setMissingSavedProject(false);
+        setFailedProjectOpenId(null);
+        resetProjectLocalViews();
+      }
+    } catch (error) {
+      if (isActive) geometryPersistence.cancelWorkspaceTransition();
+      throw error;
+    } finally {
+      if (isActive) {
+        projectLoadBusyRef.current = false;
+        setProjectLoadBusy(false);
+      }
+    }
+  };
+
+  const handleProjectMissing = (id: string) => {
+    projectCatalog.forget(id);
+    if (id !== projectCatalog.activeProjectId) return;
+    if (!geometryPersistence.beginWorkspaceTransition()) {
+      setMissingSavedProject(true);
+      setProjectActionError("El proyecto ya no existe en el servidor; espera a que terminen las operaciones para conservar el mapa como temporal.");
+      return;
+    }
+    geometryPersistence.detachAll();
+    projectCatalog.setActiveProjectId(null);
+    setMissingSavedProject(true);
+    setProjectActionError("El proyecto guardado ya no existe. Se conservaron las geometrías abiertas como copias temporales.");
+  };
+
   const deleteElementWithPersistence = async (element: DrawnElement, alreadyConfirmed = false) => {
     const current = drawingElementsRef.current.find((candidate) => candidate.id === element.id);
     if (!current) return false;
@@ -1454,6 +1566,13 @@ export default function App() {
             failedProjectOpenId={failedProjectOpenId}
             onChoose={requestProjectSelection}
             onCreate={createGISProject}
+            onManage={() => {
+              setProjectManagerOpen(true);
+              void projectCatalog.refresh();
+            }}
+            elementCount={drawingTools.elements.length}
+            onFitWorkspace={fitWorkspaceGeometries}
+            fitMessage={workspaceFitMessage}
             onRefreshCatalog={() => { void projectCatalog.refresh(); }}
             onRetryUncertainCreate={() => { void projectCatalog.retryUncertainCreate(); }}
             onRetryOpen={() => {
@@ -1838,6 +1957,32 @@ export default function App() {
           )}
         </section>
       </main>
+      <ProjectManagerDialog
+        open={projectManagerOpen}
+        projects={projectCatalog.projects}
+        activeProjectId={projectCatalog.activeProjectId}
+        loading={projectCatalog.loading}
+        error={projectCatalog.error}
+        creating={projectCatalog.creating}
+        createError={projectCatalog.createError}
+        uncertainCreateName={projectCatalog.uncertainCreate?.name ?? null}
+        onRetryUncertainCreate={() => { void projectCatalog.retryUncertainCreate(); }}
+        onClose={() => setProjectManagerOpen(false)}
+        onRefresh={() => projectCatalog.refresh()}
+        onCreate={createProjectFromManager}
+        onUpdate={(project, patch) => projectCatalog.update(project.id, project.version, patch)}
+        onGet={getProject}
+        onDelete={handleDeleteProject}
+        onOpen={(id) => requestProjectSelection(id)}
+        onObserved={projectCatalog.upsert}
+        onMissing={handleProjectMissing}
+        canDeleteActive={drawingTools.elements.length === 0
+          && !drawingTools.drawingInProgress
+          && drawingTools.activeTool === "navigate"
+          && !geometryPersistence.hasInFlightOperations
+          && !projectLoadBusy}
+        closeBlocked={projectSwitchSaving || projectLoadBusy}
+      />
       {comparisonOpen && <ObjectiveAreaComparison
         areas={areaElements}
         analyses={terrainAnalysis.analyses}

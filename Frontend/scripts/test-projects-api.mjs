@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import {
   createProject,
+  patchProject,
+  deleteProject,
   createGeometry,
   deleteGeometry,
   geometriesEquivalent,
+  geometriesExactlyEqual,
   getProject,
   getStoredGeometry,
   isGeometryRepresentableInWebMercator,
@@ -15,6 +18,7 @@ import {
 } from "../src/lib/projects-api.ts";
 import { canAssociateCandidate, PersistenceOperationGate } from "../src/lib/persistence-operation-gate.ts";
 import { savePendingSequentially } from "../src/lib/project-switch-saves.ts";
+import { workspaceFitExtent } from "../src/lib/workspace-extent.ts";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const otherProjectId = "22222222-2222-4222-8222-222222222222";
@@ -29,7 +33,7 @@ const polygon = {
   ],
 };
 const multipolygon = { type: "MultiPolygon", coordinates: [[polygon.coordinates[0]], [[[-1, 36], [0, 36], [0, 37], [-1, 37], [-1, 36]]]] };
-const project = { id: projectId, name: "Proyecto", description: null, created_at: timestamp, updated_at: timestamp };
+const project = { id: projectId, name: "Proyecto", description: null, created_at: timestamp, updated_at: timestamp, geometry_count: 0, version };
 const storedGeometry = (overrides = {}) => ({
   id: geometryId, project_id: projectId, name: "Área", geometry: polygon,
   geometry_revision: 1, created_at: timestamp, updated_at: timestamp, version, ...overrides,
@@ -52,6 +56,14 @@ assert.throws(() => validateGeoJSONGeometry({ type: "Point", coordinates: [0, 91
 assert.throws(() => validateGeoJSONGeometry({ type: "MultiPoint", coordinates: [] }), PersistenceApiError);
 assert.equal(isGeometryRepresentableInWebMercator({ type: "Point", coordinates: [0, 90] }), false);
 assert.equal(isGeometryRepresentableInWebMercator({ type: "Point", coordinates: [-3, 37] }), true);
+assert.deepEqual(workspaceFitExtent([
+  { type: "Point", coordinates: [-3, 37] },
+  { type: "MultiPolygon", coordinates: [[[[1, 2], [2, 2], [2, 3], [1, 3], [1, 2]]]] },
+]), { kind: "ok", extent: [-3, 2, 2, 37] });
+assert.equal(workspaceFitExtent([{ type: "LineString", coordinates: [[179, 0], [-179, 1]] }]).kind, "antimeridian");
+assert.equal(workspaceFitExtent([{ type: "Point", coordinates: [-170, 0] }, { type: "Point", coordinates: [20, 0] }]).kind, "global");
+assert.equal(workspaceFitExtent([{ type: "Point", coordinates: [0, 90] }]).kind, "unsupported-latitude");
+assert.equal(workspaceFitExtent([]).kind, "empty");
 
 // Project list follows pages sequentially and validates the server offsets.
 const projects = Array.from({ length: 101 }, (_, index) => ({ ...project, id: `${String(index + 1).padStart(8, "0")}-1111-4111-8111-111111111111`, name: `P${index}` }));
@@ -84,6 +96,34 @@ const created = await createGeometry(projectId, { name: "Área", geometry: polyg
 assert.equal(created.id, geometryId);
 assert.equal(requests.length, 1);
 assert.equal(requests[0].method, "POST");
+
+// Project metadata PATCH sends only explicitly editable values and requires If-Match.
+mockFetch((url, init) => {
+  assert.equal(url, `/api/projects/${projectId}`);
+  assert.equal(init.method, "PATCH");
+  assert.deepEqual(JSON.parse(init.body), { name: "Proyecto renombrado", description: null });
+  assert.equal(init.headers["If-Match"], `"${version}"`);
+  return json({ ...project, name: "Proyecto renombrado", version: "R".repeat(64) });
+});
+const metadataUpdated = await patchProject(projectId, version, { name: " Proyecto renombrado ", description: " " });
+assert.equal(metadataUpdated.name, "Proyecto renombrado");
+assert.equal(metadataUpdated.description, null);
+assert.equal(requests.length, 1);
+
+mockFetch(() => json({ detail: "stale project metadata" }, 412));
+await assert.rejects(patchProject(projectId, version, { name: "Otro nombre" }), (error) => error.status === 412);
+assert.equal(requests.length, 1);
+
+mockFetch(() => json(null, 204));
+await deleteProject(projectId, version);
+assert.equal(requests[0].method, "DELETE");
+assert.equal(requests[0].headers["If-Match"], `"${version}"`);
+
+mockFetch(() => json(null, 200));
+await assert.rejects(deleteProject(projectId, version), (error) => error.outcomeUncertain === true);
+
+mockFetch(() => json({ ...project, geometry_count: -1 }));
+await assert.rejects(getProject(projectId), (error) => error.code === "invalid-response");
 
 // A successful POST with an invalid or mismatched payload is uncertain, not an ordinary retryable error.
 mockFetch(() => json({ ...storedGeometry(), geometry: { type: "Point", coordinates: [0, 91] } }, 201));
@@ -129,6 +169,18 @@ assert.equal(geometriesEquivalent(
   { type: "Point", coordinates: [-3.70379000000001, 40.41677500000002] },
   { type: "Point", coordinates: [-3.70379, 40.416775] },
 ), true);
+assert.equal(geometriesExactlyEqual(
+  { type: "Point", coordinates: [-3.70379001, 40.416775] },
+  { type: "Point", coordinates: [-3.70379, 40.416775] },
+), false);
+
+// A successful geometry PATCH response that hides a tiny explicit coordinate change is uncertain.
+const tinyMove = { type: "Point", coordinates: [-3.70379001, 40.416775] };
+mockFetch((_url, init) => {
+  assert.equal(JSON.parse(init.body).geometry.coordinates[0], tinyMove.coordinates[0]);
+  return json(storedGeometry({ geometry: { type: "Point", coordinates: [-3.70379, 40.416775] } }));
+});
+await assert.rejects(patchGeometry(projectId, geometryId, version, { geometry: tinyMove }), (error) => error.outcomeUncertain === true);
 
 // Operation gate prevents same-entity save/delete overlap and ignores late reconciliation after a workspace change.
 const gate = new PersistenceOperationGate();

@@ -9,7 +9,7 @@ import {
   listProjectGeometries,
   patchGeometry,
   PersistenceApiError,
-  geometriesEquivalent,
+  geometriesExactlyEqual,
   type StoredGeometry,
 } from "@/lib/projects-api";
 
@@ -26,7 +26,7 @@ type Binding = {
 type Issue = {
   kind: "error" | "conflict" | "delete-conflict" | "uncertain-create" | "uncertain-update" | "uncertain-delete" | "remote-missing";
   message: string;
-  snapshot?: { name: string; geometry: GeoJSONDrawingGeometry; localRevision: number };
+  snapshot?: { name: string; geometry: GeoJSONDrawingGeometry; localRevision: number; geometryPatched?: boolean };
   remote?: StoredGeometry | null;
   candidates?: StoredGeometry[];
 };
@@ -184,12 +184,15 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
     const currentIssue = issuesRef.current[element.id];
     if (!forceNew && ["uncertain-create", "uncertain-update", "uncertain-delete", "conflict", "remote-missing"].includes(currentIssue?.kind ?? "")) return false;
 
-    const snapshot = { name: currentElement.name.trim(), geometry, localRevision: currentElement.geometryRevision };
+    const snapshotBase = { name: currentElement.name.trim(), geometry, localRevision: currentElement.geometryRevision };
     const binding = forceNew ? undefined : bindingsRef.current[element.id];
     const isBound = binding?.projectId === projectId;
     const patch: { name?: string; geometry?: GeoJSONDrawingGeometry } = {};
-    if (isBound && snapshot.name !== binding.savedName) patch.name = snapshot.name;
-    if (isBound && !geometriesEquivalent(snapshot.geometry, binding.savedGeometry)) patch.geometry = snapshot.geometry;
+    if (isBound && snapshotBase.name !== binding.savedName) patch.name = snapshotBase.name;
+    const geometryWasExplicitlyEdited = isBound
+      && currentElement.geometryRevision !== binding.baselineLocalGeometryRevision;
+    const snapshot = { ...snapshotBase, geometryPatched: geometryWasExplicitlyEdited };
+    if (geometryWasExplicitlyEdited) patch.geometry = snapshot.geometry;
     if (isBound && Object.keys(patch).length === 0) {
       const latest = bindingsRef.current[element.id];
       if (!latest || latest.projectId !== projectId || latest.geometryId !== binding.geometryId) return false;
@@ -262,7 +265,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
     try {
       if (issue.kind === "uncertain-create" && issue.snapshot) {
         const candidates = (await listProjectGeometries(projectId, controller.signal)).filter((item) =>
-          item.name === issue.snapshot!.name && geometriesEquivalent(item.geometry, issue.snapshot!.geometry)
+          item.name === issue.snapshot!.name && geometriesExactlyEqual(item.geometry, issue.snapshot!.geometry)
           && canAssociateCandidate(bindingsRef.current, element.id, projectId, item));
         if (gate.isCurrent(operation) && elementsRef.current.some((item) => item.id === element.id)
           && issuesRef.current[element.id] === issue) {
@@ -275,10 +278,11 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
           if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)
             || issuesRef.current[element.id] !== issue) return;
           if (issue.kind === "uncertain-update" && issue.snapshot) {
-            const geometryWasPatched = !geometriesEquivalent(issue.snapshot.geometry, binding.savedGeometry);
+            const geometryWasPatched = issue.snapshot.geometryPatched
+              ?? issue.snapshot.localRevision !== binding.baselineLocalGeometryRevision;
             const expectedGeometry = geometryWasPatched ? issue.snapshot.geometry : binding.savedGeometry;
             const expectedName = issue.snapshot.name;
-            if (remote.name === expectedName && geometriesEquivalent(remote.geometry, expectedGeometry)) {
+            if (remote.name === expectedName && geometriesExactlyEqual(remote.geometry, expectedGeometry)) {
               updateBindings((current) => gate.canApply(operation) ? ({ ...current, [element.id]: {
                 ...binding, version: remote.version, serverGeometryRevision: remote.geometry_revision,
                 savedName: remote.name, savedGeometry: remote.geometry,
@@ -336,7 +340,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
         || issuesRef.current[element.id] !== issue
         || !canAssociateCandidate(bindingsRef.current, element.id, projectId, liveCandidate)) return;
       const matchesSnapshot = liveCandidate.name === issue.snapshot.name
-        && geometriesEquivalent(liveCandidate.geometry, issue.snapshot.geometry);
+        && geometriesExactlyEqual(liveCandidate.geometry, issue.snapshot.geometry);
       updateBindings((current) => gate.canApply(operation) && canAssociateCandidate(current, element.id, projectId, liveCandidate)
         ? { ...current, [element.id]: {
           projectId, geometryId: liveCandidate.id, version: liveCandidate.version,
@@ -380,10 +384,12 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
       || (issue?.kind !== "conflict" && issue?.kind !== "delete-conflict") || !issue.remote || !binding
       || binding.projectId !== issue.remote.project_id || binding.geometryId !== issue.remote.id) return false;
     const currentGeometry = elementGeometry(element);
-    const sameCoordinates = currentGeometry !== null && geometriesEquivalent(currentGeometry, issue.remote.geometry);
-    const nextRevision = sameCoordinates ? element.geometryRevision : replaceGeometry(elementId, issue.remote.geometry, issue.remote.name);
+    const localGeometryWasEdited = element.geometryRevision !== binding.baselineLocalGeometryRevision;
+    const remoteGeometryWasEdited = !geometriesExactlyEqual(issue.remote.geometry, binding.savedGeometry);
+    const mustReplaceGeometry = currentGeometry === null || localGeometryWasEdited || remoteGeometryWasEdited;
+    const nextRevision = mustReplaceGeometry ? replaceGeometry(elementId, issue.remote.geometry, issue.remote.name) : element.geometryRevision;
     if (nextRevision === false) return false;
-    if (sameCoordinates && element.name !== issue.remote.name) renameOnly?.(elementId, issue.remote.name);
+    if (!mustReplaceGeometry && element.name !== issue.remote.name) renameOnly?.(elementId, issue.remote.name);
     updateBindings((current) => ({ ...current, [elementId]: {
       ...binding, version: issue.remote!.version, serverGeometryRevision: issue.remote!.geometry_revision,
       savedName: issue.remote!.name, savedGeometry: issue.remote!.geometry,
@@ -403,7 +409,9 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
     if (!geometry) return;
     const patch: { name?: string; geometry?: GeoJSONDrawingGeometry } = {};
     if (currentElement.name !== issue.remote.name) patch.name = currentElement.name;
-    if (!geometriesEquivalent(geometry, issue.remote.geometry)) patch.geometry = geometry;
+    const geometryWasExplicitlyEdited = currentElement.geometryRevision !== binding.baselineLocalGeometryRevision;
+    const remoteGeometryWasEdited = !geometriesExactlyEqual(issue.remote.geometry, binding.savedGeometry);
+    if (geometryWasExplicitlyEdited || remoteGeometryWasEdited) patch.geometry = geometry;
     if (!Object.keys(patch).length) {
       updateBindings((current) => ({ ...current, [element.id]: { ...binding, version: issue.remote!.version,
         savedName: issue.remote!.name, savedGeometry: issue.remote!.geometry,
@@ -411,7 +419,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
       updateIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
       return;
     }
-    const snapshot = { name: currentElement.name, geometry, localRevision: currentElement.geometryRevision };
+    const snapshot = { name: currentElement.name, geometry, localRevision: currentElement.geometryRevision, geometryPatched: patch.geometry !== undefined };
     const operation = beginOperation(element.id, projectId, "saving");
     if (!operation) return;
     try {
@@ -538,7 +546,8 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
       const binding = bindingsRef.current[element.id];
       if (!binding || binding.projectId !== projectId) return true;
       const geometry = elementGeometry(element);
-      return element.name !== binding.savedName || !geometry || !geometriesEquivalent(geometry, binding.savedGeometry);
+      return element.name !== binding.savedName || !geometry
+        || element.geometryRevision !== binding.baselineLocalGeometryRevision;
     })), [gate]);
 
   const allBusy = useMemo(() => inFlightCount > 0, [inFlightCount]);

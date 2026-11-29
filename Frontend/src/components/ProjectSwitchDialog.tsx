@@ -36,16 +36,20 @@ export function ProjectSwitchDialog({ targetName, currentName, hasUnsaved, savin
         </div>
         <h2 id="project-switch-title">Cambiar espacio de trabajo</h2>
         <p id="project-switch-description">
-          {targetName
-            ? `Se abrirá «${targetName}». ${currentName ? `El contenido actual de «${currentName}» seguirá guardado en el servidor.` : "El contenido temporal actual no está guardado en el servidor."}`
-            : `Se dejará «${currentName ?? "el proyecto actual"}» y el mapa quedará en exploración temporal. Las geometrías locales serán copias desvinculadas de los registros guardados.`}
+          {currentName
+            ? targetName
+              ? `Se abrirá «${targetName}». Los elementos ya guardados de «${currentName}» permanecerán en ese proyecto; puedes guardar allí los cambios locales antes de continuar.`
+              : `Se dejará «${currentName}» y el mapa quedará en modo temporal. Puedes guardar primero los cambios locales del proyecto actual o conservar el mapa como copia temporal desvinculada.`
+            : targetName
+              ? `Se abrirá «${targetName}». Los elementos dibujados en el espacio temporal no están guardados y solo pasarán al proyecto si eliges guardarlos allí.`
+              : "El mapa ya está en modo temporal. Puedes mantener estos elementos locales o descartarlos para vaciar el espacio de trabajo."}
           {hasUnsaved ? " Hay cambios locales sin guardar." : ""}
         </p>
         {error && <p className="project-switch-dialog__error" role="alert">{error}</p>}
         <div className="project-switch-dialog__actions">
-          <Button variant="outline" disabled={saving} onClick={onSaveAndContinue}><Save size={14} /> {saving ? "Guardando…" : targetName ? `Guardar en «${targetName}» y continuar` : "Guardar cambios y continuar"}</Button>
-          {!targetName && <Button variant="outline" disabled={saving} onClick={onContinueTemporary}><Cloud size={14} /> Continuar en modo temporal</Button>}
-          <Button variant="ghost" disabled={saving} onClick={onDiscard}><FolderOpen size={14} /> Descartar cambios y continuar</Button>
+          {(currentName || targetName) && <Button variant="outline" disabled={saving} onClick={onSaveAndContinue}><Save size={14} /> {saving ? "Guardando…" : currentName ? "Guardar cambios del proyecto actual y continuar" : `Guardar elementos temporales en «${targetName}»`}</Button>}
+          {!targetName && currentName && <Button variant="outline" disabled={saving} onClick={onContinueTemporary}><Cloud size={14} /> Conservar copia temporal desvinculada</Button>}
+          <Button variant="ghost" disabled={saving} onClick={onDiscard}><FolderOpen size={14} /> {currentName ? "Descartar cambios locales y continuar" : targetName ? "Descartar la copia temporal y abrir" : "Vaciar el espacio temporal"}</Button>
           <Button variant="ghost" disabled={saving} onClick={onCancel}>Cancelar</Button>
         </div>
       </section>

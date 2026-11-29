@@ -6,6 +6,8 @@ export type GISProject = {
   description: string | null;
   created_at: string;
   updated_at: string;
+  geometry_count: number;
+  version: string;
 };
 
 export type StoredGeometry = {
@@ -25,6 +27,7 @@ export type LoadedProject = {
 };
 
 export type NewProject = Pick<GISProject, "name" | "description">;
+export type ProjectPatch = Partial<Pick<GISProject, "name" | "description">>;
 export type NewGeometry = Pick<StoredGeometry, "name" | "geometry">;
 export type GeometryPatch = Partial<NewGeometry>;
 
@@ -144,7 +147,9 @@ export function validateGeoJSONGeometry(value: unknown): GeoJSONDrawingGeometry 
 function parseProject(value: unknown): GISProject {
   if (!object(value) || !UUID_PATTERN.test(String(value.id)) || typeof value.name !== "string" || !value.name.trim()
     || value.name.length > 120 || !(value.description === null || (typeof value.description === "string" && value.description.length <= 2000))
-    || !validTimestamp(value.created_at) || !validTimestamp(value.updated_at)) {
+    || !validTimestamp(value.created_at) || !validTimestamp(value.updated_at)
+    || !Number.isSafeInteger(value.geometry_count) || Number(value.geometry_count) < 0
+    || !VERSION_PATTERN.test(String(value.version))) {
     throw new PersistenceApiError("La respuesta del servidor contiene un proyecto no válido.", { code: "invalid-response" });
   }
   return value as GISProject;
@@ -340,6 +345,51 @@ export async function createProject(payload: NewProject): Promise<GISProject> {
   }
 }
 
+export async function patchProject(projectId: string, version: string, patch: ProjectPatch): Promise<GISProject> {
+  assertUuid(projectId);
+  if (!VERSION_PATTERN.test(version) || Object.keys(patch).length === 0
+    || Object.keys(patch).some((key) => key !== "name" && key !== "description")) {
+    throw new PersistenceApiError("No se pudo preparar una actualización segura del proyecto.", { code: "invalid-response" });
+  }
+  const payload: ProjectPatch = {};
+  if (Object.hasOwn(patch, "name")) {
+    if (typeof patch.name !== "string") throw new PersistenceApiError("El nombre del proyecto debe ser texto.", { status: 422 });
+    const name = patch.name.trim();
+    if (!name || name.length > 120) throw new PersistenceApiError("El nombre debe contener entre 1 y 120 caracteres.", { status: 422 });
+    payload.name = name;
+  }
+  if (Object.hasOwn(patch, "description")) {
+    if (patch.description !== null && typeof patch.description !== "string") {
+      throw new PersistenceApiError("La descripción debe ser texto o estar vacía.", { status: 422 });
+    }
+    const description = patch.description?.trim() ?? null;
+    if ((description?.length ?? 0) > 2000) {
+      throw new PersistenceApiError("La descripción no puede superar 2000 caracteres.", { status: 422 });
+    }
+    payload.description = description || null;
+  }
+  const response = await sendWrite(`/api/projects/${encodeURIComponent(projectId)}`, "PATCH", payload, version);
+  try {
+    const project = parseProject(response);
+    if (project.id !== projectId
+      || (payload.name !== undefined && project.name !== payload.name)
+      || (Object.hasOwn(payload, "description") && project.description !== payload.description)) {
+      throw new PersistenceApiError("La respuesta no corresponde al proyecto solicitado.", { code: "invalid-response" });
+    }
+    return project;
+  } catch (error) {
+    throw uncertainConfirmedWrite(error);
+  }
+}
+
+export async function deleteProject(projectId: string, version: string): Promise<void> {
+  assertUuid(projectId);
+  if (!VERSION_PATTERN.test(version)) {
+    throw new PersistenceApiError("No se pudo preparar una eliminación segura del proyecto.", { code: "invalid-response" });
+  }
+  await sendWrite(`/api/projects/${encodeURIComponent(projectId)}`, "DELETE", undefined, version);
+}
+
 export async function createGeometry(projectId: string, payload: NewGeometry): Promise<StoredGeometry> {
   assertUuid(projectId);
   assertName(payload.name);
@@ -348,7 +398,7 @@ export async function createGeometry(projectId: string, payload: NewGeometry): P
   const response = await sendWrite(`/api/projects/${encodeURIComponent(projectId)}/geometries`, "POST", { name, geometry });
   try {
     const stored = parseStoredGeometry(response, projectId);
-    if (stored.name !== name || !geometriesEquivalent(stored.geometry, geometry)) {
+    if (stored.name !== name || !geometriesExactlyEqual(stored.geometry, geometry)) {
       throw new PersistenceApiError("La respuesta no corresponde a la geometría solicitada.", { code: "invalid-response" });
     }
     return stored;
@@ -389,7 +439,7 @@ export async function patchGeometry(
   try {
     const stored = parseStoredGeometry(response, projectId, geometryId);
     if ((patch.name !== undefined && stored.name !== patch.name)
-      || (patch.geometry !== undefined && !geometriesEquivalent(stored.geometry, patch.geometry))) {
+      || (patch.geometry !== undefined && !geometriesExactlyEqual(stored.geometry, patch.geometry))) {
       throw new PersistenceApiError("La respuesta no corresponde a la actualización solicitada.", { code: "invalid-response" });
     }
     return stored;
@@ -402,6 +452,18 @@ export async function patchGeometry(
 export function geometriesEquivalent(a: GeoJSONDrawingGeometry, b: GeoJSONDrawingGeometry, tolerance = 1e-7): boolean {
   const compare = (left: unknown, right: unknown): boolean => {
     if (typeof left === "number" && typeof right === "number") return Math.abs(left - right) <= tolerance;
+    if (Array.isArray(left) && Array.isArray(right)) {
+      return left.length === right.length && left.every((value, index) => compare(value, right[index]));
+    }
+    return left === right;
+  };
+  return a.type === b.type && compare(a.coordinates, b.coordinates);
+}
+
+/** Exact comparison for canonical GeoJSON sent to and returned by persistence. */
+export function geometriesExactlyEqual(a: GeoJSONDrawingGeometry, b: GeoJSONDrawingGeometry): boolean {
+  const compare = (left: unknown, right: unknown): boolean => {
+    if (typeof left === "number" && typeof right === "number") return left === right;
     if (Array.isArray(left) && Array.isArray(right)) {
       return left.length === right.length && left.every((value, index) => compare(value, right[index]));
     }

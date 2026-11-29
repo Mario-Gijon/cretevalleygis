@@ -711,6 +711,398 @@ button {
   margin-top: 3px;
 }
 
+.project-workspace-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.project-workspace-actions .button { min-height: 30px; font-size: 10px; }
+
+.project-manager-dialog {
+  width: min(1000px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(760px, calc(100dvh - 36px));
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 28px 90px rgb(4 18 29 / 32%);
+}
+
+.project-manager-dialog::backdrop {
+  background: rgb(4 18 29 / 55%);
+  backdrop-filter: blur(3px);
+}
+
+.project-manager-dialog__shell {
+  display: grid;
+  max-height: min(760px, calc(100dvh - 36px));
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.project-manager-dialog__header,
+.project-manager-dialog__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 17px 20px;
+}
+
+.project-manager-dialog__header { border-bottom: 1px solid var(--border); }
+
+.project-manager-dialog__header h2 {
+  margin: 2px 0 3px;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 690;
+  letter-spacing: -0.025em;
+}
+
+.project-manager-dialog__header p,
+.project-manager-eyebrow,
+.project-manager-dialog__footer > span {
+  margin: 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.project-manager-eyebrow {
+  display: block;
+  color: var(--cv-blue);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.project-manager-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-soft);
+}
+
+.project-manager-search {
+  display: flex;
+  min-width: 140px;
+  height: 36px;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.project-manager-search input,
+.project-manager-sort select {
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+}
+
+.project-manager-search input { width: 100%; }
+.project-manager-search input::placeholder { color: var(--muted); }
+
+.project-manager-sort {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.project-manager-sort select {
+  height: 34px;
+  padding: 0 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.project-manager-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 9px 20px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.project-manager-message--error { color: #a3443e; background: color-mix(in srgb, #c44e42 7%, var(--surface)); }
+.project-manager-message--success { color: #23746c; background: color-mix(in srgb, var(--cv-teal) 10%, var(--surface)); }
+.app-shell[data-theme="dark"] .project-manager-message--error { color: #f0aaa1; }
+.app-shell[data-theme="dark"] .project-manager-message--success { color: #8de0d9; }
+
+.project-manager-content {
+  display: grid;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1.08fr) minmax(300px, 0.92fr);
+}
+
+.project-manager-list {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  gap: 7px;
+  overflow-y: auto;
+  padding: 14px;
+  border-right: 1px solid var(--border);
+  overscroll-behavior: contain;
+}
+
+.project-manager-card {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.project-manager-card.is-selected {
+  border-color: color-mix(in srgb, var(--cv-blue) 58%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--cv-blue) 10%, transparent);
+}
+
+.project-manager-card__select {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 3px 7px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.project-manager-card__title {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 660;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-manager-active {
+  padding: 2px 6px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--cv-teal) 18%, var(--surface));
+  color: #087f82;
+  font-size: 8px;
+  font-weight: 700;
+}
+
+.app-shell[data-theme="dark"] .project-manager-active { color: #91e2dc; }
+
+.project-manager-card__description,
+.project-manager-card__meta {
+  grid-column: 1 / -1;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+}
+
+.project-manager-card__description {
+  display: -webkit-box;
+  max-height: 2.8em;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+  overflow: hidden;
+}
+
+.project-manager-card__meta { font-size: 9px; }
+
+.project-manager-card__actions {
+  display: flex;
+  align-items: start;
+  gap: 2px;
+}
+
+.project-manager-card__actions .button { min-height: 28px; padding-inline: 7px; font-size: 10px; }
+.project-manager-card__actions .button[data-size="icon"] { width: 28px; min-height: 28px; padding: 0; }
+
+.project-manager-detail {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 19px;
+  overscroll-behavior: contain;
+}
+
+.project-manager-detail-heading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  margin-bottom: 15px;
+}
+
+.project-manager-detail-heading > div { min-width: 0; }
+.project-manager-detail-heading h3 {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 670;
+  line-height: 1.35;
+}
+
+.project-manager-detail-icon {
+  display: grid;
+  width: 35px;
+  height: 35px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--cv-blue);
+}
+
+.project-manager-detail-icon--danger { background: #fff0ee; color: #a3443e; }
+.app-shell[data-theme="dark"] .project-manager-detail-icon--danger { background: #492c30; color: #f0aaa1; }
+
+.project-manager-full-description {
+  margin: 0 0 14px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.project-manager-details dl {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding: 12px 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+}
+
+.project-manager-details dl > div { display: flex; align-items: center; justify-content: space-between; gap: 9px; }
+.project-manager-details dt { color: var(--muted); font-size: 10px; }
+.project-manager-details dd { display: flex; align-items: center; gap: 4px; margin: 0; color: var(--text); font-size: 10px; text-align: right; }
+.project-manager-subtle-note { margin: 10px 0; color: var(--muted); font-size: 9px; line-height: 1.45; }
+.project-manager-detail-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 13px; }
+.project-manager-detail-actions .button { min-height: 32px; padding-inline: 9px; font-size: 10px; }
+.project-manager-delete-action { color: #a3443e !important; }
+.app-shell[data-theme="dark"] .project-manager-delete-action { color: #f0aaa1 !important; }
+
+.project-manager-form,
+.project-manager-delete { display: grid; gap: 8px; }
+.project-manager-form label { margin-top: 3px; color: var(--muted); font-size: 10px; font-weight: 620; }
+.project-manager-form label span { font-weight: 400; }
+.project-manager-form input,
+.project-manager-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  outline: none;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+}
+.project-manager-form input:focus,
+.project-manager-form textarea:focus { border-color: var(--cv-teal); box-shadow: 0 0 0 2px color-mix(in srgb, var(--cv-teal) 20%, transparent); }
+.project-manager-form textarea { resize: vertical; line-height: 1.45; }
+.project-manager-form__count { margin-top: -4px; color: var(--muted); font-size: 9px; text-align: right; }
+.project-manager-form__actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 8px; }
+.project-manager-form__actions .button { min-height: 32px; font-size: 10px; }
+.project-manager-delete-confirm-button { border-color: #d28b84 !important; color: #a3443e !important; }
+.project-manager-delete > p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.project-manager-blocked { display: flex; align-items: flex-start; gap: 8px; padding: 10px; border: 1px solid color-mix(in srgb, #c44e42 24%, var(--border)); border-radius: 9px; background: color-mix(in srgb, #c44e42 7%, var(--surface)); color: #a3443e; font-size: 10px; line-height: 1.45; }
+.app-shell[data-theme="dark"] .project-manager-blocked { color: #f0aaa1; }
+.project-manager-delete-confirm { display: grid; gap: 4px; padding: 10px; border-radius: 9px; background: var(--surface-soft); font-size: 11px; }
+.project-manager-delete-confirm span { color: var(--muted); font-size: 10px; }
+
+.project-manager-conflict { display: grid; gap: 4px; padding: 9px; border: 1px solid #d9b56c; border-radius: 8px; background: color-mix(in srgb, #f3d489 12%, var(--surface)); font-size: 10px; overflow-wrap: anywhere; }
+.project-manager-conflict > span { color: var(--muted); line-height: 1.4; }
+.project-manager-conflict > div { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.project-manager-conflict .button { min-height: 30px; font-size: 9px; }
+
+.project-manager-empty {
+  display: grid;
+  min-height: 120px;
+  align-content: center;
+  justify-items: center;
+  gap: 7px;
+  padding: 20px;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: center;
+}
+.project-manager-empty strong { color: var(--text); font-size: 12px; }
+.project-manager-empty span { max-width: 240px; line-height: 1.45; }
+.project-manager-empty--detail { min-height: 100%; }
+
+.project-manager-dialog__footer {
+  border-top: 1px solid var(--border);
+  background: var(--surface-soft);
+}
+
+.project-manager-dialog .button { white-space: nowrap; }
+
+@media (max-width: 720px) {
+  .project-workspace-actions .button { min-height: 34px; }
+  .project-manager-dialog {
+    width: min(100vw, 680px);
+    max-height: 100dvh;
+    border-radius: 0;
+  }
+  .project-manager-dialog__shell {
+    max-height: 100dvh;
+    min-height: 100dvh;
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  }
+  .project-manager-dialog__header { align-items: flex-start; padding: 14px 14px 12px; }
+  .project-manager-dialog__header h2 { font-size: 16px; }
+  .project-manager-dialog__header p { max-width: 270px; font-size: 10px; }
+  .project-manager-toolbar { flex-wrap: wrap; gap: 6px; padding: 9px 12px; }
+  .project-manager-search { flex-basis: 100%; }
+  .project-manager-sort { flex: 1; }
+  .project-manager-toolbar > .button { min-height: 32px; padding-inline: 8px; font-size: 10px; }
+  .project-manager-content { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(132px, 38%) minmax(0, 1fr); }
+  .project-manager-list { gap: 6px; padding: 9px 10px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .project-manager-card { padding: 8px; }
+  .project-manager-detail { padding: 14px; }
+  .project-manager-message { padding: 8px 12px; }
+  .project-manager-dialog__footer { padding: 9px 12px; }
+  .project-manager-dialog__footer > span { font-size: 9px; }
+  .project-manager-form__actions .button,
+  .project-manager-detail-actions .button { min-height: 36px; }
+}
+
 .geometry-persistence {
   display: grid;
   gap: 5px;

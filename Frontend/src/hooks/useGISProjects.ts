@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createProject, listProjects, PersistenceApiError, type GISProject, type NewProject } from "@/lib/projects-api";
+import {
+  createProject,
+  deleteProject,
+  listProjects,
+  patchProject,
+  PersistenceApiError,
+  type GISProject,
+  type NewProject,
+  type ProjectPatch,
+} from "@/lib/projects-api";
 
 const ACTIVE_PROJECT_KEY = "crete-valley-gis.active-project";
 
@@ -16,8 +25,16 @@ export function useGISProjects() {
   const catalogGenerationRef = useRef(0);
   const creatingRef = useRef(false);
   const uncertainCreateRef = useRef<NewProject | null>(null);
+  const projectMutationsRef = useRef(new Set<string>());
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
+
+  const supersedeCatalogRequest = useCallback(() => {
+    catalogRequestRef.current?.abort();
+    catalogRequestRef.current = null;
+    catalogGenerationRef.current += 1;
+    setLoading(false);
+  }, []);
 
   const refresh = useCallback(async () => {
     catalogRequestRef.current?.abort();
@@ -77,8 +94,7 @@ export function useGISProjects() {
     }
     if (creatingRef.current) return null;
     creatingRef.current = true;
-    catalogRequestRef.current?.abort();
-    catalogGenerationRef.current += 1;
+    supersedeCatalogRequest();
     setCreating(true);
     setError(null);
     try {
@@ -101,7 +117,7 @@ export function useGISProjects() {
       } else setCreateError(reason instanceof Error ? reason.message : "No se pudo crear el proyecto.");
       return null;
     } finally { creatingRef.current = false; setCreating(false); }
-  }, [refresh]);
+  }, [refresh, supersedeCatalogRequest]);
 
   const create = useCallback((payload: NewProject) => performCreate(payload, false), [performCreate]);
   const retryUncertainCreate = useCallback(() => {
@@ -109,5 +125,46 @@ export function useGISProjects() {
     return payload ? performCreate(payload, true) : Promise.resolve(null);
   }, [performCreate]);
 
-  return { projects, loading, creating, error, createError, uncertainCreate, activeProjectId: activeProjectIdState, restoreProjectId, setActiveProjectId, refresh, create, retryUncertainCreate };
+  const update = useCallback(async (id: string, version: string, patch: ProjectPatch) => {
+    if (projectMutationsRef.current.has(id)) throw new PersistenceApiError("Ya hay una operación en curso sobre este proyecto.", { status: 409 });
+    projectMutationsRef.current.add(id);
+    supersedeCatalogRequest();
+    try {
+      const updated = await patchProject(id, version, patch);
+      setProjects((current) => current.map((project) => project.id === id ? updated : project));
+      return updated;
+    } finally {
+      projectMutationsRef.current.delete(id);
+    }
+  }, [supersedeCatalogRequest]);
+
+  const remove = useCallback(async (id: string, version: string) => {
+    if (projectMutationsRef.current.has(id)) throw new PersistenceApiError("Ya hay una operación en curso sobre este proyecto.", { status: 409 });
+    projectMutationsRef.current.add(id);
+    supersedeCatalogRequest();
+    try {
+      await deleteProject(id, version);
+      setProjects((current) => current.filter((project) => project.id !== id));
+    } finally {
+      projectMutationsRef.current.delete(id);
+    }
+  }, [supersedeCatalogRequest]);
+
+  const upsert = useCallback((project: GISProject) => {
+    setProjects((current) => {
+      const exists = current.some((item) => item.id === project.id);
+      return (exists ? current.map((item) => item.id === project.id ? project : item) : [...current, project])
+        .sort((a, b) => a.name.localeCompare(b.name, "es") || a.id.localeCompare(b.id));
+    });
+  }, []);
+
+  const forget = useCallback((id: string) => {
+    setProjects((current) => current.filter((project) => project.id !== id));
+  }, []);
+
+  return {
+    projects, loading, creating, error, createError, uncertainCreate,
+    activeProjectId: activeProjectIdState, restoreProjectId, setActiveProjectId,
+    refresh, create, retryUncertainCreate, update, remove, upsert, forget,
+  };
 }

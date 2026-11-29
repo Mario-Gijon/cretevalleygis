@@ -27,12 +27,34 @@ class ProjectCreate(StrictInput):
         return value
 
 
+class ProjectPatch(StrictInput):
+    name: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("name")
+    @classmethod
+    def name_must_contain_non_whitespace(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("name must contain a non-whitespace character")
+        return value
+
+    @model_validator(mode="after")
+    def require_an_editable_field(self) -> ProjectPatch:
+        if not self.model_fields_set:
+            raise ValueError("PATCH must specify name, description, or both")
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("name may not be null")
+        return self
+
+
 class ProjectOut(BaseModel):
     id: UUID
     name: str
     description: str | None
     created_at: datetime
     updated_at: datetime
+    geometry_count: int
+    version: str
 
 
 class ProjectPage(BaseModel):

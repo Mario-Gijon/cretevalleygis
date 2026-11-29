@@ -23,6 +23,7 @@ from app.project_models import (
     GeometryPatch,
     ProjectCreate,
     ProjectOut,
+    ProjectPatch,
     ProjectPage,
 )
 
@@ -31,6 +32,28 @@ logger = logging.getLogger("cretevalleygis.projects")
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 PROJECT_COLUMNS = "id, name, description, created_at, updated_at"
+PROJECT_WITH_COUNT = """
+    p.id, p.name, p.description, p.created_at, p.updated_at,
+    count(g.id)::int AS geometry_count
+"""
+PROJECT_LIST_QUERY = """
+    WITH project_page AS MATERIALIZED (
+        SELECT id, name, description, created_at, updated_at
+        FROM gis.projects
+        ORDER BY created_at, id
+        LIMIT %s OFFSET %s
+    ), geometry_counts AS (
+        SELECT g.project_id, count(*)::int AS geometry_count
+        FROM gis.geometries AS g
+        JOIN project_page AS p ON p.id = g.project_id
+        GROUP BY g.project_id
+    )
+    SELECT p.id, p.name, p.description, p.created_at, p.updated_at,
+           COALESCE(c.geometry_count, 0)::int AS geometry_count
+    FROM project_page AS p
+    LEFT JOIN geometry_counts AS c ON c.project_id = p.id
+    ORDER BY p.created_at, p.id
+"""
 GEOMETRY_COLUMNS = """
     id, project_id, name, public.ST_AsGeoJSON(geometry, 17, 0) AS geojson,
     geometry_revision, created_at, updated_at, public.ST_AsEWKB(geometry) AS ewkb
@@ -48,7 +71,26 @@ async def get_database() -> AsyncIterator[AsyncConnection]:
 
 
 def project_out(row: dict[str, Any]) -> ProjectOut:
-    return ProjectOut(**row)
+    values = dict(row)
+    values.setdefault("geometry_count", 0)
+    values["version"] = _project_version(values)
+    return ProjectOut(**values)
+
+
+def _project_version(row: dict[str, Any]) -> str:
+    """Strong metadata version; geometry activity does not change it."""
+    digest = hashlib.sha256()
+    digest.update(row["id"].bytes)
+    for value in (row["name"], row["description"], row["updated_at"].isoformat()):
+        encoded = b"\x00" if value is None else b"\x01" + str(value).encode("utf-8")
+        digest.update(len(encoded).to_bytes(4, "big"))
+        digest.update(encoded)
+    payload = row["id"].bytes + digest.digest()
+    return base64.urlsafe_b64encode(payload).rstrip(b"=").decode("ascii")
+
+
+def _project_etag(row: dict[str, Any]) -> str:
+    return f'"{_project_version(row)}"'
 
 
 def _version(row: dict[str, Any]) -> str:
@@ -83,6 +125,21 @@ def _geometry_out(row: dict[str, Any]) -> GeometryOut:
 
 def _etag(row: dict[str, Any]) -> str:
     return f'"{_version(row)}"'
+
+
+def _check_project_if_match(value: str | None, row: dict[str, Any]) -> None:
+    if value is None:
+        raise HTTPException(
+            status_code=428,
+            detail="If-Match is required for project updates and deletion.",
+        )
+    if not re.fullmatch(r'"[A-Za-z0-9_-]{64}"', value):
+        raise HTTPException(status_code=400, detail="If-Match must contain one strong project version.")
+    if value != _project_etag(row):
+        raise HTTPException(
+            status_code=status.HTTP_412_PRECONDITION_FAILED,
+            detail="The project metadata changed since it was retrieved. Fetch it again before retrying.",
+        )
 
 
 def _check_if_match(value: str | None, row: dict[str, Any]) -> None:
@@ -123,6 +180,24 @@ async def _project_exists(connection: AsyncConnection, project_id: UUID) -> bool
     return await cursor.fetchone() is not None
 
 
+async def _project_with_count(connection: AsyncConnection, project_id: UUID) -> dict[str, Any] | None:
+    cursor = await connection.execute(
+        f"SELECT {PROJECT_WITH_COUNT} FROM gis.projects AS p "
+        "LEFT JOIN gis.geometries AS g ON g.project_id = p.id "
+        "WHERE p.id = %s GROUP BY p.id",
+        (project_id,),
+    )
+    return await cursor.fetchone()
+
+
+async def _locked_project(connection: AsyncConnection, project_id: UUID) -> dict[str, Any] | None:
+    cursor = await connection.execute(
+        f"SELECT {PROJECT_COLUMNS} FROM gis.projects WHERE id = %s FOR UPDATE",
+        (project_id,),
+    )
+    return await cursor.fetchone()
+
+
 @router.get("", response_model=ProjectPage)
 async def list_projects(
     limit: int = Query(default=50, ge=1, le=100),
@@ -132,8 +207,7 @@ async def list_projects(
     try:
         async with connection.transaction():
             cursor = await connection.execute(
-                f"SELECT {PROJECT_COLUMNS} FROM gis.projects "
-                "ORDER BY created_at, id LIMIT %s OFFSET %s",
+                PROJECT_LIST_QUERY,
                 (limit + 1, offset),
             )
             rows = await cursor.fetchall()
@@ -153,6 +227,7 @@ async def list_projects(
 @router.post("", response_model=ProjectOut, status_code=status.HTTP_201_CREATED)
 async def create_project(
     payload: ProjectCreate,
+    response: Response,
     connection: AsyncConnection = Depends(get_database),
 ) -> ProjectOut:
     try:
@@ -163,28 +238,106 @@ async def create_project(
                 (payload.name, payload.description),
             )
             row = await cursor.fetchone()
+            row["geometry_count"] = 0
     except psycopg.Error as error:
         raise _db_http_error(error) from error
+    response.headers["ETag"] = _project_etag(row)
     return project_out(row)
 
 
 @router.get("/{project_id}", response_model=ProjectOut)
 async def get_project(
     project_id: UUID,
+    response: Response,
     connection: AsyncConnection = Depends(get_database),
 ) -> ProjectOut:
     try:
         async with connection.transaction():
-            cursor = await connection.execute(
-                f"SELECT {PROJECT_COLUMNS} FROM gis.projects WHERE id = %s",
-                (project_id,),
-            )
-            row = await cursor.fetchone()
+            row = await _project_with_count(connection, project_id)
     except psycopg.Error as error:
         raise _db_http_error(error) from error
     if row is None:
         raise HTTPException(status_code=404, detail="Project not found.")
+    response.headers["ETag"] = _project_etag(row)
     return project_out(row)
+
+
+@router.patch("/{project_id}", response_model=ProjectOut)
+async def update_project(
+    project_id: UUID,
+    payload: ProjectPatch,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    connection: AsyncConnection = Depends(get_database),
+) -> ProjectOut:
+    changes = payload.model_dump(exclude_unset=True)
+    try:
+        async with connection.transaction():
+            current = await _locked_project(connection, project_id)
+            if current is None:
+                raise HTTPException(status_code=404, detail="Project not found.")
+            _check_project_if_match(if_match, current)
+
+            assignments: list[str] = []
+            parameters: list[Any] = []
+            if "name" in changes:
+                assignments.append("name = %s")
+                parameters.append(changes["name"])
+            if "description" in changes:
+                assignments.append("description = %s")
+                parameters.append(changes["description"])
+            parameters.append(project_id)
+            await connection.execute(
+                "UPDATE gis.projects SET " + ", ".join(assignments) + " WHERE id = %s",
+                tuple(parameters),
+            )
+            row = await _project_with_count(connection, project_id)
+    except HTTPException:
+        raise
+    except psycopg.Error as error:
+        raise _db_http_error(error) from error
+    if row is None:
+        raise HTTPException(status_code=404, detail="Project not found.")
+    response.headers["ETag"] = _project_etag(row)
+    return project_out(row)
+
+
+@router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_project(
+    project_id: UUID,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    connection: AsyncConnection = Depends(get_database),
+) -> Response:
+    try:
+        async with connection.transaction():
+            current = await _locked_project(connection, project_id)
+            if current is None:
+                raise HTTPException(status_code=404, detail="Project not found.")
+            _check_project_if_match(if_match, current)
+
+            count_cursor = await connection.execute(
+                "SELECT count(*)::int AS geometry_count FROM gis.geometries WHERE project_id = %s",
+                (project_id,),
+            )
+            geometry_count = (await count_cursor.fetchone())["geometry_count"]
+            if geometry_count:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"This project contains {geometry_count} geographic item(s) and cannot be deleted.",
+                )
+            try:
+                await connection.execute("DELETE FROM gis.projects WHERE id = %s", (project_id,))
+            except psycopg.errors.ForeignKeyViolation as error:
+                # The FK is the final guard against a concurrent geometry insertion.
+                raise HTTPException(
+                    status_code=409,
+                    detail="This project gained geographic items and can no longer be deleted.",
+                ) from error
+    except HTTPException:
+        raise
+    except psycopg.Error as error:
+        raise _db_http_error(error) from error
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/{project_id}/geometries", response_model=GeometryPage)

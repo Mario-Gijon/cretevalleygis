@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { AlertTriangle, FolderOpen, LoaderCircle, Plus, RefreshCw, RotateCw, Save } from "lucide-react";
+import { AlertTriangle, FolderOpen, LoaderCircle, Plus, RefreshCw, RotateCw, Save, ScanLine } from "lucide-react";
 import type { GISProject } from "@/lib/projects-api";
 import { Button } from "@/components/ui/button";
 
@@ -20,9 +20,13 @@ type ProjectWorkspaceControlProps = {
   onRetryOpen?: () => void;
   onReloadActive?: () => void;
   onRetryUncertainCreate?: () => void;
+  onManage: () => void;
+  elementCount: number;
+  onFitWorkspace?: () => void;
+  fitMessage?: string | null;
 };
 
-export function ProjectWorkspaceControl({ projects, activeProjectId, loading, creating = false, switching = false, error, createError = null, uncertainCreateName = null, missingProject = false, failedProjectOpenId = null, onChoose, onCreate, onRefreshCatalog, onRetryOpen, onReloadActive, onRetryUncertainCreate }: ProjectWorkspaceControlProps) {
+export function ProjectWorkspaceControl({ projects, activeProjectId, loading, creating = false, switching = false, error, createError = null, uncertainCreateName = null, missingProject = false, failedProjectOpenId = null, onChoose, onCreate, onRefreshCatalog, onRetryOpen, onReloadActive, onRetryUncertainCreate, onManage, elementCount, onFitWorkspace, fitMessage }: ProjectWorkspaceControlProps) {
   const [creatingProject, setCreatingProject] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -51,6 +55,11 @@ export function ProjectWorkspaceControl({ projects, activeProjectId, loading, cr
           <RefreshCw size={14} />
         </Button>
       </div>
+      <div className="project-workspace-actions">
+        <Button variant="outline" size="small" disabled={loading || switching || creating} onClick={onManage}><FolderOpen size={13} /> Gestionar proyectos</Button>
+        {elementCount > 0 && onFitWorkspace && <Button variant="ghost" size="small" disabled={switching} onClick={onFitWorkspace}><ScanLine size={13} /> Ver todas las geometrías</Button>}
+      </div>
+      {fitMessage && <p className="project-workspace-note" role="status">{fitMessage}</p>}
       {activeProjectId && onReloadActive && <Button className="project-workspace-reload" variant="ghost" size="small" disabled={loading || switching || creating} onClick={onReloadActive}>
         <RotateCw size={13} /> Recargar proyecto desde el servidor
       </Button>}

@@ -40,13 +40,15 @@ def http_request(method: str, path: str, payload=None, headers=None):
 @unittest.skipUnless(BASE_URL, "set API_TEST_BASE_URL to an API instance using a disposable PostGIS database")
 class ProjectsAPIIntegrationTests(unittest.TestCase):
     def setUp(self) -> None:
-        status, _, body = http_request(
+        status, headers, body = http_request(
             "POST",
             "/api/projects",
             {"name": f"API integration {uuid4()}", "description": "temporary disposable test"},
         )
         self.assertEqual(status, 201, body)
         self.project = body
+        self.project_etag = headers.get("ETag")
+        self.assertEqual(self.project_etag, f'"{body["version"]}"')
         self.geometries: list[tuple[str, str]] = []
 
     def tearDown(self) -> None:
@@ -267,6 +269,119 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as workers:
             delete_statuses = list(workers.map(lambda _: delete_with_same_version(), range(2)))
         self.assertCountEqual(delete_statuses, [204, 404])
+
+    def test_project_metadata_patch_etags_counts_and_geometry_revision(self) -> None:
+        project_path = f"/api/projects/{self.project['id']}"
+        status, headers, current = http_request("GET", project_path)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("ETag"), f'"{current["version"]}"')
+        self.assertEqual(current["geometry_count"], 0)
+
+        status, _, no_precondition = http_request("PATCH", project_path, {"name": "missing header"})
+        self.assertEqual(status, 428, no_precondition)
+        status, _, malformed = http_request("PATCH", project_path, {"name": "bad token"}, {"If-Match": "*"})
+        self.assertEqual(status, 400, malformed)
+        for invalid in (
+            {},
+            {"name": None},
+            {"name": "  \t"},
+            {"name": "x" * 121},
+            {"description": "x" * 2001},
+            {"updated_at": "2026-01-01T00:00:00Z"},
+        ):
+            status, _, error = http_request("PATCH", project_path, invalid, {"If-Match": self.project_etag})
+            self.assertEqual(status, 422, error)
+
+        path, _, geometry = self.create_geometry("revision stable", {"type": "Point", "coordinates": [-3.7, 37.8]})
+        status, headers, with_geometry = http_request("GET", project_path)
+        self.assertEqual(with_geometry["geometry_count"], 1)
+        status, _, list_page = http_request("GET", "/api/projects?limit=100")
+        catalog_row = next(item for item in list_page["items"] if item["id"] == self.project["id"])
+        self.assertEqual(catalog_row["geometry_count"], 1)
+        self.assertEqual(catalog_row["version"], with_geometry["version"])
+
+        status, headers, updated = http_request(
+            "PATCH", project_path, {"name": "Renombrado", "description": "Descripción nueva"},
+            {"If-Match": headers["ETag"]},
+        )
+        self.assertEqual(status, 200, updated)
+        self.assertEqual(updated["name"], "Renombrado")
+        self.assertEqual(updated["description"], "Descripción nueva")
+        self.assertNotEqual(updated["version"], with_geometry["version"])
+        status, _, still_same_geometry = http_request("GET", path)
+        self.assertEqual(still_same_geometry["geometry_revision"], geometry["geometry_revision"])
+        status, _, cleared = http_request("PATCH", project_path, {"description": None}, {"If-Match": headers["ETag"]})
+        self.assertEqual(status, 200, cleared)
+        self.assertIsNone(cleared["description"])
+        status, _, stale = http_request("PATCH", project_path, {"name": "Stale"}, {"If-Match": self.project_etag})
+        self.assertEqual(status, 412, stale)
+
+        current_version = cleared["version"]
+        def rename_project(name: str) -> int:
+            return http_request("PATCH", project_path, {"name": name}, {"If-Match": f'"{current_version}"'})[0]
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            statuses = list(workers.map(rename_project, ("Concurrent project A", "Concurrent project B")))
+        self.assertCountEqual(statuses, [200, 412])
+
+    def test_empty_project_delete_and_geometry_rejection(self) -> None:
+        project_path = f"/api/projects/{self.project['id']}"
+        status, _, missing_precondition = http_request("DELETE", project_path)
+        self.assertEqual(status, 428, missing_precondition)
+        status, _, stale_precondition = http_request("DELETE", project_path, headers={"If-Match": '"' + "x" * 64 + '"'})
+        self.assertEqual(status, 412, stale_precondition)
+
+        path, _, _ = self.create_geometry("kept while rejecting project delete", {"type": "Point", "coordinates": [1, 2]})
+        status, _, blocked = http_request("DELETE", project_path, headers={"If-Match": self.project_etag})
+        self.assertEqual(status, 409, blocked)
+        self.assertIn("geographic item", blocked["detail"])
+        status, _, still_present = http_request("GET", project_path)
+        self.assertEqual(status, 200)
+        self.assertEqual(still_present["geometry_count"], 1)
+        status, _, still_geometry = http_request("GET", path)
+        self.assertEqual(status, 200, still_geometry)
+
+        status, headers, _ = http_request("DELETE", path, headers={"If-Match": http_request("GET", path)[1]["ETag"]})
+        self.assertEqual(status, 204)
+        status, _, empty_again = http_request("GET", project_path)
+        self.assertEqual(empty_again["geometry_count"], 0)
+        status, _, _ = http_request("DELETE", project_path, headers={"If-Match": f'"{empty_again["version"]}"'})
+        self.assertEqual(status, 204)
+        status, _, missing = http_request("GET", project_path)
+        self.assertEqual(status, 404, missing)
+
+    def test_concurrent_project_delete_and_geometry_insert_preserve_foreign_key(self) -> None:
+        project_path = f"/api/projects/{self.project['id']}"
+        status, headers, current = http_request("GET", project_path)
+        project_etag = headers["ETag"]
+
+        def insert_geometry():
+            return http_request("POST", f"{project_path}/geometries", {
+                "name": "racing insert", "geometry": {"type": "Point", "coordinates": [2, 3]},
+            })
+
+        def delete_project():
+            return http_request("DELETE", project_path, headers={"If-Match": project_etag})[0]
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            insert = workers.submit(insert_geometry)
+            deletion = workers.submit(delete_project)
+            insert_status, _, inserted = insert.result()
+            delete_status = deletion.result()
+
+        if insert_status == 201:
+            self.geometries.append((f"{project_path}/geometries/{inserted['id']}", inserted["id"]))
+
+        self.assertIn(insert_status, (201, 404))
+        self.assertIn(delete_status, (204, 409))
+        self.assertFalse(insert_status == 201 and delete_status == 204)
+        project_status, _, _ = http_request("GET", project_path)
+        if delete_status == 204:
+            self.assertEqual(project_status, 404)
+        else:
+            self.assertEqual(project_status, 200)
+            status, _, page = http_request("GET", f"{project_path}/geometries")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(page["items"]), 1)
 
 
 if __name__ == "__main__":
