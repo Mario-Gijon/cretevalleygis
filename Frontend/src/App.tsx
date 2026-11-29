@@ -60,6 +60,7 @@ import { usePlaceSearchMarker } from "@/hooks/usePlaceSearchMarker";
 import { useTerrainAnalysis } from "@/hooks/useTerrainAnalysis";
 import { isSurfaceGeometryType } from "@/lib/geometry-types";
 import { isGeometryRepresentableInWebMercator, loadProject } from "@/lib/projects-api";
+import { savePendingSequentially } from "@/lib/project-switch-saves";
 import { OBJECTIVE_CRITERIA } from "@/lib/objective-criteria";
 import { CRETE_CENTER } from "@/lib/map-config";
 import type { SearchSelection } from "@/lib/place-search";
@@ -188,7 +189,7 @@ export default function App() {
   const baseLayersRef = useRef<BaseMapLayers | null>(null);
   const drawingTools = useDrawingTools();
   const projectCatalog = useGISProjects();
-  const geometryPersistence = useGeometryPersistence();
+  const geometryPersistence = useGeometryPersistence(drawingTools.elements);
   const elevationProfiles = useElevationProfiles();
   const geometryBuffer = useGeometryBuffer();
   const geometryOperations = useGeometryOperations();
@@ -206,11 +207,23 @@ export default function App() {
   const [projectLoadBusy, setProjectLoadBusy] = useState(false);
   const [projectActionError, setProjectActionError] = useState<string | null>(null);
   const [missingSavedProject, setMissingSavedProject] = useState(false);
-  const [projectSwitchRequest, setProjectSwitchRequest] = useState<{ id: string | null } | null>(null);
+  const [projectSwitchRequest, setProjectSwitchRequest] = useState<{ id: string | null; reload: boolean; requestId: number } | null>(null);
   const [projectSwitchSaving, setProjectSwitchSaving] = useState(false);
+  const [failedProjectOpenId, setFailedProjectOpenId] = useState<string | null>(null);
   const projectReadControllerRef = useRef<AbortController | null>(null);
   const projectReadGenerationRef = useRef(0);
   const restoreProjectAttemptedRef = useRef(false);
+  const projectSwitchRequestRef = useRef<typeof projectSwitchRequest>(null);
+  const projectSwitchSavingRef = useRef(false);
+  const projectLoadBusyRef = useRef(projectLoadBusy);
+  projectLoadBusyRef.current = projectLoadBusy;
+  const drawingElementsRef = useRef(drawingTools.elements);
+  drawingElementsRef.current = drawingTools.elements;
+  const projectSwitchRequestSequenceRef = useRef(0);
+  const updateProjectSwitchRequest = useCallback((next: typeof projectSwitchRequest) => {
+    projectSwitchRequestRef.current = next;
+    setProjectSwitchRequest(next);
+  }, []);
   const [comparisonAreaIds, setComparisonAreaIds] = useState<string[] | null>(null);
   const [comparisonCriterionIds, setComparisonCriterionIds] = useState(() => OBJECTIVE_CRITERIA.map((criterion) => criterion.id));
   const [panelWidth, setPanelWidth] = useState(300);
@@ -786,116 +799,190 @@ export default function App() {
     elevationProfiles.closePanel();
   }, [elevationProfiles.closePanel, geometryOperations.clearPreview]);
 
-  const performProjectSelection = useCallback(async (targetId: string | null, restore = false) => {
-    if (projectLoadBusy || geometryPersistence.hasInFlightWrites) {
-      setProjectActionError("Espera a que termine la escritura GIS antes de cambiar de proyecto.");
+  const performProjectSelection = useCallback(async (
+    targetId: string | null,
+    options: { restore?: boolean; reload?: boolean; allowDiscard?: boolean; preserveAsTemporary?: boolean } = {},
+  ) => {
+    const { restore = false, reload = false, allowDiscard = false, preserveAsTemporary = false } = options;
+    if (projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations) {
+      setProjectActionError("Espera a que terminen las operaciones GIS antes de cambiar de proyecto.");
       return false;
     }
-    if (targetId === projectCatalog.activeProjectId && !restore) {
+    if (targetId === projectCatalog.activeProjectId && !restore && !reload) {
       if (targetId === null) setMissingSavedProject(false);
       return true;
     }
+    if (!restore && !allowDiscard && !preserveAsTemporary) {
+      const currentElements = drawingElementsRef.current;
+      const pending = projectCatalog.activeProjectId
+        ? geometryPersistence.hasPendingFor(currentElements, projectCatalog.activeProjectId)
+        : currentElements.length > 0;
+      if (pending) {
+        setProjectActionError("Hay cambios locales pendientes. Guárdalos, consérvalos como copia temporal o descártalos explícitamente antes de sustituir el mapa.");
+        return false;
+      }
+    }
+    if (!geometryPersistence.beginWorkspaceTransition()) {
+      setProjectActionError("Espera a que terminen las operaciones GIS antes de cambiar de proyecto.");
+      return false;
+    }
+
+    const previousProjectId = projectCatalog.activeProjectId;
+    projectReadControllerRef.current?.abort();
+    const controller = new AbortController();
+    projectReadControllerRef.current = controller;
+    const requestId = ++projectReadGenerationRef.current;
+    setProjectActionError(null);
+    setFailedProjectOpenId(null);
 
     if (targetId === null) {
-      projectReadControllerRef.current?.abort();
-      projectReadGenerationRef.current += 1;
       drawingTools.cancelDrawing();
+      if (!geometryPersistence.detachAll()) {
+        geometryPersistence.cancelWorkspaceTransition();
+        setProjectActionError("Espera a que terminen las operaciones GIS antes de continuar en modo temporal.");
+        return false;
+      }
       projectCatalog.setActiveProjectId(null);
-      geometryPersistence.detachAll();
       setProjectActionError(null);
+      setFailedProjectOpenId(null);
       setMissingSavedProject(false);
       resetProjectLocalViews();
       return true;
     }
 
-    projectReadControllerRef.current?.abort();
-    const controller = new AbortController();
-    projectReadControllerRef.current = controller;
-    const requestId = ++projectReadGenerationRef.current;
+    projectLoadBusyRef.current = true;
     setProjectLoadBusy(true);
-    setProjectActionError(null);
     try {
       const loaded = await loadProject(targetId, controller.signal);
       if (controller.signal.aborted || requestId !== projectReadGenerationRef.current) return false;
       const unsupported = loaded.geometries.find((item) => !isGeometryRepresentableInWebMercator(item.geometry));
       if (unsupported) throw new Error(`«${unsupported.name}» queda fuera de los límites de latitud que representa el mapa. No se cargó ni modificó el proyecto.`);
-
+      if (restore && drawingElementsRef.current.length > 0) {
+        geometryPersistence.cancelWorkspaceTransition();
+        setFailedProjectOpenId(null);
+        setProjectActionError("Se conservó tu dibujo en exploración temporal. El último proyecto no se abrió automáticamente; selecciónalo cuando quieras reemplazar el contenido del mapa.");
+        return false;
+      }
+      if (controller.signal.aborted || requestId !== projectReadGenerationRef.current) return false;
+      if (!geometryPersistence.activateWorkspace(targetId)) throw new Error("No se pudo confirmar el cambio de espacio de trabajo.");
       drawingTools.cancelDrawing();
       const localRefs = drawingTools.replaceElementsFromGeoJSON(loaded.geometries.map((item) => ({ name: item.name, geometry: item.geometry })));
       geometryPersistence.bindLoaded(targetId, localRefs, loaded.geometries);
       projectCatalog.setActiveProjectId(targetId);
       setMissingSavedProject(false);
+      setFailedProjectOpenId(null);
       setProjectActionError(null);
       resetProjectLocalViews();
       return true;
     } catch (error) {
       if (!controller.signal.aborted && requestId === projectReadGenerationRef.current) {
+        geometryPersistence.activateWorkspace(previousProjectId);
+        geometryPersistence.cancelWorkspaceTransition();
+        setFailedProjectOpenId(targetId);
         setProjectActionError(error instanceof Error ? error.message : "No se pudo recuperar el proyecto completo.");
       }
       return false;
     } finally {
-      if (requestId === projectReadGenerationRef.current) setProjectLoadBusy(false);
+      if (requestId === projectReadGenerationRef.current) {
+        projectLoadBusyRef.current = false;
+        setProjectLoadBusy(false);
+      }
     }
-  }, [drawingTools.cancelDrawing, drawingTools.elements, drawingTools.replaceElementsFromGeoJSON, geometryPersistence.bindLoaded, geometryPersistence.detachAll, geometryPersistence.hasInFlightWrites, geometryPersistence.hasPendingFor, projectCatalog.activeProjectId, projectCatalog.setActiveProjectId, projectLoadBusy, resetProjectLocalViews]);
+  }, [drawingTools.cancelDrawing, drawingTools.replaceElementsFromGeoJSON, geometryPersistence.activateWorkspace, geometryPersistence.beginWorkspaceTransition, geometryPersistence.bindLoaded, geometryPersistence.cancelWorkspaceTransition, geometryPersistence.detachAll, geometryPersistence.hasInFlightOperations, geometryPersistence.hasPendingFor, projectCatalog.activeProjectId, projectCatalog.setActiveProjectId, resetProjectLocalViews]);
 
-  const requestProjectSelection = (targetId: string | null) => {
-    if (projectCatalog.activeProjectId === targetId && !missingSavedProject) return;
-    if (projectLoadBusy || geometryPersistence.hasInFlightWrites) {
-      setProjectActionError("Espera a que termine la escritura GIS antes de cambiar de proyecto.");
+  const requestProjectSelection = (targetId: string | null, reload = false) => {
+    if (projectCatalog.activeProjectId === targetId && !missingSavedProject && !reload) return;
+    if (projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations) {
+      setProjectActionError("Espera a que terminen las operaciones GIS antes de cambiar de proyecto.");
       return;
     }
-    if (projectCatalog.activeProjectId || drawingTools.elements.length > 0) {
+    if (projectCatalog.activeProjectId || drawingElementsRef.current.length > 0) {
       setProjectActionError(null);
-      setProjectSwitchRequest({ id: targetId });
+      updateProjectSwitchRequest({ id: targetId, reload, requestId: ++projectSwitchRequestSequenceRef.current });
     } else {
-      void performProjectSelection(targetId);
+      void performProjectSelection(targetId, { reload });
     }
   };
 
   const saveAndContinueProjectSwitch = async () => {
-    if (!projectSwitchRequest || projectSwitchSaving) return;
-    const destination = projectSwitchRequest.id;
+    const request = projectSwitchRequestRef.current;
+    if (!request || projectSwitchSavingRef.current || projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations) return;
+    const destination = request.id;
     const source = projectCatalog.activeProjectId ?? destination;
-    const candidates = projectCatalog.activeProjectId
-      ? drawingTools.elements.filter((element) => geometryPersistence.viewFor(element, projectCatalog.activeProjectId).dirty)
-      : destination ? drawingTools.elements : [];
+    if (!source) return;
+    const workspace = geometryPersistence.captureWorkspace();
+    const candidateIds = drawingElementsRef.current
+      .filter((element) => projectCatalog.activeProjectId
+        ? geometryPersistence.viewFor(element, projectCatalog.activeProjectId).dirty
+        : geometryPersistence.viewFor(element, source).dirty)
+      .map((element) => element.id);
+    projectSwitchSavingRef.current = true;
     setProjectSwitchSaving(true);
     setProjectActionError(null);
     try {
-      for (const element of candidates) {
-        const saved = await geometryPersistence.saveElement(element, source);
-        if (!saved) throw new Error(`No se pudo guardar «${element.name}». Revisa su estado antes de cambiar de proyecto.`);
+      const saveResult = await savePendingSequentially(
+        candidateIds,
+        (id) => drawingElementsRef.current.find((item) => item.id === id) ?? null,
+        (element) => geometryPersistence.saveElement(element, source),
+        () => projectSwitchRequestRef.current === request && geometryPersistence.isWorkspaceCurrent(workspace),
+      );
+      if (saveResult.stale) return;
+      if (saveResult.failedId) {
+        const failedElement = drawingElementsRef.current.find((item) => item.id === saveResult.failedId);
+        const partial = saveResult.completedIds.length ? ` Se confirmaron ${saveResult.completedIds.length} guardado(s); puedes reintentar solo los pendientes.` : "";
+        throw new Error(`No se pudo confirmar el guardado de «${failedElement?.name ?? "un elemento"}». Resuelve el conflicto o el resultado incierto antes de volver a intentarlo.${partial}`);
       }
-      if (destination === null) {
-        await performProjectSelection(null);
-        setProjectSwitchRequest(null);
-      } else if (await performProjectSelection(destination)) setProjectSwitchRequest(null);
+      if (projectSwitchRequestRef.current !== request || !geometryPersistence.isWorkspaceCurrent(workspace)) return;
+      const remaining = drawingElementsRef.current.filter((element) => geometryPersistence.viewFor(element, source).dirty);
+      if (remaining.length > 0) {
+        throw new Error(`El mapa cambió durante el guardado. Revisa ${remaining.length} elemento(s) pendiente(s) y vuelve a guardar antes de cambiar de proyecto.`);
+      }
+      const complete = await performProjectSelection(destination, { reload: request.reload });
+      if (complete && projectSwitchRequestRef.current === request) updateProjectSwitchRequest(null);
     } catch (error) {
-      setProjectActionError(error instanceof Error ? error.message : "No se pudieron guardar los cambios del espacio de trabajo.");
-    } finally { setProjectSwitchSaving(false); }
+      if (projectSwitchRequestRef.current === request) {
+        setProjectActionError(error instanceof Error ? error.message : "No se pudieron guardar los cambios del espacio de trabajo.");
+      }
+    } finally {
+      projectSwitchSavingRef.current = false;
+      setProjectSwitchSaving(false);
+    }
   };
 
   const continueProjectSwitchTemporarily = () => {
-    if (!projectSwitchRequest || projectSwitchRequest.id !== null) return;
-    void performProjectSelection(null).then((complete) => { if (complete) setProjectSwitchRequest(null); });
+    const request = projectSwitchRequestRef.current;
+    if (!request || request.id !== null || projectSwitchSavingRef.current || projectLoadBusyRef.current) return;
+    void performProjectSelection(null, { preserveAsTemporary: true }).then((complete) => {
+      if (complete && projectSwitchRequestRef.current === request) updateProjectSwitchRequest(null);
+    });
   };
 
   const discardAndContinueProjectSwitch = () => {
-    if (!projectSwitchRequest) return;
-    const target = projectSwitchRequest.id;
+    const request = projectSwitchRequestRef.current;
+    if (!request || projectSwitchSavingRef.current || projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations) return;
+    const target = request.id;
     if (target === null) {
       projectReadControllerRef.current?.abort();
       projectReadGenerationRef.current += 1;
+      if (!geometryPersistence.detachAll()) return;
       drawingTools.clearWorkspace();
-      geometryPersistence.detachAll();
       projectCatalog.setActiveProjectId(null);
       setMissingSavedProject(false);
+      setFailedProjectOpenId(null);
       resetProjectLocalViews();
       setProjectActionError(null);
-      setProjectSwitchRequest(null);
+      updateProjectSwitchRequest(null);
       return;
     }
-    void performProjectSelection(target).then((complete) => { if (complete) setProjectSwitchRequest(null); });
+    void performProjectSelection(target, { reload: request.reload, allowDiscard: true }).then((complete) => {
+      if (complete && projectSwitchRequestRef.current === request) updateProjectSwitchRequest(null);
+    });
+  };
+
+  const cancelProjectSwitch = () => {
+    if (projectSwitchSavingRef.current || projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations) return;
+    updateProjectSwitchRequest(null);
+    setProjectActionError(null);
   };
 
   useEffect(() => {
@@ -909,7 +996,7 @@ export default function App() {
       setMissingSavedProject(true);
       return;
     }
-    void performProjectSelection(rememberedId, true);
+    void performProjectSelection(rememberedId, { restore: true });
   }, [performProjectSelection, projectCatalog.restoreProjectId, projectCatalog.loading, projectCatalog.error, projectCatalog.projects, projectCatalog.setActiveProjectId]);
 
   useEffect(() => () => projectReadControllerRef.current?.abort(), []);
@@ -934,12 +1021,14 @@ export default function App() {
   };
 
   const deleteElementWithPersistence = async (element: DrawnElement, alreadyConfirmed = false) => {
+    const current = drawingElementsRef.current.find((candidate) => candidate.id === element.id);
+    if (!current) return false;
     if (!alreadyConfirmed) {
-      const state = geometryPersistence.viewFor(element, projectCatalog.activeProjectId);
-      if (!window.confirm(`¿Eliminar «${element.name}»${state.label === "Guardado" ? " del proyecto y del mapa" : " del mapa"}? Esta acción no se puede deshacer.`)) return false;
+      const state = geometryPersistence.viewFor(current, projectCatalog.activeProjectId);
+      if (!window.confirm(`¿Eliminar «${current.name}»${state.label === "Guardado" ? " del proyecto y del mapa" : " del mapa"}? Esta acción no se puede deshacer.`)) return false;
     }
-    if (geometryPersistence.viewFor(element, projectCatalog.activeProjectId).busy) return false;
-    return geometryPersistence.deleteElement(element, projectCatalog.activeProjectId, () => drawingTools.deleteElement(element.id));
+    if (geometryPersistence.viewFor(current, projectCatalog.activeProjectId).busy) return false;
+    return geometryPersistence.deleteElement(current, projectCatalog.activeProjectId, () => drawingTools.deleteElement(current.id));
   };
 
   const handleDeleteElement = (id: string) => {
@@ -948,10 +1037,18 @@ export default function App() {
   };
 
   const handleDeleteSelected = () => {
-    const selected = drawingTools.elements.filter((element) => drawingTools.selectedIds.includes(element.id));
+    const selectedIds = [...drawingTools.selectedIds];
+    const selected = drawingElementsRef.current.filter((element) => selectedIds.includes(element.id));
     if (selected.length === 0 || selected.some((element) => geometryPersistence.viewFor(element, projectCatalog.activeProjectId).busy)) return;
     if (!window.confirm(`¿Eliminar ${selected.length === 1 ? `«${selected[0].name}»` : `${selected.length} elementos seleccionados`}? Los elementos guardados se eliminarán del proyecto con confirmación del servidor.`)) return;
-    void (async () => { for (const element of selected) await deleteElementWithPersistence(element, true); })();
+    const workspace = geometryPersistence.captureWorkspace();
+    void (async () => {
+      for (const selectedElement of selected) {
+        if (!geometryPersistence.isWorkspaceCurrent(workspace)) break;
+        const current = drawingElementsRef.current.find((element) => element.id === selectedElement.id);
+        if (current) await deleteElementWithPersistence(current, true);
+      }
+    })();
   };
 
   const persistenceActionsFor = (element: DrawnElement) => (
@@ -960,7 +1057,7 @@ export default function App() {
       persistent={Boolean(projectCatalog.activeProjectId)}
       onSave={() => { void geometryPersistence.saveElement(element, projectCatalog.activeProjectId); }}
       onReconcile={() => { void geometryPersistence.reconcile(element, projectCatalog.activeProjectId, () => drawingTools.deleteElement(element.id)); }}
-      onUseRemote={() => geometryPersistence.useRemoteVersion(element.id, drawingTools.replaceElementFromGeoJSON)}
+      onUseRemote={() => geometryPersistence.useRemoteVersion(element.id, drawingTools.replaceElementFromGeoJSON, drawingTools.renameElement)}
       onKeepLocal={() => { void geometryPersistence.keepLocalAndReapply(element, projectCatalog.activeProjectId); }}
       onSaveAsNew={() => {
         if (window.confirm("Se creará un nuevo registro; el elemento remoto anterior ya no existe. ¿Continuar?")) {
@@ -1351,14 +1448,20 @@ export default function App() {
             creating={projectCatalog.creating}
             switching={projectLoadBusy || geometryPersistence.allBusy}
             error={projectActionError ?? projectCatalog.error}
+            createError={projectCatalog.createError}
+            uncertainCreateName={projectCatalog.uncertainCreate?.name ?? null}
             missingProject={missingSavedProject}
+            failedProjectOpenId={failedProjectOpenId}
             onChoose={requestProjectSelection}
             onCreate={createGISProject}
-            onRetry={() => {
-              setProjectActionError(null);
-              void projectCatalog.refresh().then((items) => {
-                if (items && projectCatalog.activeProjectId) void performProjectSelection(projectCatalog.activeProjectId, true);
-              });
+            onRefreshCatalog={() => { void projectCatalog.refresh(); }}
+            onRetryUncertainCreate={() => { void projectCatalog.retryUncertainCreate(); }}
+            onRetryOpen={() => {
+              if (!failedProjectOpenId) return;
+              requestProjectSelection(failedProjectOpenId, failedProjectOpenId === projectCatalog.activeProjectId);
+            }}
+            onReloadActive={() => {
+              if (projectCatalog.activeProjectId) requestProjectSelection(projectCatalog.activeProjectId, true);
             }}
           />}
 
@@ -1376,7 +1479,7 @@ export default function App() {
               onGeometryOperations={openGeometryOperations}
               onSave={(element) => { void geometryPersistence.saveElement(element, projectCatalog.activeProjectId); }}
               onReconcile={(element) => { void geometryPersistence.reconcile(element, projectCatalog.activeProjectId, () => drawingTools.deleteElement(element.id)); }}
-              onUseRemote={(element) => geometryPersistence.useRemoteVersion(element.id, drawingTools.replaceElementFromGeoJSON)}
+              onUseRemote={(element) => geometryPersistence.useRemoteVersion(element.id, drawingTools.replaceElementFromGeoJSON, drawingTools.renameElement)}
               onKeepLocal={(element) => { void geometryPersistence.keepLocalAndReapply(element, projectCatalog.activeProjectId); }}
               onSaveAsNew={(element) => {
                 if (window.confirm("Se creará un nuevo registro; el elemento remoto anterior ya no existe. ¿Continuar?")) {
@@ -1545,6 +1648,10 @@ export default function App() {
             onMapReady={handleMapReady}
             onCenterChange={handleMapCenterChange}
           />
+          {projectLoadBusy && <div className="project-load-shield" role="status" aria-live="polite">
+            <LoaderCircle size={16} className="spinner" aria-hidden="true" />
+            <span>Abriendo proyecto. El mapa está protegido mientras se recuperan sus geometrías…</span>
+          </div>}
 
           {viewMode === "3d" && (
             <Suspense fallback={(
@@ -1777,7 +1884,7 @@ export default function App() {
         onSaveAndContinue={() => { void saveAndContinueProjectSwitch(); }}
         onContinueTemporary={continueProjectSwitchTemporarily}
         onDiscard={discardAndContinueProjectSwitch}
-        onCancel={() => { setProjectSwitchRequest(null); setProjectActionError(null); }}
+        onCancel={cancelProjectSwitch}
       />}
     </div>
   );

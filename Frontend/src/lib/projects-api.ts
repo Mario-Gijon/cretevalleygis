@@ -150,9 +150,12 @@ function parseProject(value: unknown): GISProject {
   return value as GISProject;
 }
 
-function parseStoredGeometry(value: unknown, projectId: string): StoredGeometry {
+function parseStoredGeometry(value: unknown, projectId: string, expectedGeometryId?: string): StoredGeometry {
   if (!object(value) || !UUID_PATTERN.test(String(value.id)) || value.project_id !== projectId) {
     throw new PersistenceApiError("El servidor devolvió una geometría asociada a otro proyecto.", { code: "invalid-response" });
+  }
+  if (expectedGeometryId !== undefined && value.id !== expectedGeometryId) {
+    throw new PersistenceApiError("El servidor devolvió otro identificador de geometría.", { code: "invalid-response" });
   }
   assertName(value.name);
   if (!Number.isSafeInteger(value.geometry_revision) || Number(value.geometry_revision) < 1
@@ -272,7 +275,9 @@ export async function listProjects(signal?: AbortSignal): Promise<GISProject[]> 
 
 export async function getProject(projectId: string, signal?: AbortSignal): Promise<GISProject> {
   assertUuid(projectId);
-  return parseProject(await fetchJson(`/api/projects/${encodeURIComponent(projectId)}`, signal));
+  const project = parseProject(await fetchJson(`/api/projects/${encodeURIComponent(projectId)}`, signal));
+  if (project.id !== projectId) throw new PersistenceApiError("El servidor devolvió otro proyecto.", { code: "invalid-response" });
+  return project;
 }
 
 export async function listProjectGeometries(projectId: string, signal?: AbortSignal): Promise<StoredGeometry[]> {
@@ -322,17 +327,34 @@ export async function createProject(payload: NewProject): Promise<GISProject> {
   if (!name || name.length > 120 || (payload.description?.length ?? 0) > 2000) {
     throw new PersistenceApiError("Revisa el nombre y la descripción del proyecto.", { status: 422 });
   }
-  return parseProject(await sendWrite("/api/projects", "POST", { name, description: payload.description?.trim() || null }));
+  const description = payload.description?.trim() || null;
+  const response = await sendWrite("/api/projects", "POST", { name, description });
+  try {
+    const project = parseProject(response);
+    if (project.name !== name || project.description !== description) {
+      throw new PersistenceApiError("La respuesta no corresponde al proyecto solicitado.", { code: "invalid-response" });
+    }
+    return project;
+  } catch (error) {
+    throw uncertainConfirmedWrite(error);
+  }
 }
 
 export async function createGeometry(projectId: string, payload: NewGeometry): Promise<StoredGeometry> {
   assertUuid(projectId);
   assertName(payload.name);
+  const name = payload.name.trim();
   const geometry = validateGeoJSONGeometry(payload.geometry);
-  return parseStoredGeometry(
-    await sendWrite(`/api/projects/${encodeURIComponent(projectId)}/geometries`, "POST", { name: payload.name, geometry }),
-    projectId,
-  );
+  const response = await sendWrite(`/api/projects/${encodeURIComponent(projectId)}/geometries`, "POST", { name, geometry });
+  try {
+    const stored = parseStoredGeometry(response, projectId);
+    if (stored.name !== name || !geometriesEquivalent(stored.geometry, geometry)) {
+      throw new PersistenceApiError("La respuesta no corresponde a la geometría solicitada.", { code: "invalid-response" });
+    }
+    return stored;
+  } catch (error) {
+    throw uncertainConfirmedWrite(error);
+  }
 }
 
 export async function getStoredGeometry(projectId: string, geometryId: string, signal?: AbortSignal): Promise<StoredGeometry> {
@@ -341,6 +363,7 @@ export async function getStoredGeometry(projectId: string, geometryId: string, s
   return parseStoredGeometry(
     await fetchJson(`/api/projects/${encodeURIComponent(projectId)}/geometries/${encodeURIComponent(geometryId)}`, signal),
     projectId,
+    geometryId,
   );
 }
 
@@ -357,14 +380,41 @@ export async function patchGeometry(
   }
   if (patch.name !== undefined) assertName(patch.name);
   if (patch.geometry !== undefined) validateGeoJSONGeometry(patch.geometry);
-  return parseStoredGeometry(
-    await sendWrite(
+  const response = await sendWrite(
       `/api/projects/${encodeURIComponent(projectId)}/geometries/${encodeURIComponent(geometryId)}`,
       "PATCH",
       patch,
       version,
-    ),
-    projectId,
+    );
+  try {
+    const stored = parseStoredGeometry(response, projectId, geometryId);
+    if ((patch.name !== undefined && stored.name !== patch.name)
+      || (patch.geometry !== undefined && !geometriesEquivalent(stored.geometry, patch.geometry))) {
+      throw new PersistenceApiError("La respuesta no corresponde a la actualización solicitada.", { code: "invalid-response" });
+    }
+    return stored;
+  } catch (error) {
+    throw uncertainConfirmedWrite(error);
+  }
+}
+
+/** Compare geographic coordinate structures while ignoring Web Mercator round-trip noise (< about 1 cm). */
+export function geometriesEquivalent(a: GeoJSONDrawingGeometry, b: GeoJSONDrawingGeometry, tolerance = 1e-7): boolean {
+  const compare = (left: unknown, right: unknown): boolean => {
+    if (typeof left === "number" && typeof right === "number") return Math.abs(left - right) <= tolerance;
+    if (Array.isArray(left) && Array.isArray(right)) {
+      return left.length === right.length && left.every((value, index) => compare(value, right[index]));
+    }
+    return left === right;
+  };
+  return a.type === b.type && compare(a.coordinates, b.coordinates);
+}
+
+function uncertainConfirmedWrite(error: unknown): PersistenceApiError {
+  const detail = error instanceof Error ? error.message : "La respuesta del servidor no es válida.";
+  return new PersistenceApiError(
+    `${detail} El servidor respondió con éxito, pero no se pudo confirmar qué registro quedó guardado. Consulta el servidor antes de reintentar.`,
+    { code: "invalid-response", outcomeUncertain: true },
   );
 }
 

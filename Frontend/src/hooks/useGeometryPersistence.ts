@@ -1,6 +1,7 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import type { GeoJSONDrawingGeometry } from "@/lib/geometry-types";
+import { canAssociateCandidate, PersistenceOperationGate, type PersistenceOperationToken, type WorkspaceIdentity } from "@/lib/persistence-operation-gate";
 import {
   createGeometry,
   deleteGeometry,
@@ -8,6 +9,7 @@ import {
   listProjectGeometries,
   patchGeometry,
   PersistenceApiError,
+  geometriesEquivalent,
   type StoredGeometry,
 } from "@/lib/projects-api";
 
@@ -36,20 +38,64 @@ export type PersistenceView = {
   issue?: Issue;
 };
 
+type OperationKind = "saving" | "deleting" | "reconciling";
+
 function elementGeometry(element: DrawnElement): GeoJSONDrawingGeometry | null {
   return element.geoJsonPoint ?? element.geoJsonLineString ?? element.geoJsonGeometry ?? null;
 }
 
-function sameGeometry(a: GeoJSONDrawingGeometry, b: GeoJSONDrawingGeometry): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
-export function useGeometryPersistence() {
+export function useGeometryPersistence(elements: DrawnElement[] = []) {
   const [bindings, setBindings] = useState<Record<string, Binding>>({});
   const [issues, setIssues] = useState<Record<string, Issue>>({});
-  const [busy, setBusy] = useState<Record<string, "saving" | "deleting" | undefined>>({});
+  const [busy, setBusy] = useState<Record<string, OperationKind | undefined>>({});
   const [inFlightCount, setInFlightCount] = useState(0);
-  const inFlight = useRef(new Set<string>());
+  const gateRef = useRef<PersistenceOperationGate | null>(null);
+  if (!gateRef.current) gateRef.current = new PersistenceOperationGate();
+  const gate = gateRef.current;
+  const elementsRef = useRef(elements);
+  elementsRef.current = elements;
+  const bindingsRef = useRef(bindings);
+  bindingsRef.current = bindings;
+  const issuesRef = useRef(issues);
+  issuesRef.current = issues;
+  const readControllersRef = useRef(new Map<string, AbortController>());
+
+  const updateBindings = useCallback((update: (current: Record<string, Binding>) => Record<string, Binding>) => {
+    const next = update(bindingsRef.current);
+    bindingsRef.current = next;
+    setBindings(next);
+  }, []);
+  const updateIssues = useCallback((update: (current: Record<string, Issue>) => Record<string, Issue>) => {
+    const next = update(issuesRef.current);
+    issuesRef.current = next;
+    setIssues(next);
+  }, []);
+
+  useEffect(() => () => {
+    for (const controller of readControllersRef.current.values()) controller.abort();
+    readControllersRef.current.clear();
+  }, []);
+
+  const beginOperation = useCallback((localId: string, projectId: string, kind: OperationKind) => {
+    const token = gate.begin(localId, projectId);
+    if (!token) return null;
+    setInFlightCount(gate.activeCount);
+    setBusy((current) => ({ ...current, [localId]: kind }));
+    return token;
+  }, [gate]);
+
+  const finishOperation = useCallback((token: PersistenceOperationToken) => {
+    gate.finish(token);
+    setInFlightCount(gate.activeCount);
+    setBusy((current) => {
+      if (!gate.canApply(token)) return current;
+      const next = { ...current };
+      delete next[token.localId];
+      return next;
+    });
+    const controller = readControllersRef.current.get(token.localId);
+    if (controller) readControllersRef.current.delete(token.localId);
+  }, [gate]);
 
   const bindLoaded = useCallback((
     projectId: string,
@@ -57,6 +103,10 @@ export function useGeometryPersistence() {
     stored: StoredGeometry[],
   ) => {
     if (localRefs.length !== stored.length) throw new Error("El proyecto no se pudo asociar por completo.");
+    if (new Set(localRefs.map((item) => item.localId)).size !== localRefs.length
+      || new Set(stored.map((item) => item.id)).size !== stored.length) {
+      throw new Error("La asociación del proyecto no es uno a uno.");
+    }
     const next: Record<string, Binding> = {};
     localRefs.forEach((local, index) => {
       const remote = stored[index];
@@ -71,21 +121,46 @@ export function useGeometryPersistence() {
         baselineLocalGeometryRevision: local.geometryRevision,
       };
     });
+    if (gate.captureWorkspace().projectId !== projectId && !gate.setWorkspace(projectId)) {
+      throw new Error("Espera a que terminen las operaciones GIS antes de abrir el proyecto.");
+    }
+    bindingsRef.current = next;
+    issuesRef.current = {};
     setBindings(next);
     setIssues({});
-  }, []);
+  }, [gate]);
+
+  const activateWorkspace = useCallback((projectId: string | null) => {
+    if (!gate.setWorkspace(projectId)) return false;
+    for (const controller of readControllersRef.current.values()) controller.abort();
+    readControllersRef.current.clear();
+    setBusy({});
+    return true;
+  }, [gate]);
 
   const detachAll = useCallback(() => {
+    if (!gate.setWorkspace(null)) return false;
+    for (const controller of readControllersRef.current.values()) controller.abort();
+    readControllersRef.current.clear();
+    setBusy({});
+    bindingsRef.current = {};
+    issuesRef.current = {};
     setBindings({});
     setIssues({});
-  }, []);
+    return true;
+  }, [gate]);
+
+  const beginWorkspaceTransition = useCallback(() => gate.beginTransition(), [gate]);
+  const cancelWorkspaceTransition = useCallback(() => gate.cancelTransition(), [gate]);
+  const captureWorkspace = useCallback(() => gate.captureWorkspace(), [gate]);
+  const isWorkspaceCurrent = useCallback((identity: WorkspaceIdentity) => gate.isWorkspaceCurrent(identity), [gate]);
 
   const viewFor = useCallback((element: DrawnElement, activeProjectId: string | null): PersistenceView => {
-    if (!activeProjectId) return { label: "Temporal", busy: false, dirty: false };
     const operation = busy[element.id];
-    const issue = issues[element.id];
-    const binding = bindings[element.id];
-    if (operation) return { label: operation === "saving" ? "Guardando" : "Eliminando", busy: true, dirty: true, ...(issue ? { issue } : {}) };
+    const issue = issuesRef.current[element.id];
+    const binding = bindingsRef.current[element.id];
+    if (operation) return { label: operation === "saving" ? "Guardando" : operation === "deleting" ? "Eliminando" : "Consultando servidor", busy: true, dirty: true, ...(issue ? { issue } : {}) };
+    if (!activeProjectId) return { label: "Temporal", busy: false, dirty: false };
     if (issue?.kind === "conflict" || issue?.kind === "delete-conflict") return { label: "Conflicto", busy: false, dirty: true, issue };
     if (issue?.kind === "uncertain-create" || issue?.kind === "uncertain-update" || issue?.kind === "uncertain-delete") {
       return { label: "Resultado incierto", busy: false, dirty: true, issue };
@@ -96,269 +171,382 @@ export function useGeometryPersistence() {
     const geometryDirty = element.geometryRevision !== binding.baselineLocalGeometryRevision;
     const nameDirty = element.name !== binding.savedName;
     return { label: geometryDirty || nameDirty ? "Cambios sin guardar" : "Guardado", busy: false, dirty: geometryDirty || nameDirty };
-  }, [bindings, busy, issues]);
+  }, [busy]);
 
   const saveElement = useCallback(async (element: DrawnElement, projectId: string | null, forceNew = false): Promise<boolean> => {
-    if (!projectId || inFlight.current.has(element.id)) return false;
-    const geometry = elementGeometry(element);
+    const currentElement = elementsRef.current.find((item) => item.id === element.id);
+    if (!projectId || !currentElement || gate.isTransitioning || gate.isBusy(element.id)) return false;
+    const geometry = elementGeometry(currentElement);
     if (!geometry) {
-      setIssues((current) => ({ ...current, [element.id]: { kind: "error", message: "La geometría no está disponible para guardar." } }));
+      updateIssues((current) => ({ ...current, [element.id]: { kind: "error", message: "La geometría no está disponible para guardar." } }));
       return false;
     }
-    if (!forceNew && ["uncertain-create", "uncertain-update", "uncertain-delete", "conflict", "remote-missing"].includes(issues[element.id]?.kind ?? "")) return false;
+    const currentIssue = issuesRef.current[element.id];
+    if (!forceNew && ["uncertain-create", "uncertain-update", "uncertain-delete", "conflict", "remote-missing"].includes(currentIssue?.kind ?? "")) return false;
 
-    const snapshot = { name: element.name.trim(), geometry, localRevision: element.geometryRevision };
-    const binding = forceNew ? undefined : bindings[element.id];
+    const snapshot = { name: currentElement.name.trim(), geometry, localRevision: currentElement.geometryRevision };
+    const binding = forceNew ? undefined : bindingsRef.current[element.id];
     const isBound = binding?.projectId === projectId;
     const patch: { name?: string; geometry?: GeoJSONDrawingGeometry } = {};
     if (isBound && snapshot.name !== binding.savedName) patch.name = snapshot.name;
-    if (isBound && snapshot.localRevision !== binding.baselineLocalGeometryRevision) patch.geometry = snapshot.geometry;
-    if (isBound && Object.keys(patch).length === 0) return true;
+    if (isBound && !geometriesEquivalent(snapshot.geometry, binding.savedGeometry)) patch.geometry = snapshot.geometry;
+    if (isBound && Object.keys(patch).length === 0) {
+      const latest = bindingsRef.current[element.id];
+      if (!latest || latest.projectId !== projectId || latest.geometryId !== binding.geometryId) return false;
+      const next = { ...bindingsRef.current, [element.id]: { ...latest, baselineLocalGeometryRevision: snapshot.localRevision } };
+      bindingsRef.current = next;
+      setBindings(next);
+      return true;
+    }
 
-    inFlight.current.add(element.id);
-    setInFlightCount((count) => count + 1);
-    setBusy((current) => ({ ...current, [element.id]: "saving" }));
-    setIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
+    const operation = beginOperation(element.id, projectId, "saving");
+    if (!operation) return false;
+    updateIssues((current) => { if (!gate.canApply(operation)) return current; const next = { ...current }; delete next[element.id]; return next; });
     try {
       const saved = isBound
         ? await patchGeometry(projectId, binding.geometryId, binding.version, patch)
         : await createGeometry(projectId, { name: snapshot.name, geometry: snapshot.geometry });
-      setBindings((current) => ({
-        ...current,
-        [element.id]: {
+      if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return false;
+      if (!gate.canApply(operation)) return false;
+      const nextBindings = { ...bindingsRef.current, [element.id]: {
           projectId,
           geometryId: saved.id,
           version: saved.version,
           serverGeometryRevision: saved.geometry_revision,
-          savedName: snapshot.name,
-          savedGeometry: snapshot.geometry,
+          savedName: saved.name,
+          savedGeometry: saved.geometry,
           baselineLocalGeometryRevision: snapshot.localRevision,
-        },
-      }));
+        } };
+      bindingsRef.current = nextBindings;
+      setBindings(nextBindings);
+      const nextIssues = { ...issuesRef.current };
+      delete nextIssues[element.id];
+      issuesRef.current = nextIssues;
+      setIssues(nextIssues);
       return true;
     } catch (error) {
+      if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return false;
       const apiError = error instanceof PersistenceApiError ? error : new PersistenceApiError("No se pudo guardar el elemento.");
       if (apiError.status === 412) {
         let remote: StoredGeometry | null = null;
         try { if (isBound) remote = await getStoredGeometry(projectId, binding.geometryId); } catch { /* Local edits remain untouched. */ }
-        setIssues((current) => ({ ...current, [element.id]: { kind: "conflict", message: apiError.message, snapshot, remote } }));
+        if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return false;
+        updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "conflict", message: apiError.message, snapshot, remote } }) : current);
       } else if (apiError.outcomeUncertain) {
-        setIssues((current) => ({ ...current, [element.id]: {
+        updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: {
           kind: isBound ? "uncertain-update" : "uncertain-create",
           message: apiError.message,
           snapshot,
-        } }));
+        } }) : current);
       } else if (isBound && apiError.status === 404) {
-        setIssues((current) => ({ ...current, [element.id]: { kind: "remote-missing", message: "La geometría ya no existe en el servidor." } }));
+        updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "remote-missing", message: "La geometría ya no existe en el servidor." } }) : current);
       } else {
-        setIssues((current) => ({ ...current, [element.id]: { kind: "error", message: apiError.message } }));
+        updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "error", message: apiError.message } }) : current);
       }
       return false;
     } finally {
-      inFlight.current.delete(element.id);
-      setInFlightCount((count) => Math.max(0, count - 1));
-      setBusy((current) => { const next = { ...current }; delete next[element.id]; return next; });
+      finishOperation(operation);
     }
-  }, [bindings, issues]);
+  }, [beginOperation, finishOperation, gate]);
 
   const reconcile = useCallback(async (element: DrawnElement, projectId: string | null, removeLocal?: () => void) => {
-    if (!projectId) return;
-    const issue = issues[element.id];
-    const binding = bindings[element.id];
+    const currentElement = elementsRef.current.find((item) => item.id === element.id);
+    if (!projectId || !currentElement || gate.isTransitioning || gate.isBusy(element.id)) return;
+    const issue = issuesRef.current[element.id];
+    const binding = bindingsRef.current[element.id];
     if (!issue) return;
+    const operation = beginOperation(element.id, projectId, "reconciling");
+    if (!operation) return;
+    const controller = new AbortController();
+    readControllersRef.current.set(element.id, controller);
     try {
       if (issue.kind === "uncertain-create" && issue.snapshot) {
-        const candidates = (await listProjectGeometries(projectId)).filter((item) =>
-          item.name === issue.snapshot!.name && sameGeometry(item.geometry, issue.snapshot!.geometry));
-        setIssues((current) => ({ ...current, [element.id]: { ...issue, candidates } }));
+        const candidates = (await listProjectGeometries(projectId, controller.signal)).filter((item) =>
+          item.name === issue.snapshot!.name && geometriesEquivalent(item.geometry, issue.snapshot!.geometry)
+          && canAssociateCandidate(bindingsRef.current, element.id, projectId, item));
+        if (gate.isCurrent(operation) && elementsRef.current.some((item) => item.id === element.id)
+          && issuesRef.current[element.id] === issue) {
+          updateIssues((current) => gate.canApply(operation) && current[element.id] === issue
+            ? { ...current, [element.id]: { ...issue, candidates } } : current);
+        }
       } else if ((issue.kind === "uncertain-update" || issue.kind === "uncertain-delete") && binding) {
         try {
-          const remote = await getStoredGeometry(projectId, binding.geometryId);
+          const remote = await getStoredGeometry(projectId, binding.geometryId, controller.signal);
+          if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)
+            || issuesRef.current[element.id] !== issue) return;
           if (issue.kind === "uncertain-update" && issue.snapshot) {
-            const expectedGeometry = issue.snapshot.localRevision !== binding.baselineLocalGeometryRevision
-              ? issue.snapshot.geometry : binding.savedGeometry;
+            const geometryWasPatched = !geometriesEquivalent(issue.snapshot.geometry, binding.savedGeometry);
+            const expectedGeometry = geometryWasPatched ? issue.snapshot.geometry : binding.savedGeometry;
             const expectedName = issue.snapshot.name;
-            if (remote.name === expectedName && sameGeometry(remote.geometry, expectedGeometry)) {
-              setBindings((current) => ({ ...current, [element.id]: {
+            if (remote.name === expectedName && geometriesEquivalent(remote.geometry, expectedGeometry)) {
+              updateBindings((current) => gate.canApply(operation) ? ({ ...current, [element.id]: {
                 ...binding, version: remote.version, serverGeometryRevision: remote.geometry_revision,
-                savedName: issue.snapshot!.name, savedGeometry: expectedGeometry,
+                savedName: remote.name, savedGeometry: remote.geometry,
                 baselineLocalGeometryRevision: issue.snapshot!.localRevision,
-              } }));
-              setIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
-            } else setIssues((current) => ({ ...current, [element.id]: { kind: "conflict", message: "El servidor conserva una versión distinta.", remote } }));
-          } else setIssues((current) => ({ ...current, [element.id]: { ...issue, message: "La geometría sigue en el servidor; puedes volver a intentar eliminarla explícitamente." } }));
+              } }) : current);
+              updateIssues((current) => gate.canApply(operation) ? (() => { const next = { ...current }; delete next[element.id]; return next; })() : current);
+            } else updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "conflict", message: "El servidor conserva una versión distinta.", snapshot: issue.snapshot, remote } }) : current);
+          } else updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { ...issue, message: "La geometría sigue en el servidor; puedes volver a intentar eliminarla explícitamente." } }) : current);
         } catch (error) {
           if (error instanceof PersistenceApiError && error.status === 404) {
+            if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)
+              || issuesRef.current[element.id] !== issue) return;
             if (issue.kind === "uncertain-delete") {
               removeLocal?.();
-              setBindings((current) => { const next = { ...current }; delete next[element.id]; return next; });
-              setIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
+              updateBindings((current) => gate.canApply(operation) ? (() => { const next = { ...current }; delete next[element.id]; return next; })() : current);
+              updateIssues((current) => gate.canApply(operation) ? (() => { const next = { ...current }; delete next[element.id]; return next; })() : current);
             }
-            else setIssues((current) => ({ ...current, [element.id]: { kind: "remote-missing", message: "La geometría ya no existe en el servidor; puedes guardarla como un elemento nuevo." } }));
+            else updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "remote-missing", message: "La geometría ya no existe en el servidor; puedes guardarla como un elemento nuevo." } }) : current);
           } else throw error;
         }
       } else if ((issue.kind === "conflict" || issue.kind === "delete-conflict") && binding) {
-        const remote = await getStoredGeometry(projectId, binding.geometryId);
-        setIssues((current) => ({ ...current, [element.id]: { ...issue, remote } }));
+        const remote = await getStoredGeometry(projectId, binding.geometryId, controller.signal);
+        if (gate.isCurrent(operation) && elementsRef.current.some((item) => item.id === element.id)
+          && issuesRef.current[element.id] === issue) {
+          updateIssues((current) => gate.canApply(operation) && current[element.id] === issue
+            ? { ...current, [element.id]: { ...issue, remote } } : current);
+        }
       }
     } catch (error) {
+      if (controller.signal.aborted) return;
+      if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)
+        || issuesRef.current[element.id] !== issue) return;
       const message = error instanceof Error ? error.message : "No se pudo consultar el estado remoto.";
-      setIssues((current) => ({ ...current, [element.id]: { ...issue, message: `${issue.message} ${message}` } }));
+      updateIssues((current) => gate.canApply(operation) && current[element.id] === issue
+        ? { ...current, [element.id]: { ...issue, message: `${issue.message} ${message}` } } : current);
+    } finally {
+      finishOperation(operation);
     }
-  }, [bindings, issues]);
+  }, [beginOperation, finishOperation, gate]);
 
   const associateCandidate = useCallback(async (element: DrawnElement, projectId: string | null, candidate: StoredGeometry) => {
-    const issue = issues[element.id];
-    if (!projectId || issue?.kind !== "uncertain-create" || !issue.snapshot || candidate.project_id !== projectId) return;
-    setBindings((current) => ({ ...current, [element.id]: {
-      projectId, geometryId: candidate.id, version: candidate.version,
-      serverGeometryRevision: candidate.geometry_revision, savedName: issue.snapshot!.name,
-      savedGeometry: issue.snapshot!.geometry, baselineLocalGeometryRevision: issue.snapshot!.localRevision,
-    } }));
-    setIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
-  }, [issues]);
+    const issue = issuesRef.current[element.id];
+    if (!projectId || !elementsRef.current.some((item) => item.id === element.id)
+      || issue?.kind !== "uncertain-create" || !issue.snapshot
+      || !canAssociateCandidate(bindingsRef.current, element.id, projectId, candidate)
+      || gate.isTransitioning || gate.isBusy(element.id)) return;
+    if (!gate.reserveCandidate(element.id, candidate.id)) return;
+    const operation = beginOperation(element.id, projectId, "reconciling");
+    if (!operation) { gate.releaseCandidate(element.id, candidate.id); return; }
+    const controller = new AbortController();
+    readControllersRef.current.set(element.id, controller);
+    try {
+      const liveCandidate = await getStoredGeometry(projectId, candidate.id, controller.signal);
+      if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)
+        || issuesRef.current[element.id] !== issue
+        || !canAssociateCandidate(bindingsRef.current, element.id, projectId, liveCandidate)) return;
+      const matchesSnapshot = liveCandidate.name === issue.snapshot.name
+        && geometriesEquivalent(liveCandidate.geometry, issue.snapshot.geometry);
+      updateBindings((current) => gate.canApply(operation) && canAssociateCandidate(current, element.id, projectId, liveCandidate)
+        ? { ...current, [element.id]: {
+          projectId, geometryId: liveCandidate.id, version: liveCandidate.version,
+          serverGeometryRevision: liveCandidate.geometry_revision, savedName: liveCandidate.name,
+          savedGeometry: liveCandidate.geometry,
+          baselineLocalGeometryRevision: matchesSnapshot ? issue.snapshot!.localRevision : -1,
+        } } : current);
+      if (matchesSnapshot) {
+        updateIssues((current) => gate.canApply(operation) && current[element.id] === issue
+          ? (() => { const next = { ...current }; delete next[element.id]; return next; })() : current);
+      } else {
+        updateIssues((current) => gate.canApply(operation) && current[element.id] === issue ? ({
+          ...current,
+          [element.id]: {
+            kind: "conflict",
+            message: "El candidato cambió desde la consulta. Se vinculó explícitamente la versión actual; revisa el conflicto antes de guardar.",
+            snapshot: issue.snapshot,
+            remote: liveCandidate,
+          },
+        }) : current);
+      }
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (!gate.isCurrent(operation) || issuesRef.current[element.id] !== issue) return;
+      const message = error instanceof Error ? error.message : "No se pudo comprobar el candidato en el servidor.";
+      updateIssues((current) => gate.canApply(operation) && current[element.id] === issue
+        ? { ...current, [element.id]: { ...issue, message: `${issue.message} ${message}` } } : current);
+    } finally {
+      gate.releaseCandidate(element.id, candidate.id);
+      finishOperation(operation);
+    }
+  }, [beginOperation, finishOperation, gate]);
 
-  const useRemoteVersion = useCallback((elementId: string, replaceGeometry: (id: string, geometry: GeoJSONDrawingGeometry, name: string) => number | false) => {
-    const issue = issues[elementId];
-    const binding = bindings[elementId];
-    if ((issue?.kind !== "conflict" && issue?.kind !== "delete-conflict") || !issue.remote || !binding) return false;
-    const nextRevision = replaceGeometry(elementId, issue.remote.geometry, issue.remote.name);
+  const useRemoteVersion = useCallback((elementId: string,
+    replaceGeometry: (id: string, geometry: GeoJSONDrawingGeometry, name: string) => number | false,
+    renameOnly?: (id: string, name: string) => void) => {
+    const issue = issuesRef.current[elementId];
+    const binding = bindingsRef.current[elementId];
+    const element = elementsRef.current.find((item) => item.id === elementId);
+    if (gate.isTransitioning || gate.isBusy(elementId) || !element
+      || (issue?.kind !== "conflict" && issue?.kind !== "delete-conflict") || !issue.remote || !binding
+      || binding.projectId !== issue.remote.project_id || binding.geometryId !== issue.remote.id) return false;
+    const currentGeometry = elementGeometry(element);
+    const sameCoordinates = currentGeometry !== null && geometriesEquivalent(currentGeometry, issue.remote.geometry);
+    const nextRevision = sameCoordinates ? element.geometryRevision : replaceGeometry(elementId, issue.remote.geometry, issue.remote.name);
     if (nextRevision === false) return false;
-    setBindings((current) => ({ ...current, [elementId]: {
+    if (sameCoordinates && element.name !== issue.remote.name) renameOnly?.(elementId, issue.remote.name);
+    updateBindings((current) => ({ ...current, [elementId]: {
       ...binding, version: issue.remote!.version, serverGeometryRevision: issue.remote!.geometry_revision,
       savedName: issue.remote!.name, savedGeometry: issue.remote!.geometry,
       baselineLocalGeometryRevision: nextRevision,
     } }));
-    setIssues((current) => { const next = { ...current }; delete next[elementId]; return next; });
+    updateIssues((current) => { const next = { ...current }; delete next[elementId]; return next; });
     return true;
-  }, [bindings, issues]);
+  }, [gate]);
 
   const keepLocalAndReapply = useCallback(async (element: DrawnElement, projectId: string | null) => {
-    const issue = issues[element.id];
-    const binding = bindings[element.id];
-    if (!projectId || issue?.kind !== "conflict" || !issue.remote || !binding) return;
-    if (inFlight.current.has(element.id)) return;
-    const geometry = elementGeometry(element);
+    const currentElement = elementsRef.current.find((item) => item.id === element.id);
+    const issue = issuesRef.current[element.id];
+    const binding = bindingsRef.current[element.id];
+    if (!projectId || !currentElement || gate.isTransitioning || gate.isBusy(element.id)
+      || issue?.kind !== "conflict" || !issue.remote || !binding || binding.projectId !== projectId) return;
+    const geometry = elementGeometry(currentElement);
     if (!geometry) return;
     const patch: { name?: string; geometry?: GeoJSONDrawingGeometry } = {};
-    if (element.name !== issue.remote.name) patch.name = element.name;
-    if (element.geometryRevision !== issue.snapshot?.localRevision || !sameGeometry(geometry, issue.remote.geometry)) patch.geometry = geometry;
+    if (currentElement.name !== issue.remote.name) patch.name = currentElement.name;
+    if (!geometriesEquivalent(geometry, issue.remote.geometry)) patch.geometry = geometry;
     if (!Object.keys(patch).length) {
-      setBindings((current) => ({ ...current, [element.id]: { ...binding, version: issue.remote!.version,
+      updateBindings((current) => ({ ...current, [element.id]: { ...binding, version: issue.remote!.version,
         savedName: issue.remote!.name, savedGeometry: issue.remote!.geometry,
-        serverGeometryRevision: issue.remote!.geometry_revision, baselineLocalGeometryRevision: element.geometryRevision } }));
-      setIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
+        serverGeometryRevision: issue.remote!.geometry_revision, baselineLocalGeometryRevision: currentElement.geometryRevision } }));
+      updateIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
       return;
     }
-    inFlight.current.add(element.id);
-    setInFlightCount((count) => count + 1);
-    setBusy((current) => ({ ...current, [element.id]: "saving" }));
+    const snapshot = { name: currentElement.name, geometry, localRevision: currentElement.geometryRevision };
+    const operation = beginOperation(element.id, projectId, "saving");
+    if (!operation) return;
     try {
-      const remote = await patchGeometry(projectId, binding.geometryId, issue.remote.version, patch);
-      setBindings((current) => ({ ...current, [element.id]: {
-        ...binding, version: remote.version, savedName: element.name,
-        savedGeometry: geometry, serverGeometryRevision: remote.geometry_revision,
-        baselineLocalGeometryRevision: element.geometryRevision,
-      } }));
-      setIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
+      const saved = await patchGeometry(projectId, binding.geometryId, issue.remote.version, patch);
+      if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return;
+      updateBindings((current) => gate.canApply(operation) ? ({ ...current, [element.id]: {
+        ...binding, version: saved.version, savedName: saved.name,
+        savedGeometry: saved.geometry, serverGeometryRevision: saved.geometry_revision,
+        baselineLocalGeometryRevision: snapshot.localRevision,
+      } }) : current);
+      updateIssues((current) => gate.canApply(operation) ? (() => { const next = { ...current }; delete next[element.id]; return next; })() : current);
     } catch (error) {
-      const message = error instanceof Error ? error.message : "No se pudieron conservar los cambios.";
-      setIssues((current) => ({ ...current, [element.id]: { kind: "conflict", message, remote: issue.remote } }));
+      if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return;
+      const apiError = error instanceof PersistenceApiError ? error : new PersistenceApiError("No se pudieron conservar los cambios.");
+      if (apiError.status === 412) {
+        let remote: StoredGeometry | null = null;
+        try { remote = await getStoredGeometry(projectId, binding.geometryId); } catch { /* Keep the local copy and the known remote version. */ }
+        if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return;
+        updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "conflict", message: apiError.message, snapshot, remote } }) : current);
+      } else if (apiError.outcomeUncertain) {
+        updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "uncertain-update", message: apiError.message, snapshot } }) : current);
+      } else updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "conflict", message: apiError.message, snapshot, remote: issue.remote } }) : current);
     } finally {
-      inFlight.current.delete(element.id);
-      setInFlightCount((count) => Math.max(0, count - 1));
-      setBusy((current) => { const next = { ...current }; delete next[element.id]; return next; });
+      finishOperation(operation);
     }
-  }, [bindings, issues, saveElement]);
+  }, [beginOperation, finishOperation, gate]);
 
   const saveMissingAsNew = useCallback((elementId: string) => {
-    setBindings((current) => { const next = { ...current }; delete next[elementId]; return next; });
-    setIssues((current) => { const next = { ...current }; delete next[elementId]; return next; });
-  }, []);
+    if (gate.isTransitioning || gate.isBusy(elementId) || !elementsRef.current.some((item) => item.id === elementId)
+      || issuesRef.current[elementId]?.kind !== "remote-missing") return;
+    updateBindings((current) => { const next = { ...current }; delete next[elementId]; return next; });
+    updateIssues((current) => { const next = { ...current }; delete next[elementId]; return next; });
+  }, [gate]);
 
   const removeMissingLocal = useCallback((elementId: string, removeLocal: () => void) => {
-    if (issues[elementId]?.kind !== "remote-missing") return;
+    if (gate.isTransitioning || gate.isBusy(elementId) || !elementsRef.current.some((item) => item.id === elementId)
+      || issuesRef.current[elementId]?.kind !== "remote-missing") return;
     removeLocal();
-    setBindings((current) => { const next = { ...current }; delete next[elementId]; return next; });
-    setIssues((current) => { const next = { ...current }; delete next[elementId]; return next; });
-  }, [issues]);
+    updateBindings((current) => { const next = { ...current }; delete next[elementId]; return next; });
+    updateIssues((current) => { const next = { ...current }; delete next[elementId]; return next; });
+  }, [gate]);
 
   const deleteElement = useCallback(async (element: DrawnElement, projectId: string | null, removeLocal: () => void): Promise<boolean> => {
-    const binding = bindings[element.id];
+    if (gate.isTransitioning || gate.isBusy(element.id) || !elementsRef.current.some((item) => item.id === element.id)) return false;
+    const binding = bindingsRef.current[element.id];
+    const issue = issuesRef.current[element.id];
+    if (!binding && issue?.kind === "uncertain-create") {
+      updateIssues((current) => ({ ...current, [element.id]: {
+        ...issue,
+        message: `${issue.message} Resuelve el resultado antes de quitar la copia local para evitar perder la referencia a un registro creado.`,
+      } }));
+      return false;
+    }
     if (!projectId || !binding || binding.projectId !== projectId) {
       removeLocal();
-      setIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
+      updateIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
       return true;
     }
-    if (inFlight.current.has(element.id)) return false;
-    inFlight.current.add(element.id);
-    setInFlightCount((count) => count + 1);
-    setBusy((current) => ({ ...current, [element.id]: "deleting" }));
+    const operation = beginOperation(element.id, projectId, "deleting");
+    if (!operation) return false;
     try {
       await deleteGeometry(projectId, binding.geometryId, binding.version);
+      if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return false;
       removeLocal();
-      setBindings((current) => { const next = { ...current }; delete next[element.id]; return next; });
-      setIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
+      updateBindings((current) => gate.canApply(operation) ? (() => { const next = { ...current }; delete next[element.id]; return next; })() : current);
+      updateIssues((current) => gate.canApply(operation) ? (() => { const next = { ...current }; delete next[element.id]; return next; })() : current);
       return true;
     } catch (error) {
+      if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return false;
       const apiError = error instanceof PersistenceApiError ? error : new PersistenceApiError("No se pudo eliminar el elemento.");
       if (apiError.status === 412) {
         let remote: StoredGeometry | null = null;
         try { remote = await getStoredGeometry(projectId, binding.geometryId); } catch { /* Preserve feature and report conflict. */ }
-        setIssues((current) => ({ ...current, [element.id]: { kind: "delete-conflict", message: "La geometría cambió en el servidor y no se eliminó.", remote } }));
+        if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return false;
+        updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "delete-conflict", message: "La geometría cambió en el servidor y no se eliminó.", remote } }) : current);
       } else if (apiError.outcomeUncertain) {
-        setIssues((current) => ({ ...current, [element.id]: { kind: "uncertain-delete", message: apiError.message } }));
+        updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "uncertain-delete", message: apiError.message } }) : current);
       } else if (apiError.status === 404) {
-        setIssues((current) => ({ ...current, [element.id]: { kind: "remote-missing", message: "La geometría ya no existe en el servidor; permanece en el mapa hasta que decidas qué hacer." } }));
-      } else setIssues((current) => ({ ...current, [element.id]: { kind: "error", message: apiError.message } }));
+        updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "remote-missing", message: "La geometría ya no existe en el servidor; permanece en el mapa hasta que decidas qué hacer." } }) : current);
+      } else updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: { kind: "error", message: apiError.message } }) : current);
       return false;
     } finally {
-      inFlight.current.delete(element.id);
-      setInFlightCount((count) => Math.max(0, count - 1));
-      setBusy((current) => { const next = { ...current }; delete next[element.id]; return next; });
+      finishOperation(operation);
     }
-  }, [bindings]);
+  }, [beginOperation, finishOperation, gate]);
 
   const deleteRemoteVersion = useCallback(async (element: DrawnElement, projectId: string | null, removeLocal: () => void): Promise<boolean> => {
-    const issue = issues[element.id];
-    const binding = bindings[element.id];
-    if (!projectId || issue?.kind !== "delete-conflict" || !issue.remote || !binding || inFlight.current.has(element.id)) return false;
-    inFlight.current.add(element.id);
-    setInFlightCount((count) => count + 1);
-    setBusy((current) => ({ ...current, [element.id]: "deleting" }));
+    const issue = issuesRef.current[element.id];
+    const binding = bindingsRef.current[element.id];
+    if (!projectId || gate.isTransitioning || gate.isBusy(element.id)
+      || !elementsRef.current.some((item) => item.id === element.id)
+      || issue?.kind !== "delete-conflict" || !issue.remote || !binding || binding.projectId !== projectId) return false;
+    const operation = beginOperation(element.id, projectId, "deleting");
+    if (!operation) return false;
     try {
       await deleteGeometry(projectId, binding.geometryId, issue.remote.version);
+      if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return false;
       removeLocal();
-      setBindings((current) => { const next = { ...current }; delete next[element.id]; return next; });
-      setIssues((current) => { const next = { ...current }; delete next[element.id]; return next; });
+      updateBindings((current) => gate.canApply(operation) ? (() => { const next = { ...current }; delete next[element.id]; return next; })() : current);
+      updateIssues((current) => gate.canApply(operation) ? (() => { const next = { ...current }; delete next[element.id]; return next; })() : current);
       return true;
     } catch (error) {
+      if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return false;
       const apiError = error instanceof PersistenceApiError ? error : new PersistenceApiError("No se pudo eliminar el elemento.");
       let remote: StoredGeometry | null = issue.remote;
       if (apiError.status === 412) {
         try { remote = await getStoredGeometry(projectId, binding.geometryId); } catch { remote = null; }
       }
-      setIssues((current) => ({ ...current, [element.id]: apiError.status === 404
+      if (!gate.isCurrent(operation) || !elementsRef.current.some((item) => item.id === element.id)) return false;
+      updateIssues((current) => gate.canApply(operation) ? ({ ...current, [element.id]: apiError.status === 404
         ? { kind: "remote-missing", message: "La geometría ya no existe en el servidor. Puedes quitar la copia local o guardarla como nueva." }
         : apiError.outcomeUncertain
           ? { kind: "uncertain-delete", message: apiError.message }
-          : { kind: "delete-conflict", message: apiError.message, remote } }));
+          : { kind: "delete-conflict", message: apiError.message, remote } }) : current);
       return false;
     } finally {
-      inFlight.current.delete(element.id);
-      setInFlightCount((count) => Math.max(0, count - 1));
-      setBusy((current) => { const next = { ...current }; delete next[element.id]; return next; });
+      finishOperation(operation);
     }
-  }, [bindings, issues]);
+  }, [beginOperation, finishOperation, gate]);
 
-  const hasPendingFor = useCallback((elements: DrawnElement[], projectId: string | null) =>
-    Boolean(projectId && elements.some((element) => viewFor(element, projectId).dirty)), [viewFor]);
+  const hasPendingFor = useCallback((currentElements: DrawnElement[], projectId: string | null) =>
+    Boolean(projectId && currentElements.some((element) => {
+      if (gate.isBusy(element.id) || issuesRef.current[element.id]) return true;
+      const binding = bindingsRef.current[element.id];
+      if (!binding || binding.projectId !== projectId) return true;
+      const geometry = elementGeometry(element);
+      return element.name !== binding.savedName || !geometry || !geometriesEquivalent(geometry, binding.savedGeometry);
+    })), [gate]);
 
-  const allBusy = useMemo(() => Object.values(busy).some(Boolean), [busy]);
+  const allBusy = useMemo(() => inFlightCount > 0, [inFlightCount]);
 
   return {
     viewFor, bindLoaded, detachAll, saveElement, reconcile, associateCandidate,
     useRemoteVersion, keepLocalAndReapply, saveMissingAsNew, removeMissingLocal, deleteElement, deleteRemoteVersion,
-    hasPendingFor, hasInFlightWrites: inFlightCount > 0, allBusy,
+    hasPendingFor, hasInFlightWrites: inFlightCount > 0, hasInFlightOperations: inFlightCount > 0,
+    beginWorkspaceTransition, cancelWorkspaceTransition, activateWorkspace, captureWorkspace, isWorkspaceCurrent, allBusy,
   };
 }

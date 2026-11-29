@@ -33,4 +33,42 @@
 - Las curvas de nivel del visor aislado son una superposición opcional derivada de los triángulos válidos y las cotas absolutas de la cuadrícula visual. La interfaz mantiene independientes su visibilidad, intervalo, énfasis de cotas maestras y opacidad; NoData queda abierto y la exageración transforma las curvas junto al modelo, sin alterar sus alturas clasificadas. Se explica que el intervalo automático es efectivo/visible y que la cuadrícula generaliza el DEM; las curvas no se presentan como topografía de precisión. La vista superior coloca el norte de cuadrícula arriba, mientras órbita y restablecimiento de perspectiva siguen disponibles.
 - PostgreSQL/PostGIS es un servicio local aislado en una red Docker interna y con volumen persistente propio. El esquema versionado `gis` contiene `projects` y `geometries`, unidos por `project_id` obligatorio con eliminación restrictiva. Ambas tablas usan UUID y timestamps del servidor; `geometries.geometry` es 2D EPSG:4326 con restricciones PostGIS, un GiST espacial y revisión EWKB administrada por trigger. Alembic 1.20.1 corre como servicio administrativo puntual; FastAPI no migra al arrancar y usa solo el rol de aplicación, que carece de DDL y escritura del historial de migraciones. La API REST persiste y recupera proyectos y geometrías, limita GeoJSON, pagina listados y protege la edición/eliminación con ETags y `If-Match`.
 - En la pestaña **Áreas**, el selector **Proyecto** separa la exploración temporal de los proyectos persistentes. Las geometrías recuperadas conservan su ID local OpenLayers durante su sesión y guardan por separado el UUID, revisión PostGIS y token ETag. Cargar un proyecto es una operación de solo lectura, completa y paginada; un error no deja una hidratación parcial. Guardar requiere una acción explícita. El nombre y la geometría se parchean solo cuando cambian y la revisión local nunca se confunde con `geometry_revision`.
-- Los estados de persistencia son etiquetas textuales discretas junto a cada elemento. El conflicto `412` permite escoger la versión remota o volver a aplicar explícitamente los cambios locales. Una respuesta perdida tras `POST` se consulta antes de ofrecer un reenvío, y repetirlo requiere aceptar el riesgo de duplicado. Las eliminaciones esperan confirmación del servidor antes de retirar la geometría del mapa. La interfaz no guarda análisis, perfiles, criterios, comparaciones ni preferencias de vista por proyecto; aún no existe autenticación ni autorización por proyecto.
+- Los estados de persistencia son etiquetas textuales discretas junto a cada elemento. El conflicto `412` permite escoger la versión remota o volver a aplicar explícitamente los cambios locales. Una respuesta perdida o inválida tras `POST` se consulta antes de ofrecer un reenvío; los candidatos requieren asociación manual uno a uno y cualquier nuevo envío advierte del riesgo de duplicado. No existe garantía exactamente una vez. Actualizar el catálogo no reemplaza el mapa; abrir un proyecto fallido y recargar el proyecto activo son acciones separadas. Las eliminaciones esperan confirmación del servidor antes de retirar la geometría del mapa. La interfaz no guarda análisis, perfiles, criterios, comparaciones ni preferencias de vista por proyecto; aún no existe autenticación ni autorización por proyecto.
+
+# Arquitectura objetivo GIS–DSS (planificada, no implementada)
+
+El **DSS será la aplicación principal de toma de decisiones**. El GIS seguirá siendo un servicio técnicamente independiente que aporta cartografía, geometrías, datos objetivos y visores. Esta sección describe el destino acordado; no afirma que esos flujos, contratos, permisos o publicaciones existan hoy.
+
+## Cuatro contextos de uso previstos
+
+1. **GIS independiente:** exploración, creación de geometrías y análisis geográfico desde el propio GIS.
+2. **Creación desde el DSS:** quien crea un problema abrirá el GIS mediante **Crear alternativas geográficas**, definirá las alternativas, elegirá los criterios objetivos que se transferirán y volverá al DSS para continuar configurando el problema.
+3. **Evaluación desde el DSS:** un único botón **Ver alternativas en GIS** abrirá conjuntamente todas las alternativas vinculadas al problema para inspeccionarlas y compararlas, incluidos sus modelos 3D.
+4. **Finished Issue:** el mismo acceso conjunto abrirá las versiones históricas utilizadas en la decisión finalizada.
+
+## Responsabilidades e invariantes futuros
+
+- El vínculo entre un problema DSS y su proyecto GIS será permanente. Cada alternativa tendrá un identificador estable que permita abrirla y relacionar sus resultados sin depender del nombre o del orden de la lista.
+- El GIS transferirá criterios objetivos con unidades, valores, cobertura y procedencia. El DSS conservará la responsabilidad sobre preferencias, criterios subjetivos, pesos, algoritmos de decisión y rankings.
+- El DSS podrá recibir imágenes representativas de alternativas. Los accesos y retornos serán bidireccionales y conservarán problema, fase y selección de alternativas.
+- La autenticación será compartida y los permisos dependerán del rol y la fase del problema. Las alternativas publicadas para inspección serán de solo lectura.
+- Las publicaciones serán inmutables e incluirán geometrías, criterios y resultados utilizados. Se conservará evidencia suficiente para reproducir análisis y modelos históricos; las capas históricas preservadas se distinguirán de fuentes externas que puedan cambiar.
+- La inspección conjunta facilitará comparar alternativas y, posteriormente, comparar sus modelos 3D a la vez.
+- La comunicación cruzada utilizará APIs y contratos versionados. El DSS no accederá directamente a las tablas internas de GIS.
+- Todavía no se fijan rutas, esquemas de identidad, formatos de token, modelos de permisos ni contratos finales. Se decidirán tras inspeccionar la implementación real de `CreteValleyDSS`.
+
+## Plan de trabajo previsto
+
+| Hito | Alcance |
+| --- | --- |
+| 03B.3B.1 | Consolidar la persistencia geográfica y proteger sus operaciones concurrentes. |
+| 03B.4 | Crear el gestor de proyectos GIS. |
+| 03B.5A | Persistir análisis geográficos. |
+| 03B.5B | Persistir criterios objetivos. |
+| 03B.5C | Publicaciones y versiones inmutables de alternativas. |
+| 03C.1 | Estudiar la arquitectura real del DSS. |
+| 03C.2 | Definir el contrato GIS–DSS versionado. |
+| 03C.3 | Diseñar e implementar autenticación y contexto compartido. |
+| 03C.4 | Construir la primera integración funcional bidireccional. |
+
+Después continuarán las capas geográficas, los análisis espaciales avanzados, la interoperabilidad y la integración completa. Se prioriza validar el acoplamiento con el DSS antes de completar todas las funcionalidades GIS; ningún hito posterior de esta lista forma parte de la aplicación actual.
