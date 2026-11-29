@@ -12,6 +12,7 @@ import unittest
 from uuid import uuid4
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 
 TEST_DATABASE = os.environ.get("SCHEMA_TEST_DATABASE")
@@ -301,6 +302,88 @@ class SpatialSchemaIntegrationTests(unittest.TestCase):
             )
         """).fetchall()
         self.assertTrue(any("ix_geometries_geometry" in line[0] for line in plan), plan)
+
+        analysis_privileges = self.connection.execute("""
+            SELECT pg_catalog.has_table_privilege(current_user, 'gis.geometry_analyses', 'SELECT'),
+                   pg_catalog.has_table_privilege(current_user, 'gis.geometry_analyses', 'INSERT'),
+                   pg_catalog.has_table_privilege(current_user, 'gis.geometry_analyses', 'UPDATE'),
+                   pg_catalog.has_table_privilege(current_user, 'gis.geometry_analyses', 'DELETE'),
+                   pg_catalog.has_table_privilege(current_user, 'gis.geometry_analyses', 'TRUNCATE')
+        """).fetchone()
+        self.assertEqual(analysis_privileges, (True, True, False, False, False))
+        index_names = {
+            row[0]
+            for row in self.connection.execute(
+                "SELECT indexname FROM pg_catalog.pg_indexes WHERE schemaname = 'gis' AND tablename = 'geometry_analyses'"
+            ).fetchall()
+        }
+        self.assertTrue({"uq_geometry_analyses_content", "ix_geometry_analyses_history"} <= index_names)
+
+    def test_persistent_results_are_idempotent_append_only_and_cascade_with_geometry(self) -> None:
+        project_id, _, _ = self.create_project("Analysis cascade")
+        geometry_id, _, _, _ = self.insert_geometry(
+            project_id,
+            "analysis geometry",
+            "POLYGON((0 0,1 0,1 1,0 1,0 0),(0.2 0.2,0.2 0.4,0.4 0.4,0.4 0.2,0.2 0.2))",
+        )
+        snapshot = {
+            "type": "Polygon",
+            "coordinates": [
+                [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]],
+                [[0.2, 0.2], [0.2, 0.4], [0.4, 0.4], [0.4, 0.2], [0.2, 0.2]],
+            ],
+        }
+        values = (
+            geometry_id, 1, "terrain_zonal", "0123456789abcdef", "area snapshot",
+            Jsonb(snapshot), "a" * 64, "schema-1", "algo-1", "Copernicus DEM GLO-30 Public",
+            30.0, "EPSG:32635", "partial_data", Jsonb({"mean": None, "warnings": ["partial"]}),
+            Jsonb({"source_elevation_sha256": "b" * 64}), "c" * 64,
+        )
+        statement = """
+            INSERT INTO gis.geometry_analyses (
+                geometry_id, geometry_revision, analysis_type, analysis_job_id,
+                area_name_snapshot, geometry_snapshot, geometry_fingerprint,
+                analysis_schema_version, analysis_algorithm_version, source, resolution_m,
+                horizontal_crs, data_status, result_payload, provenance, result_fingerprint, calculated_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                      pg_catalog.transaction_timestamp())
+            ON CONFLICT (geometry_id, geometry_revision, analysis_type, result_fingerprint) DO NOTHING
+        """
+        self.connection.execute(statement, values)
+        self.connection.execute(statement, values)
+        count = self.connection.execute(
+            "SELECT count(*) FROM gis.geometry_analyses WHERE geometry_id = %s", (geometry_id,)
+        ).fetchone()[0]
+        self.assertEqual(count, 1)
+        stored_result = self.connection.execute(
+            "SELECT result_payload FROM gis.geometry_analyses WHERE geometry_id = %s", (geometry_id,)
+        ).fetchone()[0]
+        self.assertIsNone(stored_result["mean"])
+        self.assertEqual(stored_result["warnings"], ["partial"])
+        different_result = (*values[:-1], "d" * 64)
+        self.connection.execute(statement, different_result)
+        count = self.connection.execute(
+            "SELECT count(*) FROM gis.geometry_analyses WHERE geometry_id = %s", (geometry_id,)
+        ).fetchone()[0]
+        self.assertEqual(count, 2)
+
+        with self.assertRaises(psycopg.Error):
+            with self.connection.transaction():
+                self.connection.execute(
+                    "UPDATE gis.geometry_analyses SET area_name_snapshot = 'mutated' WHERE geometry_id = %s",
+                    (geometry_id,),
+                )
+        with self.assertRaises(psycopg.Error):
+            with self.connection.transaction():
+                self.connection.execute("DELETE FROM gis.geometry_analyses WHERE geometry_id = %s", (geometry_id,))
+
+        # The runtime role can remove a working geometry; only its own analysis
+        # history cascades, while published DSS snapshots will live elsewhere.
+        self.connection.execute("DELETE FROM gis.geometries WHERE id = %s", (geometry_id,))
+        remaining = self.connection.execute(
+            "SELECT count(*) FROM gis.geometry_analyses WHERE geometry_id = %s", (geometry_id,)
+        ).fetchone()[0]
+        self.assertEqual(remaining, 0)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
@@ -23,6 +24,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from osgeo import gdal
 from app.database import DatabaseUnavailable, check_database
+from app.analysis_persistence import router as analysis_persistence_router
 from app.routers.projects import router as projects_router
 
 from terrain_request import (
@@ -63,7 +65,7 @@ STYLE_REFRESH_SCRIPT_PATH = Path(os.environ.get(
     "TERRAIN_STYLE_REFRESH_SCRIPT_PATH", "/io/scripts/refresh-terrain-style.py"
 ))
 WMS_URL = os.environ.get("PUBLIC_QGIS_WMS_URL", "http://localhost:8085/ogc/world")
-ANALYSIS_ROOT = REGION_ROOT.parent / "analyses"
+ANALYSIS_ROOT = Path(os.environ.get("TERRAIN_ANALYSIS_ROOT", str(REGION_ROOT.parent / "analyses")))
 ANALYSIS_SCHEMA_VERSION = f"terrain-zonal-{ZONAL_STATISTICS_SCHEMA_VERSION}-{DERIVATIVE_STYLE_VERSION}"
 COPERNICUS_SOURCE = "Copernicus DEM GLO-30 Public"
 ANALYSIS_ID_PATTERN = re.compile(r"^[0-9a-f]{16}$")
@@ -112,7 +114,7 @@ class TerrainPreparationRequest(BaseModel):
 class TerrainAnalysisRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
 
-    area_name: str = Field(min_length=1, max_length=80)
+    area_name: str = Field(min_length=1, max_length=120)
     geometry: dict[str, Any]
 
     @field_validator("geometry")
@@ -417,6 +419,9 @@ class TerrainAnalysisJob:
     derivatives_reused: bool = False
     reused: bool = False
     error: dict[str, str] | None = None
+    persistent_geometry_id: str | None = None
+    persistent_geometry_revision: int | None = None
+    persistent_geometry_bindings: list[dict[str, Any]] = field(default_factory=list)
 
 
 jobs: dict[str, TerrainJob] = {}
@@ -502,11 +507,13 @@ app = FastAPI(
     version="0.1.0",
     description=(
         "Local GIS API for terrain preparation and analysis, plus optional PostGIS persistence "
-        "for projects and GeoJSON geometries. Persistence is not yet synchronized with the frontend."
+        "for projects, GeoJSON geometries, and immutable analysis results bound to geometry revisions. "
+        "The frontend does not yet retrieve persisted analyses."
     ),
     lifespan=lifespan,
 )
 app.include_router(projects_router)
+app.include_router(analysis_persistence_router)
 app.add_middleware(ProjectRequestBodyLimit)
 
 
@@ -1114,16 +1121,40 @@ def get_or_create_terrain_job(bbox: tuple[float, float, float, float]) -> tuple[
     area_name = automatic_terrain_name(bbox)
     request = TerrainPreparationRequest(area_name=area_name, bbox_wgs84=bbox)
     job_id = request_id(request)
-    with jobs_lock:
-        terrain_job = jobs.get(job_id)
-        if terrain_job is None:
-            terrain_job = load_persisted_job(job_id)
-        if terrain_job is None or terrain_job.status != "completed" or not terrain_compatible_for_analysis(
-            terrain_job, bbox
-        ):
-            terrain_job = TerrainJob(job_id=job_id, area_name=area_name, bbox_wgs84=bbox)
-        jobs[job_id] = terrain_job
-        return terrain_job, terrain_job.status == "completed"
+    while True:
+        with jobs_lock:
+            current = jobs.get(job_id)
+            current_snapshot = copy.deepcopy(current) if current is not None else None
+        if current_snapshot is not None:
+            if current_snapshot.status != "completed":
+                return current, False
+            reusable = terrain_compatible_for_analysis(current_snapshot, bbox)
+            with jobs_lock:
+                if jobs.get(job_id) is not current:
+                    continue
+                if reusable:
+                    return current, True
+                replacement = TerrainJob(job_id=job_id, area_name=area_name, bbox_wgs84=bbox)
+                jobs[job_id] = replacement
+                return replacement, False
+
+        # Loading and validating a persisted terrain manifest remains outside
+        # jobs_lock; only the final in-memory install is protected.
+        persisted = load_persisted_job(job_id)
+        reusable = (
+            persisted is not None
+            and persisted.status == "completed"
+            and terrain_compatible_for_analysis(persisted, bbox)
+        )
+        with jobs_lock:
+            if job_id in jobs:
+                continue
+            if reusable and persisted is not None:
+                jobs[job_id] = persisted
+                return persisted, True
+            replacement = TerrainJob(job_id=job_id, area_name=area_name, bbox_wgs84=bbox)
+            jobs[job_id] = replacement
+            return replacement, False
 
 
 def analysis_status_response(job: TerrainAnalysisJob) -> dict[str, Any]:
@@ -1203,6 +1234,9 @@ def persist_analysis_job(job: TerrainAnalysisJob) -> None:
             "raster_fingerprints": job.raster_fingerprints,
             "terrain_reused": job.terrain_reused,
             "derivatives_reused": job.derivatives_reused,
+            "persistent_geometry_id": job.persistent_geometry_id,
+            "persistent_geometry_revision": job.persistent_geometry_revision,
+            "persistent_geometry_bindings": job.persistent_geometry_bindings,
             "result": job.result,
         }, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
         encoding="utf-8",
@@ -1256,6 +1290,15 @@ def load_persisted_analysis(analysis_id: str) -> TerrainAnalysisJob | None:
             or saved.get("horizontal_crs") != horizontal_crs
         ):
             return None
+        old_geometry_id = saved.get("persistent_geometry_id")
+        old_geometry_revision = saved.get("persistent_geometry_revision")
+        bindings = saved.get("persistent_geometry_bindings")
+        if not isinstance(bindings, list):
+            bindings = []
+        if old_geometry_id and isinstance(old_geometry_revision, int) and old_geometry_revision > 0:
+            legacy_binding = {"geometry_id": old_geometry_id, "geometry_revision": old_geometry_revision}
+            if legacy_binding not in bindings:
+                bindings.append(legacy_binding)
         return TerrainAnalysisJob(
             analysis_id=analysis_id,
             area_name=area_name,
@@ -1275,6 +1318,9 @@ def load_persisted_analysis(analysis_id: str) -> TerrainAnalysisJob | None:
             terrain_reused=bool(saved.get("terrain_reused")),
             derivatives_reused=bool(saved.get("derivatives_reused")),
             reused=True,
+            persistent_geometry_id=old_geometry_id,
+            persistent_geometry_revision=old_geometry_revision,
+            persistent_geometry_bindings=bindings,
         )
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, RuntimeError):
         return None
@@ -1384,7 +1430,11 @@ def execute_analysis_job(job: TerrainAnalysisJob) -> None:
         job.completed_at = datetime.now(timezone.utc).isoformat()
         with jobs_lock:
             job.status = "completed"
-            persist_analysis_job(job)
+            saved_job = copy.deepcopy(job)
+        # Filesystem writes are intentionally outside jobs_lock. In-memory
+        # readers can use the completed snapshot while this small manifest is
+        # atomically written to the shared volume.
+        persist_analysis_job(saved_job)
     except AnalysisProcessingError as error:
         _fail_analysis(job, error.code, error.public_message)
     except Exception:
@@ -1605,55 +1655,109 @@ def get_terrain_job_result(job_id: str) -> dict[str, Any]:
         return {"job_id": job.job_id, "status": job.status, "result": job.result, "reused": job.reused}
 
 
-@app.post("/api/analysis/jobs")
-def create_terrain_analysis(request: TerrainAnalysisRequest) -> JSONResponse:
+def create_terrain_analysis_job(
+    area_name: str,
+    geometry: dict[str, Any],
+) -> tuple[TerrainAnalysisJob, int]:
     global active_job_id
+    request = TerrainAnalysisRequest(area_name=area_name, geometry=geometry)
     bbox = validate_bbox_values(tuple(round(value, 8) for value in geometry_bbox_wgs84(request.geometry)))
     analysis_id = analysis_id_for(request.area_name, request.geometry)
-    with jobs_lock:
-        existing = analysis_jobs.get(analysis_id)
-        if existing is not None:
-            if existing.status == "completed" and not analysis_job_data_is_current(existing):
-                del analysis_jobs[analysis_id]
-                existing = None
-            elif existing.status == "failed":
-                del analysis_jobs[analysis_id]
-                existing = None
-            else:
-                existing.area_name = request.area_name
-                if existing.status == "completed":
-                    existing.reused = True
-                return JSONResponse(
-                    status_code=status.HTTP_200_OK if existing.status == "completed" else status.HTTP_202_ACCEPTED,
-                    content=analysis_status_response(existing),
-                )
 
+    while True:
+        with jobs_lock:
+            existing = analysis_jobs.get(analysis_id)
+            existing_snapshot = copy.deepcopy(existing) if existing is not None else None
+        if existing_snapshot is not None:
+            if existing_snapshot.status not in {"completed", "failed"}:
+                return existing_snapshot, status.HTTP_202_ACCEPTED
+            current = existing_snapshot.status == "completed" and analysis_job_data_is_current(existing_snapshot)
+            with jobs_lock:
+                if analysis_jobs.get(analysis_id) is not existing:
+                    continue
+                if current:
+                    existing.area_name = request.area_name
+                    existing.reused = True
+                    return copy.deepcopy(existing), status.HTTP_200_OK
+                del analysis_jobs[analysis_id]
+            continue
+
+        # Manifest and raster checks can perform filesystem work; keep them
+        # outside the global job lock and the ASGI/database request critical path.
         persisted = load_persisted_analysis(analysis_id)
         if persisted is not None:
-            persisted.area_name = request.area_name
-            persisted.reused = True
-            analysis_jobs[analysis_id] = persisted
-            return JSONResponse(status_code=status.HTTP_200_OK, content=analysis_status_response(persisted))
+            with jobs_lock:
+                existing = analysis_jobs.get(analysis_id)
+                if existing is None:
+                    persisted.area_name = request.area_name
+                    persisted.reused = True
+                    analysis_jobs[analysis_id] = persisted
+                    return copy.deepcopy(persisted), status.HTTP_200_OK
+            continue
 
-        if active_job_id is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail={
-                    "code": "processing_busy",
-                    "message": "Another terrain preparation or analysis is currently running.",
-                },
+        with jobs_lock:
+            if analysis_id in analysis_jobs:
+                continue
+            if active_job_id is not None:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail={
+                        "code": "processing_busy",
+                        "message": "Another terrain preparation or analysis is currently running.",
+                    },
+                )
+            job = TerrainAnalysisJob(
+                analysis_id=analysis_id,
+                area_name=request.area_name,
+                geometry=request.geometry,
+                bbox_wgs84=bbox,
             )
+            analysis_jobs[analysis_id] = job
+            active_job_id = f"analysis:{analysis_id}"
+            executor.submit(execute_analysis_job, job)
+            return copy.deepcopy(job), status.HTTP_202_ACCEPTED
 
-        job = TerrainAnalysisJob(
-            analysis_id=analysis_id,
-            area_name=request.area_name,
-            geometry=request.geometry,
-            bbox_wgs84=bbox,
-        )
-        analysis_jobs[analysis_id] = job
-        active_job_id = f"analysis:{analysis_id}"
-        executor.submit(execute_analysis_job, job)
-        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=analysis_status_response(job))
+
+def bind_analysis_job_to_persistent_geometry(
+    analysis_id: str,
+    geometry_id: str,
+    geometry_revision: int,
+) -> TerrainAnalysisJob:
+    """Remember which persisted geometry initiated this analysis job."""
+    with jobs_lock:
+        job = analysis_jobs.get(analysis_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Terrain analysis job was not found.")
+        binding = {"geometry_id": geometry_id, "geometry_revision": geometry_revision}
+        if binding not in job.persistent_geometry_bindings:
+            job.persistent_geometry_bindings.append(binding)
+        job.persistent_geometry_id = geometry_id
+        job.persistent_geometry_revision = geometry_revision
+        snapshot = copy.deepcopy(job)
+    if snapshot.status == "completed":
+        persist_analysis_job(snapshot)
+    return snapshot
+
+
+@app.post("/api/analysis/jobs")
+def create_terrain_analysis(request: TerrainAnalysisRequest) -> JSONResponse:
+    job, response_status = create_terrain_analysis_job(request.area_name, request.geometry)
+    return JSONResponse(status_code=response_status, content=analysis_status_response(job))
+
+
+def copy_analysis_job(job: TerrainAnalysisJob) -> TerrainAnalysisJob:
+    return copy.deepcopy(job)
+
+
+def copy_terrain_job_for_analysis(terrain_job_id: str | None) -> TerrainJob | None:
+    if terrain_job_id is None:
+        return None
+    with jobs_lock:
+        terrain_job = jobs.get(terrain_job_id)
+        terrain_snapshot = copy.deepcopy(terrain_job) if terrain_job is not None else None
+    if terrain_snapshot is not None:
+        return terrain_snapshot
+    return load_persisted_job(terrain_job_id)
 
 
 def get_analysis_job_or_404(analysis_id: str, *, validate_current: bool = True) -> TerrainAnalysisJob:
@@ -1661,16 +1765,22 @@ def get_analysis_job_or_404(analysis_id: str, *, validate_current: bool = True) 
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="analysis job not found")
     with jobs_lock:
         job = analysis_jobs.get(analysis_id)
-        if validate_current and job is not None and job.status == "completed" and not analysis_job_data_is_current(job):
-            del analysis_jobs[analysis_id]
-            job = None
-        if job is None:
-            job = load_persisted_analysis(analysis_id)
-            if job is not None:
-                analysis_jobs[analysis_id] = job
-        if job is None:
+        snapshot = copy.deepcopy(job) if job is not None else None
+    if snapshot is not None and validate_current and snapshot.status == "completed":
+        if not analysis_job_data_is_current(snapshot):
+            with jobs_lock:
+                if analysis_jobs.get(analysis_id) is job:
+                    del analysis_jobs[analysis_id]
+            snapshot = None
+    if snapshot is None:
+        persisted = load_persisted_analysis(analysis_id)
+        if persisted is not None:
+            with jobs_lock:
+                current = analysis_jobs.setdefault(analysis_id, persisted)
+                snapshot = copy.deepcopy(current)
+        if snapshot is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="analysis job not found or source data is unavailable")
-        return job
+    return snapshot
 
 
 @app.get("/api/analysis/jobs/{analysis_id}")
@@ -1745,26 +1855,26 @@ def get_analysis_terrain_model(
     reservation_id = f"terrain-model:{analysis_id}"
     reserved = False
     try:
+        if not analysis_job_data_is_current(job):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "terrain_data_unavailable", "message": "The completed analysis data is no longer available."},
+            )
+        if job.source != TERRAIN_MODEL_SOURCE or not job.raster_paths or not job.terrain_job_id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "terrain_data_unavailable", "message": "The completed analysis has no compatible elevation source."},
+            )
         with jobs_lock:
             if active_job_id is not None:
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail={"code": "terrain_model_busy", "message": "Another terrain extraction or processing job is active."},
                 )
-            if not analysis_job_data_is_current(job):
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail={"code": "terrain_data_unavailable", "message": "The completed analysis data is no longer available."},
-                )
-            if job.source != TERRAIN_MODEL_SOURCE or not job.raster_paths or not job.terrain_job_id:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail={"code": "terrain_data_unavailable", "message": "The completed analysis has no compatible elevation source."},
-                )
             active_job_id = reservation_id
             reserved = True
 
-        terrain_job = jobs.get(job.terrain_job_id) or load_persisted_job(job.terrain_job_id)
+        terrain_job = copy_terrain_job_for_analysis(job.terrain_job_id)
         vertical_reference = None
         derivative_provenance: dict[str, Any] | None = None
         if terrain_job and isinstance(terrain_job.result, dict):
@@ -1804,16 +1914,14 @@ def get_analysis_terrain_model(
             derivative_style_version=(derivative_provenance or {}).get("version") if include_derivatives else None,
         )
         fingerprints_after = raster_fingerprints(job.raster_paths or {})
+        data_still_current = analysis_job_data_is_current(job)
         with jobs_lock:
-            if (
-                active_job_id != reservation_id
-                or fingerprints_after != fingerprints_before
-                or not analysis_job_data_is_current(job)
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail={"code": "terrain_data_changed", "message": "The elevation source changed during extraction; request the model again."},
-                )
+            reservation_lost = active_job_id != reservation_id
+        if reservation_lost or fingerprints_after != fingerprints_before or not data_still_current:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={"code": "terrain_data_changed", "message": "The elevation source changed during extraction; request the model again."},
+            )
         return model
     except TerrainModelError as error:
         raise HTTPException(
