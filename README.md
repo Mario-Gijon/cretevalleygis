@@ -76,11 +76,24 @@ erDiagram
         timestamptz created_at
         timestamptz updated_at
     }
+    projects ||--o| objective_comparisons : draft
+    objective_comparisons {
+        uuid id PK
+        uuid project_id FK
+        varchar catalog_version
+        jsonb comparison_payload
+        char content_fingerprint
+        integer version
+        timestamptz created_at
+        timestamptz updated_at
+    }
 ```
 
 `gis.projects` contiene proyectos y `gis.geometries` sus entidades geográficas. Ambos usan UUID generados por PostgreSQL, nombres no vacíos y marcas temporales con zona horaria. No hay datos de demostración. La FK de `project_id` es obligatoria y `ON DELETE RESTRICT`; el gestor actual solo permite eliminar proyectos vacíos y mantiene esa restricción como garantía final.
 
 La geometría es `geometry(Geometry,4326)` 2D y admite únicamente `Point`, `LineString`, `Polygon` y `MultiPolygon`. Restricciones PostGIS exigen SRID 4326, no vacío, validez topológica, coordenadas finitas dentro de longitud/latitud válidas y tipo permitido. No se reparan ni simplifican geometrías automáticamente; se conservan huecos y componentes separados. Los índices son B-tree en `project_id` y GiST en `geometry`. Las consultas futuras deben filtrar con funciones indexables, por ejemplo `ST_Intersects(geometry, ST_MakeEnvelope(..., 4326))`, y deben comprobar sus planes con `EXPLAIN`; una tabla pequeña puede usar legítimamente un escaneo secuencial.
+
+La revisión `0003_objective_comparisons` añade un único borrador mutable por proyecto. `comparison_payload` JSONB conserva el orden explícito, snapshots GeoJSON acotados, celdas y procedencia; análisis y rásteres completos no se duplican. La comparación referencia los UUID/revisiones geométricas y los UUID/huellas exactos de análisis, pero no tiene FK a geometrías: borrar un área deja su snapshot consultable y la API la marca como ausente/invalidada. La FK del proyecto usa `ON DELETE CASCADE`, por lo que un proyecto vacío elimina su borrador; la restricción existente impide eliminar proyectos que aún tengan geometrías. Los borradores no son publicaciones históricas y no sustituyen los snapshots independientes que necesitará el DSS.
 
 `geometry_revision` comienza en 1 y un trigger compara EWKB exacto para incrementarlo solo si cambia la representación geométrica. Renombrar no incrementa la revisión. La revisión local de OpenLayers es independiente; las mediciones y los resultados analíticos no se almacenan en estas tablas.
 
@@ -104,15 +117,17 @@ docker compose --profile migrations run --rm db-migrate upgrade head
 
 Antes de futuras migraciones, guarda un `pg_dump -Fc` en almacenamiento privado fuera del repositorio, comprueba que el archivo es legible y prueba su restauración en una base aislada. No uses `docker compose down -v` ni elimines `postgis_data`. En pruebas aisladas, `downgrade -1` revierte la revisión inicial; no ejecutes ese downgrade contra la base persistente. La suite `Backend/tests/test_spatial_schema.py` usa el rol de aplicación, una transacción revertida y una base desechable seleccionada con `SCHEMA_TEST_DATABASE`.
 
-Para repetir esa prueba local, crea una base desechable desde `template1`, instala allí las extensiones y concede conexión al rol de aplicación. Sustituye el nombre de ejemplo por un identificador único; elimínala al terminar:
+Para repetir esa prueba local, crea una base desechable desde `template1`, instala allí las extensiones y concede conexión al rol de aplicación. Sustituye el nombre de ejemplo por un identificador único; el ciclo de migración de prueba incluye upgrade repetido, downgrade de la última revisión y re-upgrade antes de aplicar los tests; elimina solo esa base desechable al terminar:
 
 ```bash
 docker compose exec postgis createdb -U cretevalleygis_admin --owner=cretevalleygis_admin --template=template1 cretevalleygis_test
 docker compose exec postgis psql -U cretevalleygis_admin -d cretevalleygis_test -c 'CREATE EXTENSION postgis; CREATE EXTENSION postgis_topology;'
 docker compose exec postgis psql -U cretevalleygis_admin -d postgres -c 'GRANT CONNECT ON DATABASE cretevalleygis_test TO cretevalleygis_app;'
 docker compose --profile migrations run --rm -e MIGRATIONS_DATABASE_NAME=cretevalleygis_test db-migrate upgrade head
-docker compose run --rm --no-deps -v "$PWD/Backend/tests:/app/tests:ro" -e SCHEMA_TEST_DATABASE=cretevalleygis_test backend /opt/backend-venv/bin/python -m unittest -v /app/tests/test_spatial_schema.py
+docker compose --profile migrations run --rm -e MIGRATIONS_DATABASE_NAME=cretevalleygis_test db-migrate upgrade head
 docker compose --profile migrations run --rm -e MIGRATIONS_DATABASE_NAME=cretevalleygis_test db-migrate downgrade -1
+docker compose --profile migrations run --rm -e MIGRATIONS_DATABASE_NAME=cretevalleygis_test db-migrate upgrade head
+docker compose run --rm --no-deps -v "$PWD/Backend/tests:/app/tests:ro" -e SCHEMA_TEST_DATABASE=cretevalleygis_test backend /opt/backend-venv/bin/python -m unittest -v /app/tests/test_spatial_schema.py
 docker compose exec postgis dropdb -U cretevalleygis_admin cretevalleygis_test
 ```
 
@@ -480,12 +495,14 @@ El análisis persistente soporta por ahora solo `terrain_zonal` y conserva sin r
 
 `result_fingerprint` usa JSON canónico UTF-8 (claves ordenadas, separadores compactos y sin NaN) sobre: `geometry_id`, `geometry_revision`, `geometry_fingerprint`, `analysis_type`, versiones de esquema y algoritmo, fuente, resolución, CRS horizontal, `data_status`, `result_payload` completo y `provenance`. La procedencia incluye SHA-256 disponibles para elevación, pendiente y orientación, además del identificador de preparación y configuración. Los campos de disponibilidad `file_fingerprint` (tamaño/mtime y ruta privada omitida) se guardan para comprobar el modelo, pero se excluyen de esta huella; también quedan fuera `analysis_job_id`, nombre, `calculated_at` y cualquier indicador volátil como `reused`. Así una repetición del mismo contenido no duplica filas, mientras un cambio real en estadística, versión o hash de origen genera otro UUID aunque el trabajo conserve su identificador. La restricción única en PostgreSQL aplica la misma identidad.
 
+Las respuestas de resultado incluyen `execution_fingerprint`, un SHA-256 del contenido analítico completado, geometría y revisión persistentes, configuración, procedencia del DEM y fingerprints acotados de los archivos (tamaño/mtime, nunca rutas). No usa como identidad el `analysis_id` hexadecimal corto ni incluye el timestamp de presentación. El cliente envía esta huella al confirmar; el servidor vuelve a calcularla desde el snapshot actual del trabajo antes de cualquier escritura y devuelve `409` si el resultado cambió desde que el cliente lo leyó. La huella de ejecución se conserva en procedencia y se excluye de `result_fingerprint`, por lo que una fila de contenido idéntico mantiene el UUID y la fecha originales. La reconciliación de escrituras compara el mismo fingerprint y normaliza timestamps ISO equivalentes a instantes.
+
 La API ofrece estas operaciones:
 
 | Método y ruta | Función y respuesta |
 | --- | --- |
 | `POST /api/projects/{project_id}/geometries/{geometry_id}/analysis/jobs` | Inicia o reutiliza el análisis usando la geometría WGS84 canónica de PostGIS. Body: `{"geometry_revision":1}`. Responde `202` en curso, `200` si ya está completo; `404` si no pertenece al proyecto, `412` para revisión obsoleta, `409` si el procesador está ocupado y `422` para tipos no poligonales o entradas fuera del contrato. La transacción termina antes de encolar el trabajo. |
-| `POST /api/projects/{project_id}/geometries/{geometry_id}/analyses` | Confirma explícitamente un análisis completado. Body: `{"analysis_id":"…16 hex…","geometry_revision":1}`. `201` al insertar y `200` si la misma huella ya existe. Devuelve el registro persistente con UUID, instantánea, estadísticas y procedencia. |
+| `POST /api/projects/{project_id}/geometries/{geometry_id}/analyses` | Confirma explícitamente un análisis completado. Body: `{"analysis_id":"…16 hex…","geometry_revision":1,"execution_fingerprint":"…64 hex…"}`. `201` al insertar y `200` si la misma huella ya existe. Devuelve el registro persistente con UUID, instantánea, estadísticas y procedencia. |
 | `GET /api/projects/{project_id}/geometries/{geometry_id}/analyses?limit=20&offset=0&current_only=false` | Lista resúmenes paginados (máximo 100); `current_only=true` limita a la revisión actual. El orden es `calculated_at`, `created_at` y UUID descendentes. El primer resultado de cada tipo y revisión es el último calculado/guardado según ese orden; no se infiere vigencia por ser el registro más reciente de otra revisión. |
 | `GET /api/projects/{project_id}/geometries/{geometry_id}/analyses/{analysis_uuid}` | Recupera estadísticas persistentes desde PostgreSQL aunque falten los archivos ráster. Indica si la fila coincide con la revisión actual; una edición deja resultados anteriores disponibles como históricos. Un renombrado no incrementa la revisión ni los invalida. |
 | `GET /api/projects/{project_id}/geometries/{geometry_id}/analyses/{analysis_uuid}/model-availability` | Comprueba bajo demanda la compatibilidad de configuración y disponibilidad actual de fuentes/modelo 3D. Devuelve estados explícitos; no descarga archivos ni modifica el resultado persistido. |
@@ -495,13 +512,34 @@ La confirmación rechaza trabajos en curso/fallidos, datos ya no vigentes, traba
 
 La lectura de estadísticas no depende de los rásteres. La disponibilidad 3D sí: se compara el trabajo, algoritmo, geometría, resultado y huellas almacenadas. Si la fuente falta o no coincide, el resultado numérico se mantiene y el modelo se informa como no disponible/incompatible. La huella de tamaño/mtime no es un hash criptográfico; al confirmar el análisis, el backend recalcula SHA-256 de elevación, pendiente y orientación y comprueba los derivados contra el manifiesto. Las consultas de detalle y disponibilidad no vuelven a leer ni hashear rásteres. Esta persistencia no garantiza conservación histórica completa ni que la fuente externa sea la versión más reciente.
 
+### Catálogo backend y matrices de comparación objetivas (03B.5B.1)
+
+El endpoint `GET /api/objective-criteria` publica el catálogo `objective-criteria-1.0.0`: 21 identificadores estables copiados del frontend, agrupados en geometría (2), elevación (5), pendientes (8) y orientación (6). Cada definición incluye nombre, descripción, unidad, dependencias, método y versión `1.0.0`. No incluye preferencias, maximización/minimización, pesos ni rankings.
+
+Los criterios geométricos se calculan sobre el GeoJSON WGS84 canónico de PostGIS, con las mismas funciones esféricas de OpenLayers 10.11: radio medio WGS84 `6.371.008,8 m`, fórmula de anillos Chamberlain–Duquette para área y distancia de gran círculo Haversine para cada segmento. El área de cada polígono es `abs(anillo exterior) − sum(abs(huecos))`; los multipolígonos suman componentes. El perímetro suma todos los anillos, incluidos los interiores. Superficie se almacena en hectáreas sin redondear; perímetro en metros. No se usa `geography` elipsoidal. La prueba compartida frontend/backend acepta `1e-11` de error relativo para incluir el redondeo numérico de la transformación del mapa entre EPSG:3857 y WGS84. La definición heredada no normaliza el antimeridiano y no está destinada a polígonos globales, polares o que abarquen gran parte del mundo.
+
+Los 19 criterios analíticos leen exclusivamente `result_payload` de `gis.geometry_analyses`; no abren ni generan rásteres. Estadísticos minimum/maximum/mean/standard deviation y maximum relief usan los valores JSON almacenados. Las clases porcentuales se vuelven a calcular desde sus recuentos enteros y `denominator_pixel_count`: por ejemplo pendiente `≤15 % = 100 × (slope-0-5 + slope-5-15) / denominator`. No se suman porcentajes redondeados. Cero es un número válido; `null`, una categoría requerida ausente, `no_data` o denominador cero producen valor nulo y `insufficient_data`. La cobertura parcial conserva el valor disponible y advertencias/porcentaje de cobertura en su procedencia.
+
+| Método y ruta | Contrato |
+| --- | --- |
+| `GET /api/objective-criteria` | Catálogo, categorías y versión, independiente de PostgreSQL. |
+| `POST /api/projects/{project_id}/objective-comparison/preview` | Matriz calculada por servidor con aislamiento repeatable-read/read-only; no escribe. |
+| `GET /api/projects/{project_id}/objective-comparison` | Recupera el snapshot exacto sin recalcular y añade aparte `validity` por geometría, análisis, definición y celda. |
+| `PUT /api/projects/{project_id}/objective-comparison` | Recalcula y guarda expresamente. Crear requiere `If-None-Match: *`; actualizar requiere el ETag fuerte recibido en `If-Match`. Versiones obsoletas responden `412`, precondición ausente `428`. |
+
+Preview y PUT aceptan solo `alternatives` ordenadas con `geometry_id`, `geometry_revision` y `analysis_id` opcional, y `criteria` ordenados. El servidor rechaza IDs duplicados/desconocidos, versiones geométricas obsoletas, geometrías que no sean polígonos persistentes del proyecto, análisis de otra geometría/revisión y configuraciones analíticas incompatibles. Sin UUID de análisis, selecciona de forma determinista el análisis actual compatible más reciente; si solo existen análisis actuales incompatibles, devuelve celdas `incompatible`; si no hay análisis actual, quedan `pending`. Nunca selecciona resultados de revisiones históricas. Hay un máximo de 8 alternativas, 21 criterios, 512 KiB por geometría, 2 MiB para snapshots y 6 MiB por respuesta.
+
+Cada celda conserva criterio/versión, valor sin redondear o `null`, unidad, estado (`available`, `insufficient_data`, `pending`, `incompatible` o `invalidated`), geometría/revisión/hash y, en criterios topográficos, UUID y fingerprint del análisis, configuración, fuente, resolución, CRS, cobertura, recuentos, denominador y advertencias. Criterios geométricos identifican su método y no inventan análisis. `gis.objective_comparisons` guarda un borrador mutable JSONB por proyecto, con orden, snapshots geométricos pequeños y matriz. No duplica archivos ni resultados zonales. La concurrencia es optimista por versión/ETag; la escritura bloquea proyecto y geometrías seleccionadas en orden determinista y confirma antes de responder. Rename conserva revisión y vigencia. Editar una geometría o borrar un área no altera silenciosamente el snapshot guardado: GET mantiene los valores originales e informa esa área/celdas como `revision_changed`, `missing` o `invalidated`; se requiere una nueva PUT para recalcular. Un proyecto vacío elimina el borrador por cascada; las geometrías no tienen FK desde el borrador para que puedan eliminarse. Publicaciones DSS futuras deberán ser copias históricas independientes.
+
+Este hito solo incorpora el contrato backend y sus pruebas. La interfaz `ObjectiveAreaComparison` todavía calcula su matriz de sesión y no consulta ni guarda este borrador; eso corresponde a 03B.5B.2. No existe transferencia de datos al DSS.
+
 #### Integración del frontend
 
 Al abrir un proyecto, el frontend espera a recuperar las geometrías y sus revisiones PostGIS, y luego consulta análisis de superficies persistidas con hasta tres lecturas concurrentes. La hidratación es de solo lectura, paginada y no inicia cálculos; un error en un área no bloquea las demás. Cada resultado se adapta explícitamente al modelo de la ficha y conserva estadísticas, `null`, cobertura, advertencias, fecha y procedencia. Los IDs locales y revisiones OpenLayers se mantienen separados de los UUID/revisiones PostGIS.
 
 Las superficies guardadas sin cambios geométricos se analizan con la revisión canónica de PostGIS y el resultado completado se confirma automáticamente. Un cambio de nombre no altera esa elegibilidad. Una geometría nueva o con coordenadas pendientes puede seguir analizándose de forma temporal, pero no se asocia a una revisión guardada. Si falla el guardado, el cálculo permanece visible y se puede reintentar sin recalcular; una respuesta incierta se comprueba contra el historial y la instantánea completa antes de darla por guardada. Si se cambia de proyecto mientras el servidor calcula, el trabajo puede continuar sin asociarse: al volver al proyecto, vuelve a solicitarse el mismo análisis persistente para recuperar el trabajo reutilizable y confirmarlo.
 
-La ficha muestra estados de guardado/recuperación y un **Historial** paginado bajo demanda. El detalle histórico es de solo consulta: no reemplaza el análisis actual ni alimenta la comparación vigente. Las estadísticas compatibles recuperadas se reutilizan en la comparación; resultados de versiones analíticas anteriores siguen consultables, pero se excluyen de criterios topográficos actuales. Criterios, selección de áreas, matrices y publicaciones no se persisten en este hito.
+La ficha muestra estados de guardado/recuperación y un **Historial** paginado bajo demanda. El detalle histórico es de solo consulta: no reemplaza el análisis actual ni alimenta la comparación vigente. Las estadísticas compatibles recuperadas se reutilizan en la comparación; resultados de versiones analíticas anteriores siguen consultables, pero se excluyen de criterios topográficos actuales. Aunque el backend ya ofrece una comparación de trabajo por API, el frontend todavía no lee ni guarda criterios o matrices; las publicaciones DSS tampoco están implementadas.
 
 El modelo 3D persistente se solicita por UUID del registro, proyecto y geometría, no solo por `analysis_id`. El backend valida de nuevo la misma instantánea y reserva exclusiva de procesamiento que usa para extraer la malla. La caché del frontend separa identidades persistentes de trabajos temporales. El visor histórico 3D queda aplazado; solo se abre desde el análisis actual de la geometría. No se archivan los GeoTIFF, por lo que los resultados numéricos históricos pueden seguir disponibles aunque su modelo 3D ya no pueda reconstruirse.
 

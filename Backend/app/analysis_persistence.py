@@ -41,6 +41,7 @@ class PersistedAnalysisRequest(BaseModel):
 
     analysis_id: str = Field(pattern=r"^[0-9a-f]{16}$")
     geometry_revision: int = Field(strict=True, gt=0)
+    execution_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 def canonical_json_bytes(value: Any) -> bytes:
@@ -74,6 +75,9 @@ def analysis_content_fingerprint(
 ) -> str:
     """Hash stable analytic content, excluding presentation and file-stat metadata."""
     stable_provenance = dict(provenance)
+    # This identifies the in-memory response that authorized a save. It is
+    # intentionally not part of analytic-content deduplication.
+    stable_provenance.pop("execution_fingerprint", None)
     artifacts = stable_provenance.get("raster_artifacts")
     if isinstance(artifacts, dict):
         stable_provenance["raster_artifacts"] = {
@@ -345,6 +349,10 @@ def _detail_response(row: dict[str, Any]) -> dict[str, Any]:
         "geometry_snapshot": row["geometry_snapshot"],
         "result": row["result_payload"],
         "provenance": row["provenance"],
+        "execution_fingerprint": (
+            row["provenance"].get("execution_fingerprint")
+            if isinstance(row["provenance"], dict) else None
+        ),
         "terrain_model_availability_url": (
             f"/api/projects/{row['project_id']}/geometries/{row['geometry_id']}"
             f"/analyses/{row['id']}/model-availability"
@@ -468,6 +476,12 @@ async def persist_geometry_analysis(
 ) -> dict[str, Any]:
     main = _runtime()
     job, terrain = await asyncio.to_thread(_job_and_terrain_snapshot, payload.analysis_id)
+    execution_fingerprint = main.analysis_execution_fingerprint(job)
+    if payload.execution_fingerprint != execution_fingerprint:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "analysis_execution_changed", "message": "The completed analysis content changed after it was received. Fetch the current result before saving."},
+        )
     bindings = job.persistent_geometry_bindings or (
         [{"geometry_id": job.persistent_geometry_id, "geometry_revision": job.persistent_geometry_revision}]
         if job.persistent_geometry_id is not None else []
@@ -481,6 +495,7 @@ async def persist_geometry_analysis(
         raise HTTPException(status_code=422, detail="Terrain zonal analysis requires a Polygon or MultiPolygon.")
     try:
         provenance = await asyncio.to_thread(build_provenance, job, terrain.result)
+        provenance["execution_fingerprint"] = execution_fingerprint
     except ProvenanceUnavailable as error:
         raise HTTPException(status_code=409, detail={"code": "analysis_sources_unavailable", "message": "The verified terrain source manifest or raster artifacts are unavailable."}) from error
     except (TypeError, ValueError, OSError) as error:
@@ -599,7 +614,11 @@ async def persist_geometry_analysis(
         raise _database_error(error) from error
 
     response.status_code = status.HTTP_201_CREATED if insert.rowcount else status.HTTP_200_OK
-    return _detail_response(saved_row)
+    detail = _detail_response(saved_row)
+    # A content-identical earlier row may be returned by the unique constraint.
+    # Its analytic content fingerprint proves this same stable execution digest.
+    detail["execution_fingerprint"] = execution_fingerprint
+    return detail
 
 
 @router.get("/{project_id}/geometries/{geometry_id}/analyses")

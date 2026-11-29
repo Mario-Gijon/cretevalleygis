@@ -109,6 +109,7 @@ export type TerrainAnalysisResultResponse = {
   terrain_reused?: boolean;
   derivatives_reused?: boolean;
   result: ZonalTerrainStatistics;
+  execution_fingerprint?: string;
   reused?: boolean;
   persistent?: {
     id: string;

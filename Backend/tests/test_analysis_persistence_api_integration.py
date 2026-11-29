@@ -97,6 +97,8 @@ class PersistentTerrainAnalysisIntegrationTests(unittest.TestCase):
         self.assertEqual(started["status"], "completed", started)
         result_status, _, result = http_request("GET", f"/api/analysis/jobs/{analysis_id}/result")
         self.assertEqual(result_status, 200, result)
+        result_status, _, result = http_request("GET", f"/api/analysis/jobs/{analysis_id}/result")
+        self.assertEqual(result_status, 200, result)
         self.assertEqual(result["geometry"], self.geometry)
         return analysis_id, result
 
@@ -133,6 +135,7 @@ class PersistentTerrainAnalysisIntegrationTests(unittest.TestCase):
             return http_request("POST", f"{path}/analyses", {
                 "analysis_id": analysis_id,
                 "geometry_revision": 1,
+                "execution_fingerprint": result["execution_fingerprint"],
             })
 
         def edit_geometry():
@@ -162,14 +165,23 @@ class PersistentTerrainAnalysisIntegrationTests(unittest.TestCase):
         base = f"/api/projects/{project_id}/geometries/{geometry_id}"
         analysis_id, result = self.start_real_analysis()
 
+        stale_execution_status, _, stale_execution = http_request("POST", f"{base}/analyses", {
+            "analysis_id": analysis_id,
+            "geometry_revision": 1,
+            "execution_fingerprint": "0" * 64,
+        })
+        self.assertEqual(stale_execution_status, 409, stale_execution)
+
         missing_status, _, _ = http_request("POST", f"{base}/analyses", {
             "analysis_id": "f" * 16,
             "geometry_revision": 1,
+            "execution_fingerprint": "a" * 64,
         })
         self.assertEqual(missing_status, 404)
         wrong_project_status, _, _ = http_request("POST", f"/api/projects/{uuid4()}/geometries/{geometry_id}/analyses", {
             "analysis_id": analysis_id,
             "geometry_revision": 1,
+            "execution_fingerprint": result["execution_fingerprint"],
         })
         self.assertEqual(wrong_project_status, 404)
 
@@ -186,7 +198,7 @@ class PersistentTerrainAnalysisIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 201, other)
         wrong_geometry_status, _, _ = http_request(
             "POST", f"/api/projects/{project_id}/geometries/{other['id']}/analyses",
-            {"analysis_id": analysis_id, "geometry_revision": 1},
+            {"analysis_id": analysis_id, "geometry_revision": 1, "execution_fingerprint": result["execution_fingerprint"]},
         )
         self.assertEqual(wrong_geometry_status, 409)
         other_path = f"/api/projects/{project_id}/geometries/{other['id']}"
@@ -196,6 +208,7 @@ class PersistentTerrainAnalysisIntegrationTests(unittest.TestCase):
         status, _, saved = http_request("POST", f"{base}/analyses", {
             "analysis_id": analysis_id,
             "geometry_revision": 1,
+            "execution_fingerprint": result["execution_fingerprint"],
         })
         self.assertEqual(status, 201, saved)
         self.assertEqual(saved["geometry_snapshot"], self.geometry)
@@ -210,6 +223,7 @@ class PersistentTerrainAnalysisIntegrationTests(unittest.TestCase):
         duplicate_status, _, duplicate = http_request("POST", f"{base}/analyses", {
             "analysis_id": analysis_id,
             "geometry_revision": 1,
+            "execution_fingerprint": result["execution_fingerprint"],
         })
         self.assertEqual(duplicate_status, 200, duplicate)
         self.assertEqual(duplicate["id"], saved["id"])
@@ -294,6 +308,7 @@ class PersistentTerrainAnalysisIntegrationTests(unittest.TestCase):
         stale_status, _, _ = http_request("POST", f"{base}/analyses", {
             "analysis_id": analysis_id,
             "geometry_revision": 1,
+            "execution_fingerprint": result["execution_fingerprint"],
         })
         self.assertEqual(stale_status, 412)
         stale_start_status, _, _ = http_request("POST", f"{base}/analysis/jobs", {"geometry_revision": 1})

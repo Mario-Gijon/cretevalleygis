@@ -81,6 +81,38 @@ class AnalysisPersistenceUnitTests(unittest.TestCase):
         }
         self.assertEqual(self.fingerprint(provenance=provenance_a), self.fingerprint(provenance=provenance_b))
 
+    def test_execution_fingerprint_detects_reused_job_id_content_changes(self) -> None:
+        import app.main as main
+
+        terrain = SimpleNamespace(result={"derivatives": {
+            "source_elevation_sha256": "a" * 64, "version": "Horn-v1", "algorithm": "Horn",
+        }})
+        job = main.TerrainAnalysisJob(
+            analysis_id="0123456789abcdef",
+            area_name="fixture",
+            geometry={"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]},
+            bbox_wgs84=(0, 0, 1, 1), status="completed", completed_at="2026-11-29T00:00:00+00:00",
+            result={"schema_version": "1.0", "elevation": {"status": "available"},
+                    "slope": {"status": "available"}, "aspect": {"status": "available"}},
+            source="Copernicus DEM GLO-30 Public", resolution_m=30, horizontal_crs="EPSG:32635",
+            terrain_job_id="terrain-fixture",
+            raster_fingerprints={"elevation": {"size_bytes": 12, "modified_ns": 100}},
+            persistent_geometry_id="11111111-1111-4111-8111-111111111111",
+            persistent_geometry_revision=1,
+        )
+        with patch.object(main, "copy_terrain_job_for_analysis", return_value=terrain):
+            baseline = main.analysis_execution_fingerprint(job)
+            changed = main.copy_analysis_job(job)
+            changed.analysis_id = "fedcba9876543210"
+            self.assertEqual(main.analysis_execution_fingerprint(changed), baseline, "short job IDs are not the execution identity")
+            changed.result["elevation"]["minimum"] = -1
+            self.assertNotEqual(main.analysis_execution_fingerprint(changed), baseline)
+
+    def test_execution_digest_is_not_part_of_content_deduplication(self) -> None:
+        base = {"source_elevation_sha256": "b" * 64, "execution_fingerprint": "a" * 64}
+        changed_digest = {**base, "execution_fingerprint": "c" * 64}
+        self.assertEqual(self.fingerprint(provenance=base), self.fingerprint(provenance=changed_digest))
+
     def test_in_progress_and_failed_jobs_cannot_be_persisted(self) -> None:
         import app.main as main
 

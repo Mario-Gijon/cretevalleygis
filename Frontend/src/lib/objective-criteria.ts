@@ -37,6 +37,14 @@ export type ObjectiveCriterion = {
   getValue: (context: ObjectiveCriterionContext) => number | null;
 };
 
+/** Single source of truth for whether a completed result can be reused. */
+export function hasCompatibleObjectiveAnalysis(analysis: AreaAnalysisState | undefined): boolean {
+  return analysis?.state === "completed"
+    && analysis.result !== undefined
+    && analysis.persistence?.compatible !== false
+    && analysis.result.persistent?.compatible_with_current_analysis !== false;
+}
+
 export type ObjectiveCriterionCell = {
   areaId: string;
   criterionId: string;

@@ -40,6 +40,7 @@ export type PersistentAnalysisDetail = PersistentAnalysisSummary & {
   geometry_snapshot: TerrainAnalysisGeometry;
   result: ZonalTerrainStatistics;
   provenance: Record<string, unknown>;
+  execution_fingerprint?: string;
 };
 
 export type PersistentAnalysisPage = {
@@ -181,6 +182,8 @@ function parseSummary(value: unknown, context: PersistentAnalysisContext): Persi
 export function parsePersistentAnalysisDetail(value: unknown, context: PersistentAnalysisContext): PersistentAnalysisDetail {
   const summary = parseSummary(value, context);
   if (!isRecord(value) || typeof value.geometry_fingerprint !== "string" || !SHA_RE.test(value.geometry_fingerprint)
+    || (value.execution_fingerprint !== undefined && value.execution_fingerprint !== null
+      && (typeof value.execution_fingerprint !== "string" || !SHA_RE.test(value.execution_fingerprint)))
     || !isRecord(value.provenance)) {
     throw new PersistentAnalysisApiError("El detalle del análisis persistente está incompleto.", 502, false, "invalid_response");
   }
@@ -195,6 +198,7 @@ export function parsePersistentAnalysisDetail(value: unknown, context: Persisten
     geometry_snapshot: geometry,
     result: value.result,
     provenance: value.provenance,
+    ...(typeof value.execution_fingerprint === "string" ? { execution_fingerprint: value.execution_fingerprint } : {}),
   };
 }
 
@@ -221,6 +225,7 @@ export function adaptPersistentAnalysis(detail: PersistentAnalysisDetail): Terra
     resolution_m: detail.resolution_m,
     horizontal_crs: detail.horizontal_crs,
     result: detail.result,
+    execution_fingerprint: detail.execution_fingerprint,
     persistent: {
       id: detail.id,
       geometry_id: detail.geometry_id,
@@ -261,25 +266,31 @@ export async function savePersistentAnalysis(
   context: PersistentAnalysisContext,
   geometryRevision: number,
   analysisId: string,
+  executionFingerprint: string,
   signal: AbortSignal,
 ): Promise<{ detail: PersistentAnalysisDetail; created: boolean }> {
   if (!JOB_RE.test(analysisId)) throw new PersistentAnalysisApiError("El identificador del trabajo no es válido.", 400, false, "invalid_job_id");
+  if (!SHA_RE.test(executionFingerprint)) throw new PersistentAnalysisApiError("La huella del resultado analítico no es válida.", 400, false, "invalid_execution_fingerprint");
   const { response, body } = await request(contextPath(context), {
     method: "POST",
-    body: JSON.stringify({ analysis_id: analysisId, geometry_revision: geometryRevision }),
+    body: JSON.stringify({ analysis_id: analysisId, geometry_revision: geometryRevision, execution_fingerprint: executionFingerprint }),
     signal,
   }, true);
   let detail: PersistentAnalysisDetail;
   try {
     detail = parsePersistentAnalysisDetail(body, context);
-    if (detail.geometry_revision !== geometryRevision || detail.analysis_job_id !== analysisId) {
+    if (detail.geometry_revision !== geometryRevision || detail.analysis_job_id !== analysisId
+      || detail.execution_fingerprint !== executionFingerprint) {
       throw new PersistentAnalysisApiError("El resultado persistido no coincide con el trabajo ni con la revisión solicitada.", 502, false, "invalid_response");
     }
   } catch (error) {
-    if (error instanceof PersistentAnalysisApiError) {
-      throw new PersistentAnalysisApiError(error.message, error.status, true, error.code);
-    }
-    throw error;
+    const apiError = error instanceof PersistentAnalysisApiError ? error : null;
+    throw new PersistentAnalysisApiError(
+      apiError?.message ?? "La respuesta de guardado no se pudo validar.",
+      apiError?.status ?? 502,
+      true,
+      apiError?.code ?? "invalid_response",
+    );
   }
   return { detail, created: response.status === 201 };
 }
@@ -317,7 +328,11 @@ export async function getPersistentAnalysis(
 ): Promise<PersistentAnalysisDetail> {
   if (!UUID_RE.test(analysisUuid)) throw new PersistentAnalysisApiError("El identificador persistente no es válido.", 400, false, "invalid_uuid");
   const { body } = await request(`${contextPath(context)}/${encodeURIComponent(analysisUuid)}`, { signal });
-  return parsePersistentAnalysisDetail(body, context);
+  const detail = parsePersistentAnalysisDetail(body, context);
+  if (detail.id.toLowerCase() !== analysisUuid.toLowerCase()) {
+    throw new PersistentAnalysisApiError("El servidor devolvió otro análisis persistente.", 502, false, "invalid_response");
+  }
+  return detail;
 }
 
 export async function getPersistentModelAvailability(
@@ -360,7 +375,8 @@ export async function reconcilePersistentAnalysisWrite(
       const detail = await getPersistentAnalysis(context, summary.id, signal);
       if (detail.analysis_job_id === expected.analysisId
         && detail.geometry_revision === expected.geometryRevision
-        && detail.calculated_at === expected.result.calculated_at
+        && normalizeTimestamp(detail.calculated_at) === normalizeTimestamp(expected.result.calculated_at)
+        && detail.execution_fingerprint === expected.result.execution_fingerprint
         && detail.source === expected.result.source
         && detail.resolution_m === expected.result.resolution_m
         && detail.horizontal_crs === expected.result.horizontal_crs
@@ -371,4 +387,9 @@ export async function reconcilePersistentAnalysisWrite(
     offset = page.next_offset;
   } while (offset <= 2_147_483_647);
   return null;
+}
+
+function normalizeTimestamp(value: string): number | null {
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
 }

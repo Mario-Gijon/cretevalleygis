@@ -20,6 +20,7 @@ import {
   type PersistentAnalysisDetail,
   type PersistentModelAvailability,
 } from "@/lib/persistent-analyses-api";
+import { hasCompatibleObjectiveAnalysis } from "@/lib/objective-criteria";
 
 type AreaAnalysisStates = Record<string, AreaAnalysisState>;
 type AreaHydrationStates = Record<string, AreaAnalysisHydration>;
@@ -30,13 +31,6 @@ export type PersistentAnalysisExecution = PersistentAnalysisContext & {
 type ApiErrorBody = {
   detail?: string | { msg?: string }[] | { code?: string; message?: string };
 };
-
-function hasCompatibleResult(analysis: AreaAnalysisState | undefined): boolean {
-  return analysis?.state === "completed"
-    && analysis.result !== undefined
-    && analysis.persistence?.compatible !== false
-    && analysis.result.persistent?.compatible_with_current_analysis !== false;
-}
 
 const POLL_INTERVAL_MS = 1_500;
 const MAX_POLL_DURATION_MS = 30 * 60 * 1_000;
@@ -244,6 +238,7 @@ export function useTerrainAnalysis() {
         { projectId: execution.projectId, geometryId: execution.geometryId },
         execution.geometryRevision,
         result.analysis_id,
+        result.execution_fingerprint ?? "",
         controller.signal,
       );
       if (!isCurrent()) return;
@@ -546,7 +541,7 @@ export function useTerrainAnalysis() {
     if (persistent && !persistent.isCurrent()) return;
     const current = analysesRef.current[areaId];
     if (current?.geometryRevision === geometryRevision
-      && (current.state === "submitting" || current.state === "running" || hasCompatibleResult(current))) return;
+      && (current.state === "submitting" || current.state === "running" || hasCompatibleObjectiveAnalysis(current))) return;
     geometryRevisionsRef.current.set(areaId, geometryRevision);
     const { version, controller } = startOperation(areaId);
     updateAnalysis(areaId, version, {
@@ -657,11 +652,11 @@ export function useTerrainAnalysis() {
     const existing = areaOperationsRef.current.get(areaId);
     if (existing) return existing;
     const current = analysesRef.current[areaId];
-    if (current?.geometryRevision === geometryRevision && hasCompatibleResult(current)) return Promise.resolve();
+    if (current?.geometryRevision === geometryRevision && hasCompatibleObjectiveAnalysis(current)) return Promise.resolve();
 
     return queueAreaOperation(areaId, areaName, geometryRevision, async () => {
       const latest = analysesRef.current[areaId];
-      if (latest?.geometryRevision === geometryRevision && hasCompatibleResult(latest)) return;
+      if (latest?.geometryRevision === geometryRevision && hasCompatibleObjectiveAnalysis(latest)) return;
       if (latest?.geometryRevision === geometryRevision && (latest.state === "tracking-error" || latest.state === "running") && latest.analysisId) {
         await resumeArea(areaId, persistent);
         return;
@@ -732,6 +727,7 @@ export function useTerrainAnalysis() {
         context,
         execution.geometryRevision,
         current.analysisId ?? current.result.analysis_id,
+        current.result.execution_fingerprint ?? "",
         controller.signal,
       );
       if (!isCurrent()) return;
@@ -836,7 +832,7 @@ export function useTerrainAnalysis() {
     const initialReusableCount = needsTerrainAnalysis
       ? snapshot.filter((area) => {
           const analysis = analysesRef.current[area.id];
-          return analysis?.geometryRevision === area.geometryRevision && hasCompatibleResult(analysis);
+          return analysis?.geometryRevision === area.geometryRevision && hasCompatibleObjectiveAnalysis(analysis);
         }).length
       : 0;
     const initialWorkCount = needsTerrainAnalysis ? snapshot.length - initialReusableCount : 0;
@@ -916,7 +912,7 @@ export function useTerrainAnalysis() {
         const analysis = analysesRef.current[area.id];
         return geometryRevisionsRef.current.get(area.id) === area.geometryRevision
           && analysis?.geometryRevision === area.geometryRevision
-          && hasCompatibleResult(analysis);
+          && hasCompatibleObjectiveAnalysis(analysis);
       }).length;
       const workCount = snapshot.length - currentResults;
       updateBatchState({
@@ -952,7 +948,7 @@ export function useTerrainAnalysis() {
         }
 
         const current = analysesRef.current[area.id];
-        if (current?.geometryRevision === area.geometryRevision && hasCompatibleResult(current)) continue;
+        if (current?.geometryRevision === area.geometryRevision && hasCompatibleObjectiveAnalysis(current)) continue;
 
         updateBatchState({
           currentAreaId: area.id,
@@ -963,7 +959,7 @@ export function useTerrainAnalysis() {
         await queueAreaOperation(area.id, area.name, area.geometryRevision, async () => {
           const latest = analysesRef.current[area.id];
           if (geometryRevisionsRef.current.get(area.id) !== area.geometryRevision) return;
-          if (latest?.geometryRevision === area.geometryRevision && hasCompatibleResult(latest)) return;
+          if (latest?.geometryRevision === area.geometryRevision && hasCompatibleObjectiveAnalysis(latest)) return;
           if (latest?.geometryRevision === area.geometryRevision && latest.state === "tracking-error" && latest.analysisId) {
             await resumeArea(area.id, area.persistent);
             return;
@@ -982,7 +978,7 @@ export function useTerrainAnalysis() {
           updateBatchState({ finishedCount, errors: [...errors] });
           continue;
         }
-        if (result?.geometryRevision === area.geometryRevision && hasCompatibleResult(result)) {
+        if (result?.geometryRevision === area.geometryRevision && hasCompatibleObjectiveAnalysis(result)) {
           if (result.reused) reusableCount += 1;
           finishedCount += 1;
           updateBatchState({ finishedCount, reusableCount });

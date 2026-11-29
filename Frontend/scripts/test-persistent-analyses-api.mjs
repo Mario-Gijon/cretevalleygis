@@ -17,6 +17,7 @@ const geometryId = "22222222-2222-4222-8222-222222222222";
 const analysisUuid = "33333333-3333-4333-8333-333333333333";
 const analysisId = "a1b2c3d4e5f60708";
 const fingerprint = "f".repeat(64);
+const executionFingerprint = "a".repeat(64);
 const timestamp = "2026-11-29T10:00:00+00:00";
 const polygon = { type: "Polygon", coordinates: [[[-3, 37], [-2.99, 37], [-2.99, 37.01], [-3, 37.01], [-3, 37]]] };
 const variable = (unit, source) => ({
@@ -51,6 +52,7 @@ const detail = {
   data_status: "available", result_fingerprint: fingerprint,
   calculated_at: timestamp, created_at: timestamp, is_latest_current_for_type: true,
   compatible_with_current_analysis: true, geometry_fingerprint: "e".repeat(64),
+  execution_fingerprint: executionFingerprint,
   geometry_snapshot: polygon, result, provenance: { provider: "Copernicus DEM GLO-30 Public" },
 };
 
@@ -83,10 +85,10 @@ assert.equal(requests.length, 1);
 
 mockFetch((url, init) => {
   assert.equal(init.method, "POST");
-  assert.deepEqual(JSON.parse(init.body), { analysis_id: analysisId, geometry_revision: 4 });
+  assert.deepEqual(JSON.parse(init.body), { analysis_id: analysisId, geometry_revision: 4, execution_fingerprint: executionFingerprint });
   return json(detail, 201);
 });
-const saved = await savePersistentAnalysis(context, 4, analysisId, controller.signal);
+const saved = await savePersistentAnalysis(context, 4, analysisId, executionFingerprint, controller.signal);
 assert.equal(saved.created, true);
 assert.equal(saved.detail.id, analysisUuid);
 assert.notEqual(saved.detail.id, saved.detail.analysis_job_id, "persistent UUID and working job ID are distinct");
@@ -116,6 +118,9 @@ const incompatible = adaptPersistentAnalysis({ ...saved.detail, compatible_with_
 const incompatibleCell = objectiveModule.buildObjectiveCriterionCell(area, slopeMean, { ...recoveredAnalysis, result: incompatible, persistence: { state: "recovered", compatible: false } });
 assert.equal(incompatibleCell.value, null);
 assert.equal(incompatibleCell.status, "insufficient_data", "older algorithms are excluded from the current objective comparison");
+assert.equal(objectiveModule.hasCompatibleObjectiveAnalysis(recoveredAnalysis), true);
+assert.equal(objectiveModule.hasCompatibleObjectiveAnalysis({ ...recoveredAnalysis, result: incompatible }), false);
+assert.equal(objectiveModule.hasCompatibleObjectiveAnalysis({ ...recoveredAnalysis, persistence: { state: "recovered", compatible: false } }), false);
 
 const terrainModelSource = await readFile(new URL("../src/lib/terrain-model.ts", import.meta.url), "utf8");
 const terrainModelJavascript = ts.transpileModule(terrainModelSource, {
@@ -157,13 +162,23 @@ assert.equal(page.next_offset, 1);
 
 mockFetch(() => json({ ...detail, project_id: "44444444-4444-4444-8444-444444444444" }));
 await assert.rejects(getPersistentAnalysis(context, analysisUuid), PersistentAnalysisApiError, "cross-project responses are rejected");
+mockFetch(() => json({ ...detail, id: "55555555-5555-4555-8555-555555555555" }));
+await assert.rejects(getPersistentAnalysis(context, analysisUuid), (error) => error instanceof PersistentAnalysisApiError && error.code === "invalid_response");
 assert.throws(() => parsePersistentAnalysisDetail({ ...detail, analysis_job_id: analysisUuid }, context), PersistentAnalysisApiError);
+
+mockFetch(() => json({ ...detail, geometry_snapshot: { type: "Point", coordinates: [0, 0] } }, 201));
+await assert.rejects(
+  savePersistentAnalysis(context, 4, analysisId, executionFingerprint, controller.signal),
+  (error) => error instanceof PersistentAnalysisApiError && error.outcomeUncertain,
+  "an invalid successful write response must be treated as uncertain",
+);
 
 const expectedResult = {
   analysis_id: analysisId, status: "completed", data_status: "available", area_name: detail.area_name_snapshot,
   geometry: polygon, bbox_wgs84: [-3, 37, -2.99, 37.01], calculated_at: timestamp,
   schema_version: detail.analysis_schema_version, source: detail.source, resolution_m: 30,
-  horizontal_crs: "EPSG:32630", result,
+  horizontal_crs: "EPSG:32630", result, execution_fingerprint: executionFingerprint,
+  calculated_at: "2026-11-29T11:00:00+01:00",
 };
 mockFetch((url) => url.endsWith(`/analyses/${analysisUuid}`)
   ? json(detail)
@@ -172,7 +187,7 @@ const reconciled = await reconcilePersistentAnalysisWrite(context, { geometryRev
 assert.equal(reconciled?.id, analysisUuid, "uncertain writes reconcile only the exact result snapshot");
 
 mockFetch(() => { throw new TypeError("connection dropped"); });
-await assert.rejects(savePersistentAnalysis(context, 4, analysisId, controller.signal), (error) => error instanceof PersistentAnalysisApiError && error.outcomeUncertain);
+await assert.rejects(savePersistentAnalysis(context, 4, analysisId, executionFingerprint, controller.signal), (error) => error instanceof PersistentAnalysisApiError && error.outcomeUncertain);
 assert.equal(requests.length, 1, "uncertain POST is not retried by the client");
 
 console.log("Persistent analysis API checks passed.");

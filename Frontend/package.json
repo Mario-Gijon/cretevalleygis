@@ -10,7 +10,8 @@
     "test:terrain-model": "node scripts/test-terrain-model-mesh.mjs",
     "test:persistence": "node --experimental-strip-types scripts/test-projects-api.mjs",
     "test:projects-api": "node --experimental-strip-types scripts/test-projects-api.mjs",
-    "test:persistent-analyses": "node --experimental-strip-types scripts/test-persistent-analyses-api.mjs"
+    "test:persistent-analyses": "node --experimental-strip-types scripts/test-persistent-analyses-api.mjs",
+    "test:objective-criteria": "node --experimental-strip-types scripts/test-objective-criteria-parity.mjs"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.8",

@@ -1,0 +1,106 @@
+{
+  "criterion_ids": [
+    "geometry-area-ha", "geometry-perimeter-m",
+    "elevation-minimum-m", "elevation-maximum-m", "elevation-mean-m", "elevation-standard-deviation-m", "elevation-maximum-relief-m",
+    "slope-minimum-percent", "slope-maximum-percent", "slope-mean-percent", "slope-standard-deviation-percent",
+    "slope-up-to-5-percent", "slope-up-to-15-percent", "slope-up-to-30-percent", "slope-over-60-percent",
+    "aspect-north-percent", "aspect-east-percent", "aspect-south-percent", "aspect-west-percent",
+    "aspect-southern-quadrants-percent", "aspect-flat-percent"
+  ],
+  "geometries": {
+    "polygon_with_hole": {
+      "expected_area_m2": 791318.131185089,
+      "expected_perimeter_m": 7116.485111098276,
+      "type": "Polygon",
+      "coordinates": [
+        [[0, 0], [0.01, 0], [0.01, 0.01], [0, 0.01], [0, 0]],
+        [[0.002, 0.002], [0.008, 0.002], [0.008, 0.008], [0.002, 0.008], [0.002, 0.002]]
+      ]
+    },
+    "multipolygon": {
+      "expected_area_m2": 618217.2926205492,
+      "expected_perimeter_m": 4447.8032051053015,
+      "type": "MultiPolygon",
+      "coordinates": [
+        [[[0.02, 0], [0.025, 0], [0.025, 0.005], [0.02, 0.005], [0.02, 0]]],
+        [[[0.03, 0], [0.035, 0], [0.035, 0.005], [0.03, 0.005], [0.03, 0]]]
+      ]
+    }
+  },
+  "analysis_result": {
+    "schema_version": "1.0",
+    "geometry_type": "Polygon",
+    "polygon_area_m2": 1,
+    "pixel_inclusion": {
+      "method": "pixel_center_inside_polygon",
+      "included_pixel_count": 10,
+      "included_surface_area_m2": 9000,
+      "raster_coverage_percent": 100,
+      "distribution_denominator": "valid_pixels"
+    },
+    "crs": {
+      "code": "EPSG:32630",
+      "horizontal_units": "m",
+      "resolution_m": {"x": 30, "y": 30},
+      "aspect_reference": "grid_north"
+    },
+    "elevation": {
+      "status": "available", "unit": "m",
+      "statistics": {"minimum": -12.5, "maximum": 245, "mean": 105.75, "standard_deviation": 42.5, "range": 257.5, "maximum_relief_m": 260},
+      "quality": {"included_pixel_count": 10, "valid_pixel_count": 7, "valid_coverage_percent": 70, "valid_pixel_fraction_of_included_percent": 70, "valid_surface_area_m2": 6300, "resolution_m": {"x": 30, "y": 30}, "crs": "EPSG:32630", "source": "Copernicus DEM GLO-30 Public", "nodata": -9999},
+      "warnings": ["Partial elevation coverage"]
+    },
+    "slope": {
+      "status": "available", "unit": "%",
+      "statistics": {"minimum": 0, "maximum": 75, "mean": 21.25, "standard_deviation": 12.5, "range": 75},
+      "quality": {"included_pixel_count": 10, "valid_pixel_count": 10, "valid_coverage_percent": 100, "valid_pixel_fraction_of_included_percent": 100, "valid_surface_area_m2": 9000, "resolution_m": {"x": 30, "y": 30}, "crs": "EPSG:32630", "source": "Copernicus DEM GLO-30 Public", "nodata": null},
+      "warnings": [],
+      "distribution": {"denominator": "valid_pixels", "denominator_pixel_count": 10, "categories": [
+        {"id": "slope-0-5", "label": "0–5 %", "pixel_count": 2, "percentage": 20},
+        {"id": "slope-5-15", "label": ">5–15 %", "pixel_count": 3, "percentage": 30},
+        {"id": "slope-15-30", "label": ">15–30 %", "pixel_count": 2, "percentage": 20},
+        {"id": "slope-30-60", "label": ">30–60 %", "pixel_count": 1, "percentage": 10},
+        {"id": "slope-over-60", "label": ">60 %", "pixel_count": 2, "percentage": 20}
+      ]}
+    },
+    "aspect": {
+      "status": "available", "unit": "degrees",
+      "statistics": {"minimum": 0, "maximum": 359, "mean": 150, "standard_deviation": 100, "range": 359},
+      "quality": {"included_pixel_count": 10, "valid_pixel_count": 10, "valid_coverage_percent": 100, "valid_pixel_fraction_of_included_percent": 100, "valid_surface_area_m2": 9000, "resolution_m": {"x": 30, "y": 30}, "crs": "EPSG:32630", "source": "Copernicus DEM GLO-30 Public", "nodata": null},
+      "warnings": [],
+      "distribution": {"denominator": "valid_pixels", "denominator_pixel_count": 10, "categories": [
+        {"id": "aspect-n", "label": "N", "pixel_count": 1, "percentage": 10},
+        {"id": "aspect-ne", "label": "NE", "pixel_count": 1, "percentage": 10},
+        {"id": "aspect-e", "label": "E", "pixel_count": 1, "percentage": 10},
+        {"id": "aspect-se", "label": "SE", "pixel_count": 2, "percentage": 20},
+        {"id": "aspect-s", "label": "S", "pixel_count": 2, "percentage": 20},
+        {"id": "aspect-so", "label": "SO", "pixel_count": 1, "percentage": 10},
+        {"id": "aspect-o", "label": "O", "pixel_count": 1, "percentage": 10},
+        {"id": "aspect-no", "label": "NO", "pixel_count": 1, "percentage": 10},
+        {"id": "aspect-flat", "label": "Plana", "pixel_count": 0, "percentage": 0}
+      ]}
+    },
+    "warnings": ["Partial source coverage"]
+  },
+  "expected_values": {
+    "elevation-minimum-m": -12.5,
+    "elevation-maximum-m": 245,
+    "elevation-mean-m": 105.75,
+    "elevation-standard-deviation-m": 42.5,
+    "elevation-maximum-relief-m": 260,
+    "slope-minimum-percent": 0,
+    "slope-maximum-percent": 75,
+    "slope-mean-percent": 21.25,
+    "slope-standard-deviation-percent": 12.5,
+    "slope-up-to-5-percent": 20,
+    "slope-up-to-15-percent": 50,
+    "slope-up-to-30-percent": 70,
+    "slope-over-60-percent": 20,
+    "aspect-north-percent": 10,
+    "aspect-east-percent": 10,
+    "aspect-south-percent": 20,
+    "aspect-west-percent": 10,
+    "aspect-southern-quadrants-percent": 50,
+    "aspect-flat-percent": 0
+  }
+}

@@ -7,6 +7,7 @@ import type { AreaAnalysisState, TerrainAnalysisBatchState, TerrainVariableAnaly
 import {
   analysisStatusLabel,
   buildObjectiveCriterionCell,
+  hasCompatibleObjectiveAnalysis,
   OBJECTIVE_CRITERION_CATEGORIES,
   OBJECTIVE_CRITERIA,
   type ObjectiveCellStatus,
@@ -154,7 +155,7 @@ export function ObjectiveAreaComparison({
   const needsTerrainAnalysis = selectedCriteria.some((criterion) => criterion.dependencies.length > 0);
   const reusableCount = needsTerrainAnalysis ? selectedAreas.filter((area) => {
     const analysis = analyses[area.id];
-    return analysis?.geometryRevision === area.geometryRevision && analysis.state === "completed" && analysis.result !== undefined;
+    return analysis?.geometryRevision === area.geometryRevision && hasCompatibleObjectiveAnalysis(analysis);
   }).length : 0;
   const trackedCount = needsTerrainAnalysis ? selectedAreas.filter((area) => {
     const analysis = analyses[area.id];

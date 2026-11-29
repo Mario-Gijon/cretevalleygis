@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from osgeo import gdal
 from app.database import DatabaseUnavailable, check_database
 from app.analysis_persistence import router as analysis_persistence_router
+from app.objective_comparisons import router as objective_comparisons_router
 from app.routers.projects import router as projects_router
 
 from terrain_request import (
@@ -450,7 +451,7 @@ class ProjectRequestBodyLimit:
         if (
             scope.get("type") != "http"
             or not scope.get("path", "").startswith("/api/projects")
-            or scope.get("method") not in {"POST", "PATCH"}
+            or scope.get("method") not in {"POST", "PATCH", "PUT"}
         ):
             await self.app(scope, receive, send)
             return
@@ -512,13 +513,14 @@ app = FastAPI(
     version="0.1.0",
     description=(
         "Local GIS API for terrain preparation and analysis, plus optional PostGIS persistence "
-        "for projects, GeoJSON geometries, and immutable analysis results bound to geometry revisions. "
-        "The frontend does not yet retrieve persisted analyses."
+        "for projects, GeoJSON geometries, immutable analysis results, and server-calculated objective comparison drafts. "
+        "Objective comparison persistence is currently exposed as a backend API and is not integrated into the frontend workflow."
     ),
     lifespan=lifespan,
 )
 app.include_router(projects_router)
 app.include_router(analysis_persistence_router)
+app.include_router(objective_comparisons_router)
 app.add_middleware(ProjectRequestBodyLimit)
 
 
@@ -1196,8 +1198,48 @@ def analysis_result_response(job: TerrainAnalysisJob) -> dict[str, Any]:
         "terrain_reused": job.terrain_reused,
         "derivatives_reused": job.derivatives_reused,
         "result": job.result,
+        "execution_fingerprint": analysis_execution_fingerprint(job),
         "reused": job.reused,
     }
+
+
+def analysis_execution_fingerprint(job: TerrainAnalysisJob) -> str:
+    """Identify completed analytic content independently of its 16-char job key.
+
+    Timestamps and private paths are excluded. Geometry binding, exact stored
+    result JSON, source configuration, source DEM digest, derivative manifest
+    version, and raster size/mtime fingerprints detect a reused job ID whose
+    inputs or output changed without reading raster files during a GET.
+    """
+    terrain = copy_terrain_job_for_analysis(job.terrain_job_id)
+    terrain_result = terrain.result if terrain is not None and isinstance(terrain.result, dict) else {}
+    derivatives = terrain_result.get("derivatives", {}) if isinstance(terrain_result.get("derivatives"), dict) else {}
+    bindings = job.persistent_geometry_bindings or (
+        [{"geometry_id": job.persistent_geometry_id, "geometry_revision": job.persistent_geometry_revision}]
+        if job.persistent_geometry_id else []
+    )
+    artifacts = {
+        role: {key: value for key, value in item.items() if key in {"size_bytes", "modified_ns"}}
+        for role, item in (job.raster_fingerprints or {}).items()
+    }
+    content = {
+        "geometry": job.geometry,
+        "persistent_geometry_bindings": sorted(bindings, key=lambda item: (str(item.get("geometry_id")), int(item.get("geometry_revision") or 0))),
+        "analysis_schema_version": ANALYSIS_SCHEMA_VERSION,
+        "zonal_schema_version": ZONAL_STATISTICS_SCHEMA_VERSION,
+        "source": job.source,
+        "resolution_m": job.resolution_m,
+        "horizontal_crs": job.horizontal_crs,
+        "data_status": analysis_data_status(job.result),
+        "result": job.result,
+        "terrain_preparation_job_id": job.terrain_job_id,
+        "source_elevation_sha256": derivatives.get("source_elevation_sha256"),
+        "derivative_configuration_version": derivatives.get("version"),
+        "derivative_algorithm": derivatives.get("algorithm"),
+        "raster_artifacts": artifacts,
+    }
+    encoded = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
 def analysis_data_status(result: dict[str, Any] | None) -> str | None:

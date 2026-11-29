@@ -385,6 +385,44 @@ class SpatialSchemaIntegrationTests(unittest.TestCase):
         ).fetchone()[0]
         self.assertEqual(remaining, 0)
 
+    def test_objective_comparison_is_mutable_project_draft_and_survives_geometry_delete(self) -> None:
+        project_id, _, _ = self.create_project("Objective comparison draft")
+        geometry_id, _, _, _ = self.insert_geometry(
+            project_id, "comparison alternative", "POLYGON((0 0,1 0,1 1,0 1,0 0))"
+        )
+        payload = {
+            "selection": {"alternatives": [{"geometry_id": str(geometry_id), "geometry_revision": 1}], "criteria": ["geometry-area-ha"]},
+            "alternatives": [{"geometry_id": str(geometry_id), "geometry_revision": 1, "cells": []}],
+        }
+        inserted = self.connection.execute(
+            "INSERT INTO gis.objective_comparisons (project_id, catalog_version, comparison_payload, content_fingerprint) "
+            "VALUES (%s, %s, %s, %s) RETURNING id, version",
+            (project_id, "objective-criteria-1.0.0", Jsonb(payload), "a" * 64),
+        ).fetchone()
+        self.assertEqual(inserted[1], 1)
+        self.connection.execute(
+            "UPDATE gis.objective_comparisons SET version = 2 WHERE project_id = %s", (project_id,)
+        )
+        privileges = self.connection.execute("""
+            SELECT pg_catalog.has_table_privilege(current_user, 'gis.objective_comparisons', 'SELECT'),
+                   pg_catalog.has_table_privilege(current_user, 'gis.objective_comparisons', 'INSERT'),
+                   pg_catalog.has_table_privilege(current_user, 'gis.objective_comparisons', 'UPDATE'),
+                   pg_catalog.has_table_privilege(current_user, 'gis.objective_comparisons', 'DELETE')
+        """).fetchone()
+        self.assertEqual(privileges, (True, True, True, False))
+
+        self.connection.execute("DELETE FROM gis.geometries WHERE id = %s", (geometry_id,))
+        preserved = self.connection.execute(
+            "SELECT comparison_payload, version FROM gis.objective_comparisons WHERE project_id = %s", (project_id,)
+        ).fetchone()
+        self.assertEqual(preserved[0], payload)
+        self.assertEqual(preserved[1], 2)
+
+        self.connection.execute("DELETE FROM gis.projects WHERE id = %s", (project_id,))
+        self.assertEqual(self.connection.execute(
+            "SELECT count(*) FROM gis.objective_comparisons WHERE project_id = %s", (project_id,)
+        ).fetchone()[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
