@@ -312,6 +312,7 @@ def _snapshot_summary(row: dict[str, Any]) -> dict[str, Any]:
     main = _runtime()
     return {
         "id": str(row["id"]),
+        "project_id": str(row["project_id"]),
         "geometry_id": str(row["geometry_id"]),
         "geometry_revision": row["geometry_revision"],
         "current_geometry_revision": row["current_geometry_revision"],
@@ -350,6 +351,68 @@ def _detail_response(row: dict[str, Any]) -> dict[str, Any]:
         ),
     })
     return summary
+
+
+def _persistent_analysis_algorithm_compatible(row: dict[str, Any], main: Any) -> bool:
+    if row["analysis_schema_version"] != main.ANALYSIS_SCHEMA_VERSION:
+        return False
+    provenance = row["provenance"] if isinstance(row["provenance"], dict) else {}
+    derivative_version = provenance.get("derivative_configuration_version")
+    derivative_algorithm = provenance.get("derivative_algorithm")
+    expected_algorithm_version = (
+        f"zonal:{main.ZONAL_STATISTICS_SCHEMA_VERSION};"
+        f"derivatives:{derivative_version};{derivative_algorithm}"
+    )
+    return row["analysis_algorithm_version"] == expected_algorithm_version
+
+
+def _persistent_model_job_match(row: dict[str, Any], job: Any, main: Any) -> tuple[bool, str | None]:
+    """Compare one current in-memory/manifest job with the immutable DB snapshot."""
+    if row["analysis_schema_version"] != main.ANALYSIS_SCHEMA_VERSION:
+        return False, "analysis_configuration_changed"
+    if not _persistent_analysis_algorithm_compatible(row, main):
+        return False, "analysis_algorithm_changed"
+    provenance = row["provenance"] if isinstance(row["provenance"], dict) else {}
+    if (
+        job.status != "completed"
+        or canonical_json_bytes(job.geometry) != canonical_json_bytes(row["geometry_snapshot"])
+        or job.result != row["result_payload"]
+        or job.source != row["source"]
+        or job.source != provenance.get("provider")
+        or float(job.resolution_m or 0) != float(row["resolution_m"])
+        or job.horizontal_crs != row["horizontal_crs"]
+        or job.terrain_job_id != provenance.get("terrain_preparation_job_id")
+    ):
+        return False, "analysis_job_content_mismatch"
+    try:
+        completed_at = datetime.fromisoformat(job.completed_at)
+    except (TypeError, ValueError):
+        return False, "analysis_job_timestamp_missing"
+    if completed_at != row["calculated_at"]:
+        return False, "analysis_job_execution_changed"
+
+    bindings = job.persistent_geometry_bindings or (
+        [{"geometry_id": job.persistent_geometry_id, "geometry_revision": job.persistent_geometry_revision}]
+        if job.persistent_geometry_id is not None else []
+    )
+    expected_binding = {"geometry_id": str(row["geometry_id"]), "geometry_revision": row["geometry_revision"]}
+    if bindings and expected_binding not in bindings:
+        return False, "analysis_job_geometry_binding_mismatch"
+
+    stored_artifacts = provenance.get("raster_artifacts", {})
+    live_fingerprints = job.raster_fingerprints or {}
+    if not all(
+        isinstance(stored_artifacts.get(role), dict)
+        and stored_artifacts[role].get("file_fingerprint", {}).get("size_bytes") == live_fingerprints.get(role, {}).get("size_bytes")
+        and stored_artifacts[role].get("file_fingerprint", {}).get("modified_ns") == live_fingerprints.get(role, {}).get("modified_ns")
+        for role in ("elevation", "slope", "aspect")
+    ):
+        return False, "analysis_job_raster_fingerprints_mismatch"
+    terrain = main.copy_terrain_job_for_analysis(job.terrain_job_id)
+    terrain_derivatives = terrain.result.get("derivatives", {}) if terrain and isinstance(terrain.result, dict) else {}
+    if terrain_derivatives.get("source_elevation_sha256") != provenance.get("derivative_source_elevation_sha256"):
+        return False, "analysis_derivative_source_mismatch"
+    return True, None
 
 
 @router.post("/{project_id}/geometries/{geometry_id}/analysis/jobs")
@@ -631,8 +694,9 @@ async def get_persisted_analysis_model_availability(
         async with connection.transaction():
             cursor = await connection.execute(
                 "SELECT a.id, a.geometry_revision, g.geometry_revision AS current_geometry_revision, "
-                "a.geometry_id, a.analysis_job_id, a.analysis_schema_version, a.geometry_snapshot, a.provenance, "
-                "a.data_status, a.result_payload FROM gis.geometry_analyses AS a "
+                "a.geometry_id, a.analysis_job_id, a.analysis_schema_version, a.analysis_algorithm_version, "
+                "a.geometry_snapshot, a.provenance, a.data_status, a.result_payload, a.source, a.resolution_m, "
+                "a.horizontal_crs, a.calculated_at FROM gis.geometry_analyses AS a "
                 "JOIN gis.geometries AS g ON g.id = a.geometry_id "
                 "JOIN gis.projects AS p ON p.id = g.project_id "
                 "WHERE p.id = %s AND g.id = %s AND a.id = %s",
@@ -645,69 +709,113 @@ async def get_persisted_analysis_model_availability(
         raise HTTPException(status_code=404, detail="Persistent geometry analysis was not found.")
 
     main = _runtime()
-    if row["analysis_schema_version"] != main.ANALYSIS_SCHEMA_VERSION:
-        return {
-            "persistent_analysis_id": str(analysis_uuid),
-            "geometry_revision_status": "current" if row["geometry_revision"] == row["current_geometry_revision"] else "historical",
-            "analysis_compatibility": "incompatible",
-            "source_data_availability": "unknown",
-            "terrain_model_availability": "incompatible",
-            "reason": "analysis_configuration_changed",
-        }
+    geometry_revision_status = "current" if row["geometry_revision"] == row["current_geometry_revision"] else "historical"
     try:
         job = await asyncio.to_thread(_job_snapshot, row["analysis_job_id"], validate_current=False)
-        source_current = await asyncio.to_thread(main.analysis_job_data_is_current, job)
+        content_matches, mismatch_reason = await asyncio.to_thread(_persistent_model_job_match, row, job, main)
+        source_current = content_matches and await asyncio.to_thread(main.analysis_job_data_is_current, job)
     except HTTPException:
         job = None
+        content_matches = False
+        mismatch_reason = "analysis_job_or_source_files_unavailable"
         source_current = False
 
     if job is None:
         source_status = "unavailable"
         model_status = "unavailable"
-        reason = "analysis_job_or_source_files_unavailable"
+        compatibility = "compatible" if _persistent_analysis_algorithm_compatible(row, main) else "incompatible"
+        reason = mismatch_reason
     else:
-        same_geometry = canonical_json_bytes(job.geometry) == canonical_json_bytes(row["geometry_snapshot"])
-        bindings = job.persistent_geometry_bindings or (
-            [{"geometry_id": job.persistent_geometry_id, "geometry_revision": job.persistent_geometry_revision}]
-            if job.persistent_geometry_id is not None else []
+        schema_current = row["analysis_schema_version"] == main.ANALYSIS_SCHEMA_VERSION
+        analysis_compatible = schema_current and mismatch_reason != "analysis_algorithm_changed"
+        compatibility = "compatible" if analysis_compatible else "incompatible"
+        source_status = "available" if source_current else "unavailable" if content_matches else "incompatible"
+        model_status = "available" if source_current and analysis_compatible and row["data_status"] != "no_valid_data" else (
+            "no_valid_data" if source_current and analysis_compatible else "incompatible" if not analysis_compatible else "unavailable"
         )
-        bound_to_record = not bindings or {
-            "geometry_id": str(row["geometry_id"]),
-            "geometry_revision": row["geometry_revision"],
-        } in bindings
-        same_content = (
-            same_geometry
-            and bound_to_record
-            and job.status == "completed"
-            and job.result == row["result_payload"]
-            and job.source == (row["provenance"].get("provider") if isinstance(row["provenance"], dict) else None)
-        )
-        stored_artifacts = row["provenance"].get("raster_artifacts", {}) if isinstance(row["provenance"], dict) else {}
-        live_fingerprints = job.raster_fingerprints or {}
-        same_artifacts = all(
-            isinstance(stored_artifacts.get(role), dict)
-            and stored_artifacts[role].get("file_fingerprint", {}).get("size_bytes") == live_fingerprints.get(role, {}).get("size_bytes")
-            and stored_artifacts[role].get("file_fingerprint", {}).get("modified_ns") == live_fingerprints.get(role, {}).get("modified_ns")
-            for role in ("elevation", "slope", "aspect")
-        )
-        compatible = same_content and same_artifacts and source_current
-        source_status = "available" if source_current and same_artifacts else "unavailable"
-        if not same_content or (source_current and not same_artifacts):
-            source_status = "incompatible"
-        model_status = "available" if compatible and row["data_status"] != "no_valid_data" else (
-            "no_valid_data" if compatible else "unavailable"
-        )
-        reason = None if compatible else "analysis_job_or_raster_fingerprints_do_not_match"
+        reason = None if source_current and analysis_compatible else mismatch_reason or "analysis_configuration_changed"
 
     return {
         "persistent_analysis_id": str(analysis_uuid),
-        "geometry_revision_status": "current" if row["geometry_revision"] == row["current_geometry_revision"] else "historical",
+        "geometry_revision_status": geometry_revision_status,
         "geometry_revision": row["geometry_revision"],
         "current_geometry_revision": row["current_geometry_revision"],
-        "analysis_compatibility": "compatible",
+        "analysis_compatibility": compatibility,
         "source_data_availability": source_status,
         "terrain_model_availability": model_status,
         "reason": reason,
         "check_performed_at": datetime.now().astimezone().isoformat(),
         "note": "This reports availability only; no files are downloaded and this endpoint does not generate a model.",
     }
+
+
+@router.get("/{project_id}/geometries/{geometry_id}/analyses/{analysis_uuid}/terrain-model")
+async def get_persisted_analysis_terrain_model(
+    project_id: UUID,
+    geometry_id: UUID,
+    analysis_uuid: UUID,
+    max_dimension: int = Query(default=128, ge=16, le=256),
+    include_derivatives: bool = Query(default=True),
+    connection: AsyncConnection = Depends(get_database),
+) -> dict[str, Any]:
+    """Extract only from the exact result snapshot, under the shared terrain reservation."""
+    try:
+        async with connection.transaction():
+            cursor = await connection.execute(
+                "SELECT a.id, p.id AS project_id, a.geometry_id, a.geometry_revision, "
+                "g.geometry_revision AS current_geometry_revision, "
+                "a.analysis_job_id, a.analysis_schema_version, a.analysis_algorithm_version, a.geometry_snapshot, "
+                "a.provenance, a.data_status, a.result_payload, a.source, a.resolution_m, a.horizontal_crs, "
+                "a.calculated_at, a.result_fingerprint FROM gis.geometry_analyses AS a "
+                "JOIN gis.geometries AS g ON g.id = a.geometry_id JOIN gis.projects AS p ON p.id = g.project_id "
+                "WHERE p.id = %s AND g.id = %s AND a.id = %s",
+                (project_id, geometry_id, analysis_uuid),
+            )
+            row = await cursor.fetchone()
+    except psycopg.Error as error:
+        raise _database_error(error) from error
+    if row is None:
+        raise HTTPException(status_code=404, detail="Persistent geometry analysis was not found.")
+    if row["data_status"] == "no_valid_data":
+        raise HTTPException(status_code=409, detail={"code": "persistent_analysis_no_valid_data", "message": "This persisted result has no valid terrain samples for a 3D model."})
+
+    main = _runtime()
+    try:
+        job = await asyncio.to_thread(_job_snapshot, row["analysis_job_id"], validate_current=False)
+    except HTTPException as error:
+        raise HTTPException(status_code=409, detail={"code": "persistent_model_unavailable", "message": "The source job or its terrain files are no longer available."}) from error
+    matches, reason = await asyncio.to_thread(_persistent_model_job_match, row, job, main)
+    if not matches:
+        code = "analysis_configuration_changed" if reason in {"analysis_configuration_changed", "analysis_algorithm_changed"} else "persistent_model_incompatible"
+        raise HTTPException(status_code=409, detail={"code": code, "message": "The current job no longer matches this persisted analysis snapshot."})
+
+    try:
+        model = await asyncio.to_thread(
+            main.extract_terrain_model_for_analysis,
+            job,
+            geometry=row["geometry_snapshot"],
+            max_dimension=max_dimension,
+            include_derivatives=include_derivatives,
+            reservation_id=f"persistent-terrain-model:{analysis_uuid}",
+        )
+    except HTTPException:
+        raise
+
+    # A geometry deletion cascades working analyses. Recheck the immutable row
+    # after extraction so a removed result is never returned by this route.
+    try:
+        async with connection.transaction():
+            verify_cursor = await connection.execute(
+                "SELECT 1 FROM gis.geometry_analyses AS a "
+                "JOIN gis.geometries AS g ON g.id = a.geometry_id "
+                "JOIN gis.projects AS p ON p.id = g.project_id "
+                "WHERE a.id = %s AND p.id = %s AND g.id = %s AND a.geometry_revision = %s "
+                "AND a.result_fingerprint = %s",
+                (analysis_uuid, project_id, geometry_id, row["geometry_revision"], row["result_fingerprint"]),
+            )
+            still_persisted = await verify_cursor.fetchone()
+    except psycopg.Error as error:
+        raise _database_error(error) from error
+    if still_persisted is None:
+        raise HTTPException(status_code=404, detail="Persistent geometry analysis is no longer available.")
+    return model

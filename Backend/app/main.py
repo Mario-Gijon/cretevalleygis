@@ -14,7 +14,9 @@ from pathlib import Path
 import re
 import subprocess
 import threading
+import tempfile
 from typing import Any, Literal
+from uuid import uuid4
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, HTTPException, Query, Request, status
@@ -422,11 +424,14 @@ class TerrainAnalysisJob:
     persistent_geometry_id: str | None = None
     persistent_geometry_revision: int | None = None
     persistent_geometry_bindings: list[dict[str, Any]] = field(default_factory=list)
+    execution_generation: str = field(default_factory=lambda: uuid4().hex)
 
 
 jobs: dict[str, TerrainJob] = {}
 analysis_jobs: dict[str, TerrainAnalysisJob] = {}
 jobs_lock = threading.Lock()
+analysis_manifest_locks_guard = threading.Lock()
+analysis_manifest_locks: dict[str, threading.RLock] = {}
 terrain_model_lock = threading.Lock()
 active_job_id: str | None = None
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="terrain-preparation")
@@ -1212,36 +1217,71 @@ def analysis_data_status(result: dict[str, Any] | None) -> str | None:
     return "available"
 
 
+def analysis_manifest_lock(analysis_id: str) -> threading.RLock:
+    with analysis_manifest_locks_guard:
+        lock = analysis_manifest_locks.get(analysis_id)
+        if lock is None:
+            lock = threading.RLock()
+            analysis_manifest_locks[analysis_id] = lock
+        return lock
+
+
 def persist_analysis_job(job: TerrainAnalysisJob) -> None:
-    path = analysis_persist_path(job.analysis_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".json.tmp")
-    temporary.write_text(
-        json.dumps({
-            "analysis_id": job.analysis_id,
+    """Atomically write the latest completed snapshot for one job generation."""
+    with analysis_manifest_lock(job.analysis_id):
+        # Callers may hold an older deep copy. Read the latest bindings while
+        # serialized per job, and never let a finished older execution replace
+        # a newer execution that reused the same 16-character cache key.
+        with jobs_lock:
+            current = analysis_jobs.get(job.analysis_id)
+            if current is not None and current.execution_generation != job.execution_generation:
+                return
+            snapshot = copy.deepcopy(current if current is not None else job)
+        if snapshot.status != "completed":
+            return
+
+        path = analysis_persist_path(snapshot.analysis_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "analysis_id": snapshot.analysis_id,
             "analysis_version": ANALYSIS_SCHEMA_VERSION,
-            "area_name": job.area_name,
-            "geometry": job.geometry,
-            "bbox_wgs84": list(job.bbox_wgs84),
-            "created_at": job.created_at,
-            "started_at": job.started_at,
-            "completed_at": job.completed_at,
-            "source": job.source,
-            "resolution_m": job.resolution_m,
-            "horizontal_crs": job.horizontal_crs,
-            "terrain_job_id": job.terrain_job_id,
-            "raster_paths": job.raster_paths,
-            "raster_fingerprints": job.raster_fingerprints,
-            "terrain_reused": job.terrain_reused,
-            "derivatives_reused": job.derivatives_reused,
-            "persistent_geometry_id": job.persistent_geometry_id,
-            "persistent_geometry_revision": job.persistent_geometry_revision,
-            "persistent_geometry_bindings": job.persistent_geometry_bindings,
-            "result": job.result,
-        }, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
-    os.replace(temporary, path)
+            "area_name": snapshot.area_name,
+            "geometry": snapshot.geometry,
+            "bbox_wgs84": list(snapshot.bbox_wgs84),
+            "created_at": snapshot.created_at,
+            "started_at": snapshot.started_at,
+            "completed_at": snapshot.completed_at,
+            "source": snapshot.source,
+            "resolution_m": snapshot.resolution_m,
+            "horizontal_crs": snapshot.horizontal_crs,
+            "terrain_job_id": snapshot.terrain_job_id,
+            "raster_paths": snapshot.raster_paths,
+            "raster_fingerprints": snapshot.raster_fingerprints,
+            "terrain_reused": snapshot.terrain_reused,
+            "derivatives_reused": snapshot.derivatives_reused,
+            "persistent_geometry_id": snapshot.persistent_geometry_id,
+            "persistent_geometry_revision": snapshot.persistent_geometry_revision,
+            "persistent_geometry_bindings": snapshot.persistent_geometry_bindings,
+            "result": snapshot.result,
+        }
+        temporary_path: str | None = None
+        try:
+            descriptor, temporary_path = tempfile.mkstemp(
+                prefix=f".{snapshot.analysis_id}.", suffix=".json.tmp", dir=path.parent,
+            )
+            with os.fdopen(descriptor, "w", encoding="utf-8") as temporary:
+                json.dump(payload, temporary, ensure_ascii=False, indent=2, allow_nan=False)
+                temporary.write("\n")
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            os.replace(temporary_path, path)
+            temporary_path = None
+        finally:
+            if temporary_path is not None:
+                try:
+                    os.unlink(temporary_path)
+                except FileNotFoundError:
+                    pass
 
 
 def load_persisted_analysis(analysis_id: str) -> TerrainAnalysisJob | None:
@@ -1446,7 +1486,7 @@ def execute_analysis_job(job: TerrainAnalysisJob) -> None:
         )
     finally:
         with jobs_lock:
-            if active_job_id == f"analysis:{job.analysis_id}":
+            if active_job_id == f"analysis:{job.analysis_id}" and analysis_jobs.get(job.analysis_id) is job:
                 active_job_id = None
 
 
@@ -1818,7 +1858,6 @@ def get_analysis_terrain_model(
     include_derivatives: bool = Query(default=False),
 ) -> dict[str, Any]:
     """Read an elevation grid and optionally aligned numeric derivatives for a completed analysis."""
-    global active_job_id
     job = get_analysis_job_or_404(analysis_id, validate_current=not include_derivatives)
     if job.status == "failed":
         raise HTTPException(
@@ -1830,31 +1869,38 @@ def get_analysis_terrain_model(
             status_code=status.HTTP_409_CONFLICT,
             detail={"code": "analysis_in_progress", "message": "Terrain analysis has not completed."},
         )
-    if include_derivatives:
-        for variable in ("slope", "aspect"):
-            derivative_path = (job.raster_paths or {}).get(variable)
-            if not isinstance(derivative_path, str) or not Path(derivative_path).is_file():
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail={"code": f"{variable}_raster_unavailable", "message": f"The numeric {variable} raster is not available."},
-                )
-    try:
-        validate_terrain_model_geometry(job.geometry)
-    except TerrainModelError as error:
-        raise HTTPException(
-            status_code=error.status_code,
-            detail={"code": error.code, "message": error.public_message},
-        ) from error
+    return extract_terrain_model_for_analysis(
+        job,
+        geometry=job.geometry,
+        max_dimension=max_dimension,
+        include_derivatives=include_derivatives,
+        reservation_id=f"terrain-model:{analysis_id}",
+    )
 
+
+def extract_terrain_model_for_analysis(
+    job: TerrainAnalysisJob,
+    *,
+    geometry: dict[str, Any],
+    max_dimension: int,
+    include_derivatives: bool,
+    reservation_id: str,
+) -> dict[str, Any]:
+    """Extract a model from one immutable job snapshot under the shared processing reservation."""
+    global active_job_id
     if not terrain_model_lock.acquire(blocking=False):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail={"code": "terrain_model_busy", "message": "Another terrain extraction or processing job is active."},
         )
-
-    reservation_id = f"terrain-model:{analysis_id}"
     reserved = False
     try:
+        if job.status != "completed":
+            raise HTTPException(status_code=409, detail={"code": "analysis_in_progress", "message": "Terrain analysis has not completed."})
+        try:
+            validate_terrain_model_geometry(geometry)
+        except TerrainModelError as error:
+            raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": error.public_message}) from error
         if not analysis_job_data_is_current(job):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -1873,6 +1919,15 @@ def get_analysis_terrain_model(
                 )
             active_job_id = reservation_id
             reserved = True
+
+        if include_derivatives:
+            for variable in ("slope", "aspect"):
+                derivative_path = (job.raster_paths or {}).get(variable)
+                if not isinstance(derivative_path, str) or not Path(derivative_path).is_file():
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail={"code": f"{variable}_raster_unavailable", "message": f"The numeric {variable} raster is not available."},
+                    )
 
         terrain_job = copy_terrain_job_for_analysis(job.terrain_job_id)
         vertical_reference = None
@@ -1900,7 +1955,7 @@ def get_analysis_terrain_model(
                 detail={"code": "terrain_data_unavailable", "message": "The completed analysis raster data is no longer current."},
             )
         model = extract_terrain_model(
-            job.geometry,
+            geometry,
             job.raster_paths["elevation"],
             max_dimension,
             analysis_id=job.analysis_id,
@@ -1924,10 +1979,7 @@ def get_analysis_terrain_model(
             )
         return model
     except TerrainModelError as error:
-        raise HTTPException(
-            status_code=error.status_code,
-            detail={"code": error.code, "message": error.public_message},
-        ) from error
+        raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": error.public_message}) from error
     finally:
         if reserved:
             with jobs_lock:

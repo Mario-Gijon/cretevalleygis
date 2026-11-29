@@ -569,9 +569,28 @@ export async function fetchTerrainModel(
   if (!Number.isInteger(maxDimension) || maxDimension < 16 || maxDimension > TERRAIN_MODEL_MAX_DIMENSION) {
     throw new TerrainModelRequestError("La dimensión solicitada debe estar entre 16 y 256.", "invalid_grid_limit", 400);
   }
+  return fetchTerrainModelAt(
+    `/api/analysis/jobs/${encodeURIComponent(analysisId)}/terrain-model`,
+    analysisId,
+    signal,
+    maxDimension,
+    includeDerivatives,
+  );
+}
+
+async function fetchTerrainModelAt(
+  endpoint: string,
+  expectedAnalysisId: string,
+  signal: AbortSignal,
+  maxDimension: number,
+  includeDerivatives: boolean,
+): Promise<TerrainModelResponse> {
+  if (!Number.isInteger(maxDimension) || maxDimension < 16 || maxDimension > TERRAIN_MODEL_MAX_DIMENSION) {
+    throw new TerrainModelRequestError("La dimensión solicitada debe estar entre 16 y 256.", "invalid_grid_limit", 400);
+  }
   let response: Response;
   try {
-    response = await fetch(`/api/analysis/jobs/${encodeURIComponent(analysisId)}/terrain-model?max_dimension=${maxDimension}&include_derivatives=${includeDerivatives}`, {
+    response = await fetch(`${endpoint}?max_dimension=${maxDimension}&include_derivatives=${includeDerivatives}`, {
       signal,
       headers: { Accept: "application/json" },
     });
@@ -586,23 +605,48 @@ export async function fetchTerrainModel(
     throw new TerrainModelRequestError("El backend devolvió una respuesta que no es JSON válido.", "invalid_response", response.status);
   }
   if (!response.ok) throw responseError(body, response.status);
-  return validateTerrainModel(body, analysisId);
+  return validateTerrainModel(body, expectedAnalysisId);
+}
+
+export type PersistentTerrainModelIdentity = {
+  projectId: string;
+  geometryId: string;
+  analysisUuid: string;
+};
+
+export async function fetchPersistentTerrainModel(
+  identity: PersistentTerrainModelIdentity,
+  analysisId: string,
+  signal: AbortSignal,
+  maxDimension = TERRAIN_MODEL_DEFAULT_DIMENSION,
+  includeDerivatives = true,
+): Promise<TerrainModelResponse> {
+  const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  if (!uuid.test(identity.projectId) || !uuid.test(identity.geometryId) || !uuid.test(identity.analysisUuid)) {
+    throw new TerrainModelRequestError("La identidad persistente del modelo no es válida.", "invalid_persistent_identity", 400);
+  }
+  if (!/^[a-f\d]{16}$/i.test(analysisId)) {
+    throw new TerrainModelRequestError("El identificador del análisis no es válido.", "invalid_analysis_id", 400);
+  }
+  const endpoint = `/api/projects/${encodeURIComponent(identity.projectId)}/geometries/${encodeURIComponent(identity.geometryId)}/analyses/${encodeURIComponent(identity.analysisUuid)}/terrain-model`;
+  return fetchTerrainModelAt(endpoint, analysisId, signal, maxDimension, includeDerivatives);
 }
 
 async function fetchTerrainModelWithFallback(
   analysisId: string,
   signal: AbortSignal,
   maxDimension: number,
+  fetchModel: typeof fetchTerrainModel = fetchTerrainModel,
 ): Promise<{ model: TerrainModelResponse; derivativesUnavailableReason: string | null }> {
   try {
-    const model = await fetchTerrainModel(analysisId, signal, maxDimension, true);
+    const model = await fetchModel(analysisId, signal, maxDimension, true);
     if (model.schema_version !== TERRAIN_MODEL_DERIVATIVES_SCHEMA_VERSION) {
       throw new TerrainModelRequestError("El servidor no devolvió las variables derivadas solicitadas.", "invalid_response", 502);
     }
     return { model, derivativesUnavailableReason: null };
   } catch (error) {
     if (!canFallbackToElevationOnly(error)) throw error;
-    const model = await fetchTerrainModel(analysisId, signal, maxDimension, false);
+    const model = await fetchModel(analysisId, signal, maxDimension, false);
     if (model.schema_version !== TERRAIN_MODEL_SCHEMA_VERSION) {
       throw new TerrainModelRequestError("La respuesta del modelo de elevación no usa el contrato 1.0.", "invalid_response", 502);
     }
@@ -620,16 +664,18 @@ type SharedTerrainRequest = {
 
 const sharedRequests = new Map<string, SharedTerrainRequest>();
 
-/** Shares the development StrictMode mount/unmount request and cancels it when the view really closes. */
-export function observeTerrainModel(analysisId: string, maxDimension = TERRAIN_MODEL_DEFAULT_DIMENSION) {
-  const includeDerivatives = true;
-  const key = `${analysisId}:${maxDimension}:${includeDerivatives ? "1.1" : "1.0"}`;
+function observeSharedTerrainModel(
+  key: string,
+  analysisId: string,
+  maxDimension: number,
+  fetchModel: typeof fetchTerrainModel,
+) {
   let request = sharedRequests.get(key);
   if (!request) {
     const controller = new AbortController();
     const created: SharedTerrainRequest = {
       controller,
-      promise: fetchTerrainModelWithFallback(analysisId, controller.signal, maxDimension),
+      promise: fetchTerrainModelWithFallback(analysisId, controller.signal, maxDimension, fetchModel),
       consumers: 0,
       settled: false,
       abortTimer: null,
@@ -637,14 +683,8 @@ export function observeTerrainModel(analysisId: string, maxDimension = TERRAIN_M
     request = created;
     sharedRequests.set(key, created);
     void created.promise.then(
-      () => {
-        created.settled = true;
-        if (created.consumers === 0 && sharedRequests.get(key) === created) sharedRequests.delete(key);
-      },
-      () => {
-        created.settled = true;
-        if (created.consumers === 0 && sharedRequests.get(key) === created) sharedRequests.delete(key);
-      },
+      () => { created.settled = true; if (created.consumers === 0 && sharedRequests.get(key) === created) sharedRequests.delete(key); },
+      () => { created.settled = true; if (created.consumers === 0 && sharedRequests.get(key) === created) sharedRequests.delete(key); },
     );
   }
   if (request.abortTimer !== null) window.clearTimeout(request.abortTimer);
@@ -670,4 +710,21 @@ export function observeTerrainModel(analysisId: string, maxDimension = TERRAIN_M
       }, 0);
     },
   };
+}
+
+/** Shares the development StrictMode mount/unmount request and cancels it when the view really closes. */
+export function observeTerrainModel(analysisId: string, maxDimension = TERRAIN_MODEL_DEFAULT_DIMENSION) {
+  const key = `temporary:${analysisId}:${maxDimension}:1.1`;
+  return observeSharedTerrainModel(key, analysisId, maxDimension, fetchTerrainModel);
+}
+
+export function observePersistentTerrainModel(
+  identity: PersistentTerrainModelIdentity,
+  analysisId: string,
+  maxDimension = TERRAIN_MODEL_DEFAULT_DIMENSION,
+) {
+  const key = `persistent:${identity.projectId}:${identity.geometryId}:${identity.analysisUuid}:${maxDimension}:1.1`;
+  const fetcher = (jobId: string, signal: AbortSignal, dimension = TERRAIN_MODEL_DEFAULT_DIMENSION, derivatives = true) =>
+    fetchPersistentTerrainModel(identity, jobId, signal, dimension, derivatives);
+  return observeSharedTerrainModel(key, analysisId, maxDimension, fetcher);
 }

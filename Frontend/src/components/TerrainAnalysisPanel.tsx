@@ -1,3 +1,4 @@
+import { useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -6,16 +7,30 @@ import {
   LoaderCircle,
   Play,
   RefreshCw,
+  History,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { ASPECT_CLASSES, ASPECT_FLAT_COLOR, SLOPE_CLASSES } from "@/lib/exploration-terrain";
-import type { AreaAnalysisState, TerrainAnalysisResultResponse, TerrainVariableAnalysis } from "@/lib/terrain-analysis";
+import type { AreaAnalysisHydration, AreaAnalysisState, TerrainAnalysisResultResponse, TerrainVariableAnalysis } from "@/lib/terrain-analysis";
+import {
+  adaptPersistentAnalysis,
+  getPersistentAnalysis,
+  listPersistentAnalyses,
+  type PersistentAnalysisContext,
+  type PersistentAnalysisDetail,
+  type PersistentAnalysisSummary,
+} from "@/lib/persistent-analyses-api";
 
 type TerrainAnalysisPanelProps = {
   analysis?: AreaAnalysisState;
   batchBusy?: boolean;
   onAnalyze: () => void;
   onResume: () => void;
+  persistenceContext?: (PersistentAnalysisContext & { geometryRevision: number }) | null;
+  persistenceHint?: string;
+  hydration?: AreaAnalysisHydration;
+  onRetryHydration?: () => void;
+  onRetryPersistence?: (action: "retry" | "check") => void;
 };
 
 const numberFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 });
@@ -100,7 +115,7 @@ function VariableCoverage({ label, variable }: { label: string; variable: Terrai
   );
 }
 
-function Results({ result }: { result: TerrainAnalysisResultResponse }) {
+export function Results({ result, historical = false }: { result: TerrainAnalysisResultResponse; historical?: boolean }) {
   const statistics = result.result;
   const elevationMean = statistics.elevation.statistics?.mean;
   const slopeMean = statistics.slope.statistics?.mean;
@@ -111,6 +126,7 @@ function Results({ result }: { result: TerrainAnalysisResultResponse }) {
 
   return (
     <div className="analysis-result" aria-label="Resultados del análisis del terreno">
+      {historical && <div className="analysis-notice analysis-notice--muted"><CircleHelp size={15} aria-hidden="true" /><span>Resultado histórico. Solo consulta: no sustituye el análisis actual ni se utiliza en la comparación vigente.</span></div>}
       {result.data_status === "no_valid_data" ? (
         <div className="analysis-notice analysis-notice--muted">
           <CircleHelp size={15} aria-hidden="true" />
@@ -226,9 +242,72 @@ function Results({ result }: { result: TerrainAnalysisResultResponse }) {
   );
 }
 
-export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, onResume }: TerrainAnalysisPanelProps) {
+function PersistentAnalysisHistory({ context }: { context: PersistentAnalysisContext }) {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<PersistentAnalysisSummary[]>([]);
+  const [nextOffset, setNextOffset] = useState<number | null>(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [detail, setDetail] = useState<PersistentAnalysisDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+
+  const loadPage = async () => {
+    if (loading || nextOffset === null) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setError(null);
+    try {
+      const page = await listPersistentAnalyses(context, { offset: nextOffset, currentOnly: false, signal: controller.signal });
+      setItems((current) => [...current, ...page.items]);
+      setNextOffset(page.next_offset);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "No se pudo cargar el historial.");
+    } finally { setLoading(false); }
+  };
+  const openHistory = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && items.length === 0 && nextOffset !== null) void loadPage();
+  };
+  const openDetail = async (item: PersistentAnalysisSummary) => {
+    const controller = new AbortController();
+    setDetailLoading(true);
+    setError(null);
+    try { setDetail(await getPersistentAnalysis(context, item.id, controller.signal)); }
+    catch (requestError) { setError(requestError instanceof Error ? requestError.message : "No se pudo recuperar el resultado histórico."); }
+    finally { setDetailLoading(false); }
+  };
+
+  return (
+    <section className="persistent-analysis-history">
+      <Button variant="ghost" size="small" onClick={openHistory} aria-expanded={open}>
+        <History size={14} aria-hidden="true" /> {open ? "Ocultar historial" : "Historial"}
+      </Button>
+      {open && <div className="persistent-analysis-history__content">
+        {items.map((item) => (
+          <button type="button" className="persistent-analysis-history__item" key={item.id} onClick={() => void openDetail(item)}>
+            <span><strong>{new Intl.DateTimeFormat("es-ES", { dateStyle: "medium", timeStyle: "short" }).format(new Date(item.calculated_at))}</strong><small>Revisión {item.geometry_revision}{item.is_current ? (item.is_latest_current_for_type ? " · actual" : " · alternativa de revisión actual") : " · anterior"}{!item.compatible_with_current_analysis ? " · versión analítica anterior" : ""}</small></span>
+            <small>{item.source} · {item.resolution_m} m · {item.data_status === "no_valid_data" ? "Sin datos válidos" : item.data_status === "partial_data" ? "Cobertura parcial" : "Datos disponibles"}</small>
+            <small title={item.id}>ID {item.id.slice(0, 8)}… · {item.analysis_algorithm_version}</small>
+          </button>
+        ))}
+        {loading && <p className="area-analysis-message">Cargando historial…</p>}
+        {error && <p className="area-analysis-message area-analysis-message--error" role="alert">{error}</p>}
+        {!loading && items.length === 0 && !error && <p className="area-analysis-message">No hay análisis guardados.</p>}
+        {nextOffset !== null && items.length > 0 && <Button variant="outline" size="small" onClick={() => void loadPage()} disabled={loading}>Cargar más</Button>}
+        {detailLoading && <p className="area-analysis-message">Recuperando resultado…</p>}
+        {detail && <div className="persistent-analysis-history__detail"><Results result={adaptPersistentAnalysis(detail)} historical /></div>}
+      </div>}
+    </section>
+  );
+}
+
+export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, onResume, persistenceContext, persistenceHint, hydration, onRetryHydration, onRetryPersistence }: TerrainAnalysisPanelProps) {
   const busy = analysis?.state === "submitting" || analysis?.state === "running";
-  const canAnalyze = !batchBusy && (!analysis || analysis.state === "idle" || analysis.state === "invalidated" || (analysis.state === "error" && analysis.retryMode === "submit"));
+  const hasIncompatiblePersistentResult = analysis?.state === "completed"
+    && analysis.result?.persistent !== undefined
+    && analysis.result.persistent.compatible_with_current_analysis === false;
+  const canAnalyze = !batchBusy && (!analysis || analysis.state === "idle" || analysis.state === "invalidated" || (analysis.state === "error" && analysis.retryMode === "submit") || hasIncompatiblePersistentResult);
   const canResume = !batchBusy && analysis?.state === "tracking-error" && analysis.retryMode === "resume";
 
   return (
@@ -237,6 +316,13 @@ export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, o
         <h2 className="eyebrow" id="area-analysis-title">ANÁLISIS DEL TERRENO</h2>
         {analysis?.state === "completed" && <CheckCircle2 size={15} aria-label="Análisis completado" className="area-analysis-complete-icon" />}
       </div>
+
+      {persistenceContext && <PersistentAnalysisHistory key={`${persistenceContext.projectId}:${persistenceContext.geometryId}`} context={persistenceContext} />}
+
+      {hydration?.state === "loading" && <div className="area-analysis-status" role="status"><LoaderCircle size={15} className="spinner" aria-hidden="true" /><span>Recuperando el análisis guardado…</span></div>}
+      {hydration?.state === "error" && <div className="analysis-notice analysis-notice--warning" role="status"><AlertCircle size={15} aria-hidden="true" /><span>{hydration.message ?? "No se pudo recuperar el análisis guardado."}</span>{onRetryHydration && <Button variant="ghost" size="small" onClick={onRetryHydration}>Reintentar</Button>}</div>}
+      {hydration?.state === "none" && !analysis && <p className="area-analysis-hint">No hay análisis guardado para esta revisión.</p>}
+      {persistenceHint && <p className="area-analysis-hint">{persistenceHint}</p>}
 
       {canAnalyze && (
         <Button variant="outline" size="small" className="area-analysis-action" onClick={onAnalyze}>
@@ -248,7 +334,7 @@ export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, o
       {busy && (
         <div className="area-analysis-status" role="status" aria-live="polite">
           <LoaderCircle size={15} className="spinner" aria-hidden="true" />
-          <div><strong>{analysis.stage ?? "En curso"}</strong><span>Puedes seguir usando el mapa.</span></div>
+          <div><strong>{analysis.stage ?? "En curso"}</strong><span>Puedes seguir usando el mapa.</span>{analysis.mode === "persistent" && <span>Si cambias de proyecto antes de confirmar el resultado, vuelve a abrirlo y solicita el mismo análisis para recuperar el trabajo.</span>}</div>
         </div>
       )}
 
@@ -257,6 +343,14 @@ export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, o
       )}
 
       {(analysis?.state === "idle" || analysis?.state === "invalidated") && analysis.message && <p className="area-analysis-message">{analysis.message}</p>}
+      {analysis?.mode === "temporary" && analysis.state === "completed" && <p className="analysis-persistence-badge">Análisis temporal · no guardado</p>}
+      {analysis?.mode === "persistent" && analysis.persistence?.state === "pending" && <p className="analysis-persistence-badge">Análisis de geometría guardada</p>}
+      {analysis?.persistence?.state === "saving" && <p className="analysis-persistence-badge" role="status"><LoaderCircle size={13} className="spinner" aria-hidden="true" /> Guardando resultado…</p>}
+      {analysis?.persistence?.state === "saved" && <p className="analysis-persistence-badge">Resultado guardado</p>}
+      {analysis?.persistence?.state === "recovered" && <p className="analysis-persistence-badge">Resultado recuperado</p>}
+      {analysis?.persistence?.state === "error" && <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>El resultado está calculado, pero no se guardó. {analysis.persistence.errorMessage}</span>{onRetryPersistence && <Button variant="ghost" size="small" onClick={() => onRetryPersistence("retry")}>Reintentar guardado</Button>}</div>}
+      {analysis?.persistence?.state === "uncertain" && <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>No se pudo confirmar el guardado. Comprueba el historial antes de reenviar.</span>{onRetryPersistence && <Button variant="ghost" size="small" onClick={() => onRetryPersistence("check")}>Comprobar guardado</Button>}</div>}
+      {analysis?.result?.persistent?.compatible_with_current_analysis === false && <div className="analysis-notice analysis-notice--warning" role="status"><AlertCircle size={15} aria-hidden="true" /><span>Resultado de una versión analítica anterior. Consulta sus valores, pero no se usará en la comparación vigente.</span></div>}
       {analysis?.state === "error" && (
         <div className="analysis-notice analysis-notice--warning" role="alert">
           <AlertCircle size={15} aria-hidden="true" /><span>{analysis.message}</span>

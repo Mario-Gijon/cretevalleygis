@@ -6,13 +6,16 @@ import type { ElevationProfileState } from "@/hooks/useElevationProfiles";
 import type { BufferInputGeometry, GeometryBufferState } from "@/hooks/useGeometryBuffer";
 import { GeometryBufferControl } from "@/components/GeometryBufferControl";
 import { TerrainAnalysisPanel } from "@/components/TerrainAnalysisPanel";
-import type { AreaAnalysisState } from "@/lib/terrain-analysis";
+import type { AreaAnalysisHydration, AreaAnalysisState } from "@/lib/terrain-analysis";
 import { formatArea, formatCoordinate, formatDistance } from "@/lib/geometry-metrics";
 import type { ReactNode } from "react";
 
 type GeometryDetailsProps = {
   element: SelectedElementInfo;
   analysis?: AreaAnalysisState;
+  analysisHydration?: AreaAnalysisHydration;
+  analysisPersistenceContext?: { projectId: string; geometryId: string; geometryRevision: number } | null;
+  analysisPersistenceHint?: string;
   batchBusy?: boolean;
   elevationProfile?: ElevationProfileState;
   bufferState?: GeometryBufferState | null;
@@ -21,6 +24,8 @@ type GeometryDetailsProps = {
   onBackToList: () => void;
   onAnalyzeArea: () => void;
   onResumeAnalysis: () => void;
+  onRetryAnalysisHydration?: () => void;
+  onRetryAnalysisPersistence?: (action: "retry" | "check") => void;
   onViewTerrainModel: (trigger: HTMLButtonElement) => void;
   onRename: (id: string, name: string) => void;
   onGenerateProfile: () => void;
@@ -31,7 +36,7 @@ type GeometryDetailsProps = {
   persistenceActions?: ReactNode;
 };
 
-export function GeometryDetails({ element, analysis, batchBusy = false, elevationProfile, bufferState, bufferGeometry, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onResumeAnalysis, onViewTerrainModel, onRename, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
+export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, batchBusy = false, elevationProfile, bufferState, bufferGeometry, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
   const [name, setName] = useState(element?.name ?? "");
 
   useEffect(() => setName(element?.name ?? ""), [element?.id, element?.name]);
@@ -50,6 +55,9 @@ export function GeometryDetails({ element, analysis, batchBusy = false, elevatio
   const currentAnalysis = analysis?.geometryRevision === element.geometryRevision
     && analysis.state === "completed"
     && Boolean(analysis.analysisId && analysis.result?.analysis_id === analysis.analysisId);
+  const modelUnavailable = analysis?.persistence?.modelAvailability
+    ? analysis.persistence.modelAvailability === "incompatible" || analysis.persistence.modelAvailability === "no_valid_data"
+    : analysis?.mode === "persistent" && analysis.persistence?.state !== "saved" && analysis.persistence?.state !== "recovered";
   const terrainModelHint = analysis?.geometryRevision === element.geometryRevision && ["submitting", "running", "tracking-error"].includes(analysis.state)
     ? "Espera a que termine el análisis para abrir el modelo."
     : "Analiza esta área primero para habilitar el terreno 3D.";
@@ -118,12 +126,13 @@ export function GeometryDetails({ element, analysis, batchBusy = false, elevatio
           <Button
             variant="outline"
             size="small"
-            disabled={!currentAnalysis}
+              disabled={!currentAnalysis || modelUnavailable}
             onClick={(event) => onViewTerrainModel(event.currentTarget)}
           >
             <Box size={15} aria-hidden="true" /> Ver terreno en 3D
           </Button>
           {!currentAnalysis && <p>{terrainModelHint}</p>}
+          {currentAnalysis && modelUnavailable && <p>{analysis?.persistence?.modelUnavailableReason ?? (analysis?.mode === "persistent" ? "El modelo 3D no está disponible para este resultado persistido." : "")}</p>}
         </section>
       )}
       {previewActionsAvailable && value.kind === "LineString" && element.geoJsonLineString && (
@@ -158,9 +167,14 @@ export function GeometryDetails({ element, analysis, batchBusy = false, elevatio
             state: "idle",
             message: "La geometría ha cambiado. Analiza de nuevo esta área para actualizar sus resultados.",
           } : undefined}
+          hydration={analysisHydration?.geometryRevision === element.geometryRevision ? analysisHydration : undefined}
+          persistenceContext={analysisPersistenceContext}
+          persistenceHint={analysisPersistenceHint}
           batchBusy={batchBusy}
           onAnalyze={onAnalyzeArea}
           onResume={onResumeAnalysis}
+          onRetryHydration={onRetryAnalysisHydration}
+          onRetryPersistence={onRetryAnalysisPersistence}
         />
       )}
     </section>

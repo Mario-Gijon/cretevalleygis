@@ -26,7 +26,7 @@ import {
   type TerrainModelBaseTheme,
   type TerrainModelTheme,
 } from "@/lib/terrain-model-styles";
-import { observeTerrainModel, TerrainModelRequestError, type TerrainModelResponse } from "@/lib/terrain-model";
+import { observePersistentTerrainModel, observeTerrainModel, TerrainModelRequestError, type PersistentTerrainModelIdentity, type TerrainModelResponse } from "@/lib/terrain-model";
 import {
   buildTerrainContours,
   selectAutomaticContourInterval,
@@ -38,6 +38,7 @@ type IsolatedTerrainViewProps = {
   areaName: string;
   areaAreaM2: number;
   analysisId: string;
+  persistentIdentity?: PersistentTerrainModelIdentity;
   theme: "light" | "dark";
   onClose: () => void;
 };
@@ -303,7 +304,7 @@ function scheduleSceneRender(
   });
 }
 
-export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, theme, onClose }: IsolatedTerrainViewProps) {
+export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, persistentIdentity, theme, onClose }: IsolatedTerrainViewProps) {
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
   const [retryVersion, setRetryVersion] = useState(0);
   const [rendererVersion, setRendererVersion] = useState(0);
@@ -364,7 +365,9 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   );
 
   useEffect(() => {
-    const observation = observeTerrainModel(analysisId, 128);
+    const observation = persistentIdentity
+      ? observePersistentTerrainModel(persistentIdentity, analysisId, 128)
+      : observeTerrainModel(analysisId, 128);
     let active = true;
     setLoadState({ status: "loading" });
     setRendererError(null);
@@ -381,7 +384,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       active = false;
       observation.release();
     };
-  }, [analysisId, retryVersion]);
+  }, [analysisId, persistentIdentity?.projectId, persistentIdentity?.geometryId, persistentIdentity?.analysisUuid, retryVersion]);
 
   useEffect(() => {
     const dialog = dialogRef.current;

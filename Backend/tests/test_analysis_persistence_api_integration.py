@@ -229,6 +229,32 @@ class PersistentTerrainAnalysisIntegrationTests(unittest.TestCase):
         self.assertEqual(model_status, 200, model_availability)
         self.assertEqual(model_availability["source_data_availability"], "available")
         self.assertIn(model_availability["terrain_model_availability"], {"available", "no_valid_data"})
+        if model_availability["terrain_model_availability"] == "available":
+            terrain_model_status, _, terrain_model = http_request(
+                "GET", f"{base}/analyses/{saved['id']}/terrain-model?max_dimension=16&include_derivatives=true"
+            )
+            self.assertEqual(terrain_model_status, 200, terrain_model)
+            self.assertIn(terrain_model["schema_version"], {"1.0", "1.1"})
+            self.assertEqual(terrain_model["analysis_id"], analysis_id)
+            self.assertEqual(terrain_model["geometry_local_m"]["type"], saved["geometry_snapshot"]["type"])
+
+            # A recycled job id with changed provenance must never satisfy the
+            # exact snapshot match used by the persistent model endpoint.
+            from app import main
+            from app.analysis_persistence import _persistent_model_job_match
+            import copy
+            from datetime import datetime
+
+            original_job = main.load_persisted_analysis(analysis_id)
+            self.assertIsNotNone(original_job)
+            changed_job = copy.deepcopy(original_job)
+            changed_job.source = "Different source"
+            saved_row = dict(saved)
+            saved_row["result_payload"] = saved_row.pop("result")
+            saved_row["calculated_at"] = datetime.fromisoformat(saved_row["calculated_at"])
+            matches, reason = _persistent_model_job_match(saved_row, changed_job, main)
+            self.assertFalse(matches)
+            self.assertEqual(reason, "analysis_job_content_mismatch")
 
         status, geometry_headers, renamed = http_request(
             "PATCH", self.geometry_path, {"name": "Renamed without revision change"}, {"If-Match": self.geometry_etag}

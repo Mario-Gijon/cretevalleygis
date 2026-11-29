@@ -164,6 +164,7 @@ function analysisStateForCell(
   if (analysis.state === "error" || analysis.state === "tracking-error") return "error";
   if (analysis.state === "idle") return hasValue ? "available" : "pending";
   if (analysis.state !== "completed" || !analysis.result || analysis.result.data_status === "no_valid_data") return "insufficient_data";
+  if (analysis.persistence?.compatible === false || analysis.result.persistent?.compatible_with_current_analysis === false) return "insufficient_data";
   return hasValue ? "available" : "insufficient_data";
 }
 
@@ -175,7 +176,9 @@ export function buildObjectiveCriterionCell(
   const isGeometryOnly = criterion.dependencies.length === 0;
   const hasCurrentResult = analysis?.state === "completed"
     && analysis.geometryRevision === area.geometryRevision
-    && analysis.result !== undefined;
+    && analysis.result !== undefined
+    && analysis.persistence?.compatible !== false
+    && analysis.result.persistent?.compatible_with_current_analysis !== false;
   const result = hasCurrentResult ? analysis.result : undefined;
   const context: ObjectiveCriterionContext = { area, analysis, result };
   const value = criterion.getValue(context);
@@ -220,6 +223,9 @@ export function analysisStatusLabel(area: DrawnElement, analysis: AreaAnalysisSt
     return /geometría ha cambiado/i.test(analysis.message)
       ? { label: "Resultado invalidado", status: "invalidated" }
       : { label: "Pendiente de analizar", status: "pending" };
+  }
+  if (analysis.persistence?.compatible === false || analysis.result?.persistent?.compatible_with_current_analysis === false) {
+    return { label: "Versión analítica anterior", status: "insufficient_data" };
   }
   if (!analysis.result || analysis.result.data_status === "no_valid_data") {
     return { label: "Sin datos válidos", status: "insufficient_data" };

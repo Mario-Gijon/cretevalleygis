@@ -40,6 +40,20 @@ export type PersistenceView = {
 
 type OperationKind = "saving" | "deleting" | "reconciling";
 
+export type PersistentGeometryAnalysisIdentity = {
+  projectId: string;
+  geometryId: string;
+  geometryRevision: number;
+  localGeometryRevision: number;
+  savedLocalGeometryRevision: number;
+  canonicalGeometry: GeoJSONDrawingGeometry;
+  geometryChangesPending: boolean;
+  nameChangesPending: boolean;
+  eligible: boolean;
+  reason?: string;
+  workspace: WorkspaceIdentity;
+};
+
 function elementGeometry(element: DrawnElement): GeoJSONDrawingGeometry | null {
   return element.geoJsonPoint ?? element.geoJsonLineString ?? element.geoJsonGeometry ?? null;
 }
@@ -49,6 +63,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
   const [issues, setIssues] = useState<Record<string, Issue>>({});
   const [busy, setBusy] = useState<Record<string, OperationKind | undefined>>({});
   const [inFlightCount, setInFlightCount] = useState(0);
+  const [identityVersion, setIdentityVersion] = useState(0);
   const gateRef = useRef<PersistenceOperationGate | null>(null);
   if (!gateRef.current) gateRef.current = new PersistenceOperationGate();
   const gate = gateRef.current;
@@ -64,6 +79,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
     const next = update(bindingsRef.current);
     bindingsRef.current = next;
     setBindings(next);
+    setIdentityVersion((version) => version + 1);
   }, []);
   const updateIssues = useCallback((update: (current: Record<string, Issue>) => Record<string, Issue>) => {
     const next = update(issuesRef.current);
@@ -128,6 +144,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
     issuesRef.current = {};
     setBindings(next);
     setIssues({});
+    setIdentityVersion((version) => version + 1);
   }, [gate]);
 
   const activateWorkspace = useCallback((projectId: string | null) => {
@@ -147,6 +164,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
     issuesRef.current = {};
     setBindings({});
     setIssues({});
+    setIdentityVersion((version) => version + 1);
     return true;
   }, [gate]);
 
@@ -154,6 +172,59 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
   const cancelWorkspaceTransition = useCallback(() => gate.cancelTransition(), [gate]);
   const captureWorkspace = useCallback(() => gate.captureWorkspace(), [gate]);
   const isWorkspaceCurrent = useCallback((identity: WorkspaceIdentity) => gate.isWorkspaceCurrent(identity), [gate]);
+
+  const analysisIdentityFor = useCallback((localId: string, activeProjectId: string | null): PersistentGeometryAnalysisIdentity | null => {
+    if (!activeProjectId) return null;
+    const element = elementsRef.current.find((item) => item.id === localId);
+    const binding = bindingsRef.current[localId];
+    if (!element || !binding || binding.projectId !== activeProjectId) return null;
+    const currentGeometry = elementGeometry(element);
+    // OpenLayers revisions change on geometry edits. Comparing the projected
+    // WGS84 coordinates byte-for-byte here would mark an unchanged persisted
+    // geometry dirty after its EPSG:4326 -> EPSG:3857 -> EPSG:4326 round trip.
+    const geometryChangesPending = !currentGeometry
+      || element.geometryRevision !== binding.baselineLocalGeometryRevision;
+    const issue = issuesRef.current[localId];
+    const workspace = gate.captureWorkspace();
+    const operationBusy = gate.isBusy(localId);
+    const conflict = issue?.kind === "conflict" || issue?.kind === "delete-conflict"
+      || issue?.kind === "remote-missing" || issue?.kind.startsWith("uncertain-");
+    const eligible = workspace.projectId === activeProjectId && !gate.isTransitioning && !operationBusy
+      && !geometryChangesPending && !conflict;
+    const reason = eligible ? undefined
+      : geometryChangesPending ? "La geometría tiene cambios sin guardar. Guarda el área antes de vincular el análisis."
+        : conflict ? "Resuelve el conflicto de persistencia antes de vincular el análisis."
+          : operationBusy || gate.isTransitioning ? "Hay una operación de persistencia en curso."
+            : "La geometría ya no pertenece al espacio de trabajo activo.";
+    return {
+      projectId: binding.projectId,
+      geometryId: binding.geometryId,
+      geometryRevision: binding.serverGeometryRevision,
+      localGeometryRevision: element.geometryRevision,
+      savedLocalGeometryRevision: binding.baselineLocalGeometryRevision,
+      canonicalGeometry: JSON.parse(JSON.stringify(binding.savedGeometry)) as GeoJSONDrawingGeometry,
+      geometryChangesPending,
+      nameChangesPending: element.name !== binding.savedName,
+      eligible,
+      ...(reason ? { reason } : {}),
+      workspace,
+    };
+  }, [gate]);
+
+  const isAnalysisIdentityCurrent = useCallback((localId: string, activeProjectId: string, expected: PersistentGeometryAnalysisIdentity) => {
+    if (!gate.isWorkspaceCurrent(expected.workspace) || gate.isTransitioning) return false;
+    const current = analysisIdentityFor(localId, activeProjectId);
+    const identityStillBound = current?.eligible || (gate.isBusy(localId)
+      && current?.reason === "Hay una operación de persistencia en curso."
+      && !current.geometryChangesPending);
+    return Boolean(identityStillBound
+      && current
+      && current.projectId === expected.projectId
+      && current.geometryId === expected.geometryId
+      && current.geometryRevision === expected.geometryRevision
+      && current.localGeometryRevision === expected.localGeometryRevision
+      && geometriesExactlyEqual(current.canonicalGeometry, expected.canonicalGeometry));
+  }, [analysisIdentityFor, gate]);
 
   const viewFor = useCallback((element: DrawnElement, activeProjectId: string | null): PersistenceView => {
     const operation = busy[element.id];
@@ -197,8 +268,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
       const latest = bindingsRef.current[element.id];
       if (!latest || latest.projectId !== projectId || latest.geometryId !== binding.geometryId) return false;
       const next = { ...bindingsRef.current, [element.id]: { ...latest, baselineLocalGeometryRevision: snapshot.localRevision } };
-      bindingsRef.current = next;
-      setBindings(next);
+      updateBindings(() => next);
       return true;
     }
 
@@ -220,8 +290,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
           savedGeometry: saved.geometry,
           baselineLocalGeometryRevision: snapshot.localRevision,
         } };
-      bindingsRef.current = nextBindings;
-      setBindings(nextBindings);
+      updateBindings(() => nextBindings);
       const nextIssues = { ...issuesRef.current };
       delete nextIssues[element.id];
       issuesRef.current = nextIssues;
@@ -250,7 +319,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
     } finally {
       finishOperation(operation);
     }
-  }, [beginOperation, finishOperation, gate]);
+  }, [beginOperation, finishOperation, gate, updateBindings]);
 
   const reconcile = useCallback(async (element: DrawnElement, projectId: string | null, removeLocal?: () => void) => {
     const currentElement = elementsRef.current.find((item) => item.id === element.id);
@@ -321,7 +390,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
     } finally {
       finishOperation(operation);
     }
-  }, [beginOperation, finishOperation, gate]);
+  }, [beginOperation, finishOperation, gate, updateBindings]);
 
   const associateCandidate = useCallback(async (element: DrawnElement, projectId: string | null, candidate: StoredGeometry) => {
     const issue = issuesRef.current[element.id];
@@ -557,5 +626,6 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
     useRemoteVersion, keepLocalAndReapply, saveMissingAsNew, removeMissingLocal, deleteElement, deleteRemoteVersion,
     hasPendingFor, hasInFlightWrites: inFlightCount > 0, hasInFlightOperations: inFlightCount > 0,
     beginWorkspaceTransition, cancelWorkspaceTransition, activateWorkspace, captureWorkspace, isWorkspaceCurrent, allBusy,
+    analysisIdentityFor, isAnalysisIdentityCurrent, identityVersion,
   };
 }

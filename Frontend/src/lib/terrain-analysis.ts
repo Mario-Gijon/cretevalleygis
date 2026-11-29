@@ -106,11 +106,24 @@ export type TerrainAnalysisResultResponse = {
   source: string;
   resolution_m: number;
   horizontal_crs: string;
-  terrain_reused: boolean;
-  derivatives_reused: boolean;
+  terrain_reused?: boolean;
+  derivatives_reused?: boolean;
   result: ZonalTerrainStatistics;
-  reused: boolean;
+  reused?: boolean;
+  persistent?: {
+    id: string;
+    geometry_id: string;
+    geometry_revision: number;
+    current_geometry_revision: number;
+    result_fingerprint: string;
+    compatible_with_current_analysis: boolean;
+    is_latest_current_for_type: boolean;
+    recovered: boolean;
+  };
 };
+
+export type AnalysisPersistenceState = "pending" | "saving" | "saved" | "recovered" | "error" | "uncertain";
+export type AnalysisHydrationState = "loading" | "none" | "recovered" | "error";
 
 export type AreaAnalysisState = {
   geometryRevision: number;
@@ -119,9 +132,28 @@ export type AreaAnalysisState = {
   message: string;
   analysisId?: string;
   reused?: boolean;
+  mode?: "temporary" | "persistent";
+  persistence?: {
+    state: AnalysisPersistenceState;
+    analysisUuid?: string;
+    geometryId?: string;
+    projectId?: string;
+    geometryRevision?: number;
+    resultFingerprint?: string;
+    compatible?: boolean;
+    errorMessage?: string;
+    modelAvailability?: "available" | "unavailable" | "incompatible" | "unknown" | "no_valid_data";
+    modelUnavailableReason?: string;
+  };
   retryMode?: "submit" | "resume";
   errorCode?: string;
   result?: TerrainAnalysisResultResponse;
+};
+
+export type AreaAnalysisHydration = {
+  geometryRevision: number;
+  state: AnalysisHydrationState;
+  message?: string;
 };
 
 export type TerrainAnalysisBatchPhase = "running" | "stopping" | "stopped" | "blocked" | "completed";

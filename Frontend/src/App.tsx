@@ -58,7 +58,7 @@ import { useGeometryBuffer } from "@/hooks/useGeometryBuffer";
 import { useGeometryOperations } from "@/hooks/useGeometryOperations";
 import { usePointInspector } from "@/hooks/usePointInspector";
 import { usePlaceSearchMarker } from "@/hooks/usePlaceSearchMarker";
-import { useTerrainAnalysis } from "@/hooks/useTerrainAnalysis";
+import { useTerrainAnalysis, type PersistentAnalysisExecution } from "@/hooks/useTerrainAnalysis";
 import { isSurfaceGeometryType } from "@/lib/geometry-types";
 import { getProject, isGeometryRepresentableInWebMercator, loadProject, PersistenceApiError, type GISProject } from "@/lib/projects-api";
 import { savePendingSequentially } from "@/lib/project-switch-saves";
@@ -67,6 +67,7 @@ import { CRETE_CENTER } from "@/lib/map-config";
 import type { SearchSelection } from "@/lib/place-search";
 import { formatCoordinate } from "@/lib/geometry-metrics";
 import { workspaceFitExtent } from "@/lib/workspace-extent";
+import { getPersistentAnalysis, getPersistentModelAvailability, listPersistentAnalyses } from "@/lib/persistent-analyses-api";
 import type { GeoJSONDrawingGeometry } from "@/lib/geometry-types";
 import {
   DEFAULT_OVERLAY_VISIBILITY,
@@ -99,7 +100,7 @@ type PanelTab = "layers" | "areas";
 type AreaPanelView = "list" | "detail";
 type TerrainTheme = "elevation" | "slope" | "aspect";
 type ViewMode = "2d" | "3d";
-type IsolatedTerrainTarget = { areaId: string; geometryRevision: number; analysisId: string };
+type IsolatedTerrainTarget = { areaId: string; geometryRevision: number; analysisId: string; persistent?: { projectId: string; geometryId: string; analysisUuid: string } };
 
 const Terrain3DView = lazy(() => import("@/components/Terrain3DView"));
 const IsolatedTerrainView = lazy(() => import("@/components/IsolatedTerrainView"));
@@ -651,6 +652,21 @@ export default function App() {
   }, []);
 
   const selectedElement = drawingTools.selectedElementInfo;
+  const selectedPersistentIdentity = selectedElement
+    ? geometryPersistence.analysisIdentityFor(selectedElement.id, projectCatalog.activeProjectId)
+    : null;
+  const selectedPersistentContext = selectedPersistentIdentity ? {
+    projectId: selectedPersistentIdentity.projectId,
+    geometryId: selectedPersistentIdentity.geometryId,
+    geometryRevision: selectedPersistentIdentity.geometryRevision,
+  } : null;
+  const selectedPersistenceHint = selectedElement?.geometry.kind === "Area"
+    ? selectedPersistentIdentity?.eligible
+      ? undefined
+      : selectedPersistentIdentity?.reason ?? (projectCatalog.activeProjectId
+        ? "Área aún sin guardar: el análisis se ejecutará temporalmente y no aparecerá en el historial persistente."
+        : undefined)
+    : undefined;
   const isolatedTerrainArea = isolatedTerrainTarget
     ? drawingTools.elements.find((element) => element.id === isolatedTerrainTarget.areaId)
     : undefined;
@@ -667,12 +683,74 @@ export default function App() {
       && isolatedTerrainAnalysis?.state === "completed"
       && isolatedTerrainAnalysis.geometryRevision === isolatedTerrainTarget.geometryRevision
       && isolatedTerrainAnalysis.analysisId === isolatedTerrainTarget.analysisId
-      && isolatedTerrainAnalysis.result?.analysis_id === isolatedTerrainTarget.analysisId,
+      && isolatedTerrainAnalysis.result?.analysis_id === isolatedTerrainTarget.analysisId
+      && (!isolatedTerrainTarget.persistent || (
+        isolatedTerrainTarget.persistent.projectId === projectCatalog.activeProjectId
+        && isolatedTerrainAnalysis.persistence?.analysisUuid === isolatedTerrainTarget.persistent.analysisUuid
+        && isolatedTerrainAnalysis.persistence.geometryId === isolatedTerrainTarget.persistent.geometryId
+      )),
   );
   const areaElements = useMemo(
     () => drawingTools.elements.filter((element) => isSurfaceGeometryType(element.geometryType)),
     [drawingTools.elements],
   );
+  const persistentExecutionForArea = useCallback((areaId: string): PersistentAnalysisExecution | undefined => {
+    const projectId = projectCatalog.activeProjectId;
+    const identity = geometryPersistence.analysisIdentityFor(areaId, projectId);
+    if (!projectId || !identity?.eligible) return undefined;
+    return {
+      projectId: identity.projectId,
+      geometryId: identity.geometryId,
+      geometryRevision: identity.geometryRevision,
+      isCurrent: () => geometryPersistence.isAnalysisIdentityCurrent(areaId, projectId, identity),
+    };
+  }, [geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, projectCatalog.activeProjectId]);
+
+  const recoverPersistentArea = useCallback(async (areaId: string, signal: AbortSignal) => {
+    const projectId = projectCatalog.activeProjectId;
+    const identity = geometryPersistence.analysisIdentityFor(areaId, projectId);
+    const area = drawingTools.elements.find((element) => element.id === areaId);
+    if (!projectId || !area || !identity) return;
+    if (!identity.eligible) return;
+    const isCurrent = () => !signal.aborted
+      && geometryPersistence.isWorkspaceCurrent(identity.workspace)
+      && geometryPersistence.isAnalysisIdentityCurrent(areaId, projectId, identity);
+    terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "loading");
+    try {
+      let offset = 0;
+      let selected: string | null = null;
+      do {
+        const page = await listPersistentAnalyses(
+          { projectId: identity.projectId, geometryId: identity.geometryId },
+          { currentOnly: true, offset, signal },
+        );
+        if (!isCurrent()) return;
+        if (page.current_geometry_revision !== identity.geometryRevision) {
+          terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "error", "La revisión persistente cambió durante la recuperación. Vuelve a abrir el área.");
+          return;
+        }
+        const latest = page.items.find((item) => item.is_current && item.is_latest_current_for_type);
+        if (latest) { selected = latest.id; break; }
+        if (!page.has_more || page.next_offset === null) break;
+        offset = page.next_offset;
+      } while (offset <= 2_147_483_647);
+      if (!isCurrent()) return;
+      if (!selected) {
+        terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "none");
+        return;
+      }
+      const detail = await getPersistentAnalysis({ projectId: identity.projectId, geometryId: identity.geometryId }, selected, signal);
+      if (!isCurrent()) return;
+      if (detail.geometry_revision !== identity.geometryRevision) {
+        terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "error", "El resultado guardado pertenece a otra revisión geométrica.");
+        return;
+      }
+      terrainAnalysis.recoverPersistentAnalysis(areaId, area.geometryRevision, detail);
+    } catch (error) {
+      if (isCurrent()) terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "error", error instanceof Error ? error.message : "No se pudo recuperar el análisis guardado.");
+    }
+  }, [drawingTools.elements, geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, geometryPersistence.isWorkspaceCurrent, projectCatalog.activeProjectId, terrainAnalysis.recoverPersistentAnalysis, terrainAnalysis.setAreaHydration]);
+
   const explorationTerrainTheme: ExplorationTerrainTheme = terrainThemeForBaseMap(baseMap) ?? "none";
   const selectedTerrainTheme: TerrainTheme = terrainThemeForBaseMap(baseMap) ?? "elevation";
   const explorationThemeOpacity = explorationThemeOpacities[selectedTerrainTheme];
@@ -692,6 +770,28 @@ export default function App() {
   useEffect(() => {
     terrainAnalysis.syncAreas(drawingTools.elements);
   }, [drawingTools.elements, terrainAnalysis.syncAreas]);
+
+  useEffect(() => {
+    if (!projectCatalog.activeProjectId || areaElements.length === 0) return;
+    const controller = new AbortController();
+    const eligibleIds = areaElements.filter((area) => {
+      const identity = geometryPersistence.analysisIdentityFor(area.id, projectCatalog.activeProjectId);
+      if (!identity?.eligible) {
+        return false;
+      }
+      return true;
+    }).map((area) => area.id);
+    let cursor = 0;
+    const worker = async () => {
+      while (!controller.signal.aborted) {
+        const index = cursor++;
+        if (index >= eligibleIds.length) return;
+        await recoverPersistentArea(eligibleIds[index], controller.signal);
+      }
+    };
+    void Promise.all(Array.from({ length: Math.min(3, eligibleIds.length) }, () => worker()));
+    return () => controller.abort();
+  }, [areaElements, geometryPersistence.analysisIdentityFor, geometryPersistence.identityVersion, projectCatalog.activeProjectId, recoverPersistentArea, terrainAnalysis.setAreaHydration]);
 
   useEffect(() => {
     if (isolatedTerrainTarget && !isolatedTerrainTargetIsCurrent) setIsolatedTerrainTarget(null);
@@ -846,6 +946,7 @@ export default function App() {
   };
 
   const resetProjectLocalViews = useCallback(() => {
+    terrainAnalysis.resetWorkspace();
     geometryOperations.clearPreview();
     setGeometryOperationsOpen(false);
     setComparisonOpen(false);
@@ -854,7 +955,7 @@ export default function App() {
     setPanelTab("areas");
     setIsolatedTerrainTarget(null);
     elevationProfiles.closePanel();
-  }, [elevationProfiles.closePanel, geometryOperations.clearPreview]);
+  }, [elevationProfiles.closePanel, geometryOperations.clearPreview, terrainAnalysis.resetWorkspace]);
 
   const performProjectSelection = useCallback(async (
     targetId: string | null,
@@ -1633,6 +1734,9 @@ export default function App() {
           </> : <GeometryDetails
             element={selectedElement}
             analysis={terrainAnalysis.analyses[selectedElement.id]}
+            analysisHydration={terrainAnalysis.persistentHydration[selectedElement.id]}
+            analysisPersistenceContext={selectedPersistentContext}
+            analysisPersistenceHint={selectedPersistenceHint}
             previewActionsAvailable={viewMode === "2d"}
             elevationProfile={elevationProfiles.profilesById[selectedElement.id]}
             bufferState={geometryBuffer.bufferState?.sourceId === selectedElement.id
@@ -1649,6 +1753,7 @@ export default function App() {
                 selectedElement.name,
                 selectedElement.geometryRevision,
                 selectedElement.geoJsonGeometry,
+                persistentExecutionForArea(selectedElement.id),
               );
             }}
             onViewTerrainModel={(trigger) => {
@@ -1661,14 +1766,56 @@ export default function App() {
                 || !analysis.analysisId
                 || analysis.result?.analysis_id !== analysis.analysisId
               ) return;
-              isolatedTerrainOpenerRef.current = trigger;
-              setIsolatedTerrainTarget({
-                areaId: selectedElement.id,
-                geometryRevision: selectedElement.geometryRevision,
-                analysisId: analysis.analysisId,
+              const openModel = (persistent?: IsolatedTerrainTarget["persistent"]) => {
+                isolatedTerrainOpenerRef.current = trigger;
+                setIsolatedTerrainTarget({
+                  areaId: selectedElement.id,
+                  geometryRevision: selectedElement.geometryRevision,
+                  analysisId: analysis.analysisId!,
+                  ...(persistent ? { persistent } : {}),
+                });
+              };
+              if (analysis.mode === "temporary") {
+                openModel();
+                return;
+              }
+              const persistent = analysis.persistence;
+              const identity = geometryPersistence.analysisIdentityFor(selectedElement.id, projectCatalog.activeProjectId);
+              if (!persistent?.analysisUuid || !persistent.projectId || !persistent.geometryId || !identity?.eligible) return;
+              void getPersistentModelAvailability(
+                { projectId: persistent.projectId, geometryId: persistent.geometryId },
+                persistent.analysisUuid,
+              ).then((availability) => {
+                if (!geometryPersistence.isAnalysisIdentityCurrent(selectedElement.id, persistent.projectId!, identity)) return;
+                terrainAnalysis.updatePersistentModelAvailability(
+                  selectedElement.id,
+                  selectedElement.geometryRevision,
+                  persistent.analysisUuid!,
+                  availability.terrain_model_availability,
+                  availability.reason,
+                );
+                if (availability.terrain_model_availability === "available"
+                  && availability.geometry_revision_status === "current"
+                  && availability.analysis_compatibility === "compatible") {
+                  openModel({ projectId: persistent.projectId!, geometryId: persistent.geometryId!, analysisUuid: persistent.analysisUuid! });
+                }
+              }).catch((error: unknown) => {
+                if (!geometryPersistence.isAnalysisIdentityCurrent(selectedElement.id, persistent.projectId!, identity)) return;
+                terrainAnalysis.updatePersistentModelAvailability(
+                  selectedElement.id,
+                  selectedElement.geometryRevision,
+                  persistent.analysisUuid!,
+                  "unavailable",
+                  error instanceof Error ? error.message : "No se pudo comprobar el modelo 3D.",
+                );
               });
             }}
-            onResumeAnalysis={() => { void terrainAnalysis.resumeAnalysis(selectedElement.id, selectedElement.name); }}
+            onResumeAnalysis={() => { void terrainAnalysis.resumeAnalysis(selectedElement.id, selectedElement.name, persistentExecutionForArea(selectedElement.id)); }}
+            onRetryAnalysisHydration={() => { void recoverPersistentArea(selectedElement.id, new AbortController().signal); }}
+            onRetryAnalysisPersistence={(action) => {
+              const execution = persistentExecutionForArea(selectedElement.id);
+              if (execution) void terrainAnalysis.retryPersistentSave(selectedElement.id, execution, action);
+            }}
             onRename={drawingTools.renameElement}
             persistenceActions={persistenceActionsFor(selectedElement)}
             onGenerateProfile={() => {
@@ -1997,7 +2144,14 @@ export default function App() {
           openAreaDetails(areaId);
         }}
         onCalculate={(areas, criterionIds, needsTerrainAnalysis) => {
-          void terrainAnalysis.runAnalysisBatch(areas, criterionIds, needsTerrainAnalysis);
+          const workspaceIdentity = geometryPersistence.captureWorkspace();
+          void terrainAnalysis.runAnalysisBatch(
+            areas,
+            criterionIds,
+            needsTerrainAnalysis,
+            persistentExecutionForArea,
+            () => geometryPersistence.isWorkspaceCurrent(workspaceIdentity),
+          );
         }}
         onStopCalculation={terrainAnalysis.stopAnalysisBatch}
       />}
@@ -2011,6 +2165,7 @@ export default function App() {
             areaName={isolatedTerrainArea.name}
             areaAreaM2={isolatedTerrainArea.geometryInfo.area}
             analysisId={isolatedTerrainTarget.analysisId}
+            persistentIdentity={isolatedTerrainTarget.persistent}
             theme={theme}
             onClose={() => setIsolatedTerrainTarget(null)}
           />
