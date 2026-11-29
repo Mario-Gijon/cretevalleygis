@@ -116,7 +116,71 @@ docker compose --profile migrations run --rm -e MIGRATIONS_DATABASE_NAME=creteva
 docker compose exec postgis dropdb -U cretevalleygis_admin cretevalleygis_test
 ```
 
-El esquema prepara la persistencia futura, pero todavía no hay endpoints CRUD, autenticación ni integración de persistencia desde el frontend. Almacenamiento en EPSG:4326 no significa que todas las operaciones GIS sean válidas en regiones polares o a través del antimeridiano: las proyecciones locales de análisis existentes tienen límites propios. El esquema no impone los límites de teselas Copernicus a todas las geometrías.
+La API REST de proyectos y geometrías está disponible en el backend, pero todavía no sincroniza el frontend. No hay autenticación ni autorización por usuario; exponer el servicio fuera del equipo local no es seguro. Almacenamiento en EPSG:4326 no significa que todas las operaciones GIS sean válidas en regiones polares o a través del antimeridiano: las proyecciones locales de análisis existentes tienen límites propios. El esquema no impone los límites de teselas Copernicus a todas las geometrías.
+
+### API REST de proyectos y geometrías
+
+FastAPI publica las rutas bajo `/api/projects`. PostgreSQL/PostGIS es la fuente de verdad; las operaciones REST usan únicamente `cretevalleygis_app`, conexiones asíncronas cortas y un máximo de ocho conexiones simultáneas por proceso. Cada conexión limita las consultas a 5 segundos y la espera por bloqueos a 2 segundos. La persistencia es independiente de los dibujos actuales en memoria del frontend: no hay sincronización ni creación automática de proyectos.
+
+| Método y ruta | Función | Respuesta correcta |
+| --- | --- | --- |
+| `GET /api/projects?limit=50&offset=0` | Lista proyectos | `200` y página |
+| `POST /api/projects` | Crea un proyecto | `201` y proyecto |
+| `GET /api/projects/{project_id}` | Recupera un proyecto | `200` o `404` |
+| `GET /api/projects/{project_id}/geometries?limit=20&offset=0` | Lista geometrías del proyecto | `200` y página |
+| `POST /api/projects/{project_id}/geometries` | Crea una geometría | `201` y geometría |
+| `GET /api/projects/{project_id}/geometries/{geometry_id}` | Recupera una geometría dentro del proyecto | `200` o `404` |
+| `PATCH /api/projects/{project_id}/geometries/{geometry_id}` | Cambia `name`, `geometry` o ambos | `200`, `404` o `412` |
+| `DELETE /api/projects/{project_id}/geometries/{geometry_id}` | Elimina una geometría | `204`, `404` o `412` |
+
+Ejemplo reproducible de creación y lectura:
+
+```bash
+project=$(curl -fsS -X POST http://localhost:7200/api/projects \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Proyecto de evaluación territorial","description":"Área piloto"}')
+project_id=$(printf '%s' "$project" | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+
+curl -i -X POST "http://localhost:7200/api/projects/$project_id/geometries" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Punto de referencia","geometry":{"type":"Point","coordinates":[24.85,35.2]}}'
+curl -i "http://localhost:7200/api/projects/$project_id/geometries?limit=20&offset=0"
+```
+
+Los UUID, fechas y `geometry_revision` los genera PostgreSQL. El contrato solo admite objetos GeoJSON `Point`, `LineString`, `Polygon` y `MultiPolygon` en orden longitud/latitud EPSG:4326, con dos dimensiones. No acepta `Feature`, `crs`, propiedades adicionales, tipos no soportados, anillos abiertos ni geometrías topológicamente inválidas. No cierra, repara, reproyecta, redondea ni simplifica coordenadas. Cada geometría admite como máximo 50.000 posiciones y 6 MiB de GeoJSON; el cuerpo completo de la API está limitado a 8 MiB. PostGIS aplica además las restricciones de tipo, dominio y validez del esquema.
+
+La respuesta de una geometría incluye `geometry_revision` y `version`; las respuestas individuales de lectura y escritura también envían el `ETag` HTTP fuerte correspondiente. El ETag es una huella opaca del UUID, pertenencia, nombre, revisión geométrica, fecha de actualización y EWKB persistido. Para `PATCH` y `DELETE` se requiere `If-Match: "<version>"`; una petición sin cabecera devuelve `428`, con formato inválido `400` y con versión obsoleta `412`. El servidor bloquea la fila dentro de la misma transacción antes de comparar y escribir, por lo que un renombrado concurrente también se detecta. El token evita cambios de esquema y no es un mecanismo de autenticación. En listados, cada elemento incluye `version`, que se envía entre comillas en la siguiente cabecera `If-Match`.
+
+`geometry_revision` empieza en 1 y el trigger existente la incrementa solo si cambia EWKB. Renombrar no la incrementa; una geometría idéntica recuperada y guardada conserva la revisión. La API devuelve GeoJSON con 17 dígitos decimales y las pruebas de integración comprueban el recorrido GeoJSON → PostGIS → GeoJSON, incluidos decimales de alta precisión, huecos y multipolígonos.
+
+Los listados ordenan de forma estable por `created_at, id`, devuelven `has_more` y `next_offset`, y no cargan colecciones ilimitadas. Proyectos: límite predeterminado 50 y máximo 100. Geometrías: predeterminado 20 y máximo 50 para moderar el tamaño de cada respuesta. Continúa con `offset=next_offset` hasta que `has_more` sea `false`.
+
+Los errores públicos incluyen `400` para `If-Match` mal formado, `404` para un recurso ausente o fuera del proyecto indicado, `409` para conflictos de integridad o bloqueo, `412` para una versión obsoleta, `413` para cuerpos mayores de 8 MiB, `422` para datos o geometrías inválidas, `428` cuando falta `If-Match` y `503` si la base está saturada o no disponible. Las respuestas no incluyen SQL, DSN, trazas ni contenido de geometrías inválidas. Cada escritura se ejecuta en una transacción: confirma antes de responder y revierte si falla.
+
+El backend continúa arrancando si PostgreSQL no está disponible. En ese caso estas rutas responden `503`; `/health` y el resto de las funcionalidades GIS mantienen sus contratos actuales. El acceso sigue limitado a loopback y no hay autenticación; no debe exponerse públicamente.
+
+Las pruebas HTTP completas necesitan una base PostGIS desechable migrada y un backend temporal con `DATABASE_NAME` apuntando a ella. Para crear una base como la del ejemplo anterior, aplica allí `upgrade head`, inicia el backend temporal en el puerto 7201 y ejecuta la suite desde el host:
+
+```bash
+# Terminal 1: backend temporal; conserva la base persistente habitual.
+docker compose run --rm --no-deps -p 127.0.0.1:7201:7200 \
+  -e DATABASE_NAME=cretevalleygis_test backend \
+  /opt/backend-venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 7200
+
+# Terminal 2: la suite escribe únicamente en la base indicada por el backend temporal.
+API_TEST_BASE_URL=http://127.0.0.1:7201 \
+  python3 -m unittest discover -s Backend/tests -p 'test_projects_api_integration.py' -v
+```
+
+Ese módulo prueba CRUD, cuatro tipos geométricos, precisión, versiones obsoletas, escrituras concurrentes, paginación, aislamiento por proyecto y rollback. Destruye la base temporal al terminar; la API todavía no incluye eliminación de proyectos. La suite unitaria y las comprobaciones espaciales existentes se ejecutan con:
+
+```bash
+docker compose run --rm --no-deps -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$PWD/Backend:/app" backend \
+  /opt/backend-venv/bin/python -m unittest discover -s /app/tests -v
+```
+
+`Backend/tests/test_geojson_validation.py` prueba el contrato estructural sin base de datos.
 
 Posibles relaciones futuras, aún no implementadas: vincular un proyecto a una decisión del DSS cuando se defina su identificador externo; marcar explícitamente una geometría como alternativa en una relación funcional; vincular análisis a `geometry_id` y `geometry_revision`; asociar resultados de criterios con análisis y procedencia; y añadir catálogos de capas, usuarios y permisos. Un polígono no se considera automáticamente una alternativa y las tablas no almacenan todavía resultados ni procedencias analíticas.
 

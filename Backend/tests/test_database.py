@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, patch
 
 import psycopg
 
-from app.database import DatabaseHealth, check_database
+from app.database import DatabaseHealth, DatabaseUnavailable, api_connection, check_database
 
 
 class _Cursor:
@@ -71,3 +71,12 @@ class DatabaseHealthTests(IsolatedAsyncioTestCase):
             result = await check_database()
 
         self.assertEqual(result, DatabaseHealth(False, False))
+
+    async def test_rest_connection_uses_application_role_and_hides_unavailability(self) -> None:
+        connect = AsyncMock(side_effect=psycopg.OperationalError("private database address"))
+        with patch("app.database.psycopg.AsyncConnection.connect", connect):
+            with self.assertRaises(DatabaseUnavailable):
+                async with api_connection():
+                    self.fail("connection must not be yielded")
+        self.assertEqual(connect.await_args.kwargs["user"], "cretevalleygis_app")
+        self.assertIn("search_path=pg_catalog,public", connect.await_args.kwargs["options"])

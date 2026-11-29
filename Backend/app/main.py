@@ -16,11 +16,14 @@ import threading
 from typing import Any, Literal
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, HTTPException, Query, status
+from fastapi import FastAPI, HTTPException, Query, Request, status
+from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from osgeo import gdal
-from app.database import check_database
+from app.database import DatabaseUnavailable, check_database
+from app.routers.projects import router as projects_router
 
 from terrain_request import (
     MAX_BBOX_SPAN_DEGREES,
@@ -426,6 +429,68 @@ executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="terrain-prepara
 logger = logging.getLogger("cretevalleygis.analysis")
 
 
+class ProjectRequestBodyLimit:
+    """Bound request buffering for persistence endpoints before JSON parsing."""
+
+    def __init__(self, app, maximum_bytes: int = 8 * 1024 * 1024):
+        self.app = app
+        self.maximum_bytes = maximum_bytes
+
+    async def __call__(self, scope, receive, send):
+        if (
+            scope.get("type") != "http"
+            or not scope.get("path", "").startswith("/api/projects")
+            or scope.get("method") not in {"POST", "PATCH"}
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        raw_length = headers.get(b"content-length")
+        if raw_length is not None:
+            try:
+                if int(raw_length) > self.maximum_bytes:
+                    await JSONResponse(
+                        {"detail": "Request body exceeds the 8 MiB persistence API limit."},
+                        status_code=413,
+                    )(scope, receive, send)
+                    return
+            except ValueError:
+                await JSONResponse(
+                    {"detail": "Invalid Content-Length header."}, status_code=400
+                )(scope, receive, send)
+                return
+
+        chunks: list[bytes] = []
+        size = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunk = message.get("body", b"")
+            size += len(chunk)
+            if size > self.maximum_bytes:
+                await JSONResponse(
+                    {"detail": "Request body exceeds the 8 MiB persistence API limit."},
+                    status_code=413,
+                )(scope, receive, send)
+                return
+            chunks.append(chunk)
+            if not message.get("more_body", False):
+                break
+
+        replayed = False
+
+        async def replay_body():
+            nonlocal replayed
+            if not replayed:
+                replayed = True
+                return {"type": "http.request", "body": b"".join(chunks), "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay_body, send)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     yield
@@ -435,9 +500,33 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title="Crete Valley GIS Backend",
     version="0.1.0",
-    description="Local API for preparing Copernicus terrain and running zonal terrain analysis.",
+    description=(
+        "Local GIS API for terrain preparation and analysis, plus optional PostGIS persistence "
+        "for projects and GeoJSON geometries. Persistence is not yet synchronized with the frontend."
+    ),
     lifespan=lifespan,
 )
+app.include_router(projects_router)
+app.add_middleware(ProjectRequestBodyLimit)
+
+
+@app.exception_handler(DatabaseUnavailable)
+async def database_unavailable_handler(_: Request, __: DatabaseUnavailable) -> JSONResponse:
+    return JSONResponse(
+        {"detail": "GIS persistence is temporarily unavailable."},
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+    )
+
+
+@app.exception_handler(RequestValidationError)
+async def request_validation_handler(request: Request, error: RequestValidationError) -> JSONResponse:
+    if request.url.path.startswith("/api/projects"):
+        # Do not echo submitted geometry fragments or parser internals.
+        return JSONResponse(
+            {"detail": "Request body or parameters are invalid for the project API."},
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
+    return await request_validation_exception_handler(request, error)
 
 
 def request_id_for(area_name: str, bbox_wgs84: tuple[float, float, float, float]) -> str:
