@@ -4268,6 +4268,30 @@ button {
   background: #dce6e8;
 }
 
+.dss-integration-banner {
+  position: absolute;
+  z-index: 8;
+  top: 12px;
+  right: 16px;
+  display: flex;
+  max-width: min(620px, calc(100% - 32px));
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px 8px 13px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface-raised);
+  box-shadow: 0 8px 24px rgb(5 41 76 / 16%);
+  color: var(--text);
+}
+
+.dss-integration-banner__copy { display: grid; gap: 2px; min-width: 0; }
+.dss-integration-banner__copy strong { color: var(--cv-navy); font-size: 11px; }
+.dss-integration-banner__copy span { color: var(--muted); font-size: 10px; line-height: 1.35; }
+.dss-integration-banner__actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
+.app-shell[data-theme="dark"] .dss-integration-banner__copy strong { color: #d8eafa; }
+
 .terrain-source-details {
   margin-top: 10px;
   border-top: 1px solid var(--border);
@@ -5076,6 +5100,20 @@ button {
     width: 100%;
     height: 100%;
   }
+
+  .dss-integration-banner {
+    top: 8px;
+    right: 8px;
+    left: 8px;
+    max-width: none;
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 7px;
+    padding: 8px;
+  }
+
+  .dss-integration-banner__actions { width: 100%; flex-wrap: wrap; justify-content: flex-start; }
+  .dss-integration-banner__actions .button { min-height: 34px; font-size: 10px; }
 
   .layer-panel {
     position: absolute;

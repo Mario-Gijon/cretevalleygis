@@ -19,6 +19,7 @@ services:
       QGIS_SERVER_PROXY_TARGET: http://qgis-server
       GIS_API_PROXY_TARGET: http://backend:7200
       VITE_CACHE_DIR: /tmp/cretevalley-vite-cache
+      VITE_DSS_RETURN_URL: ${DSS_RETURN_URL:-http://localhost:5173/dashboard/create}
     volumes:
       - ./Frontend:/app
       - frontend_node_modules:/app/node_modules
@@ -82,8 +83,11 @@ services:
       qgis-server:
         condition: service_started
     networks:
-      - default
-      - postgis-private
+      default: {}
+      postgis-private: {}
+      dss-integration:
+        aliases:
+          - gis-backend
     cpus: "1.0"
     mem_limit: 768m
     healthcheck:
@@ -156,3 +160,9 @@ networks:
     ipam:
       config:
         - subnet: ${POSTGIS_NETWORK_SUBNET:-10.254.240.0/24}
+  dss-integration:
+    name: ${GIS_INTEGRATION_NETWORK:-cretevalleygis-dss-integration}
+    internal: true
+    ipam:
+      config:
+        - subnet: ${GIS_INTEGRATION_SUBNET:-10.254.241.0/24}

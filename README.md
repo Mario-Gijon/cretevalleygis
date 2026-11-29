@@ -20,6 +20,18 @@ La demo QWC2 permanece disponible en <http://localhost:5176/?t=qwc_demo>. Si sol
 
 El contenedor Vite ejecuta con el UID/GID del host para que los archivos de `Frontend/dist` sigan siendo editables. El valor predeterminado es `1000:1000`; si tu usuario usa otros identificadores, define `HOST_UID` y `HOST_GID` en `.env` antes de arrancar Compose.
 
+## Integración local con Crete Valley DSS
+
+El modo de entrega de publicaciones se habilita únicamente en Vite de desarrollo y necesita el puente Docker `cretevalleygis-dss-integration`. Compose crea una red interna (`10.254.241.0/24` por defecto) para que el backend DSS alcance FastAPI; los servicios publicados siguen ligados a `127.0.0.1`. En `.env` se puede ajustar `GIS_INTEGRATION_NETWORK`, `GIS_INTEGRATION_SUBNET` y `DSS_RETURN_URL` (por defecto `http://localhost:5173/dashboard/create`). Mantén ese retorno en loopback. La publicación seleccionada en el panel de comparación vuelve al DSS como una referencia opaca; el backend DSS obtiene los datos a través de `GIS_SERVICE_URL`, sin enviar credenciales en la URL.
+
+Para iniciar el backend GIS y la red de integración sin reiniciar QWC2:
+
+```bash
+docker compose up --build -d backend
+```
+
+El modo standalone de GIS no cambia si se abre sin el estado de entrega emitido por DSS.
+
 ## PostgreSQL y PostGIS local
 
 El servicio `postgis` utiliza la imagen oficial `postgis/postgis:18-3.7`, fijada al digest verificado para `linux/amd64`. Su volumen Docker `postgis_data` se monta en `/var/lib/postgresql`; `PGDATA` es `/var/lib/postgresql/18/docker`, dentro de ese volumen según el diseño de PostgreSQL 18. Este volumen es independiente de `qgis_world_data`, que conserva los GeoTIFF, datos Natural Earth y proyectos de QGIS. No borres volúmenes para reiniciar los servicios.

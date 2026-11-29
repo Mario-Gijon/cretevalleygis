@@ -66,6 +66,7 @@ import { OBJECTIVE_CRITERIA } from "@/lib/objective-criteria";
 import { CRETE_CENTER } from "@/lib/map-config";
 import type { SearchSelection } from "@/lib/place-search";
 import { formatCoordinate } from "@/lib/geometry-metrics";
+import { buildDssReturnUrl, isDssIntegrationConfigured, readDssIntegrationState } from "@/lib/dss-integration";
 import { workspaceFitExtent } from "@/lib/workspace-extent";
 import { getPersistentAnalysis, getPersistentModelAvailability, listPersistentAnalyses } from "@/lib/persistent-analyses-api";
 import type { GeoJSONDrawingGeometry } from "@/lib/geometry-types";
@@ -209,6 +210,10 @@ export default function App() {
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [comparisonHasUnsaved, setComparisonHasUnsaved] = useState(false);
   const [comparisonWriteBusy, setComparisonWriteBusy] = useState(false);
+  const [dssIntegrationState, setDssIntegrationState] = useState<string | null>(null);
+  const [dssPublicationId, setDssPublicationId] = useState<string | null>(null);
+  const dssIntegrationInitializedRef = useRef(false);
+  const integrationLeavingRef = useRef(false);
   const [geometryOperationsOpen, setGeometryOperationsOpen] = useState(false);
   const [projectLoadBusy, setProjectLoadBusy] = useState(false);
   const [projectManagerOpen, setProjectManagerOpen] = useState(false);
@@ -247,6 +252,21 @@ export default function App() {
   }, []);
   const registerComparisonSaveAction = useCallback((handler: (() => Promise<boolean>) | null) => {
     comparisonSaveActionRef.current = handler;
+  }, []);
+  const handleSelectedPublicationChange = useCallback((publication: { id: string } | null) => {
+    setDssPublicationId(publication?.id ?? null);
+  }, []);
+  const returnToDss = useCallback((publicationId?: string) => {
+    if (!dssIntegrationState) return;
+    const returnUrl = buildDssReturnUrl(dssIntegrationState, publicationId);
+    if (!returnUrl) return;
+    integrationLeavingRef.current = true;
+    window.location.assign(returnUrl.toString());
+  }, [dssIntegrationState]);
+  useEffect(() => {
+    if (dssIntegrationInitializedRef.current) return;
+    dssIntegrationInitializedRef.current = true;
+    if (isDssIntegrationConfigured()) setDssIntegrationState(readDssIntegrationState());
   }, []);
   const [panelWidth, setPanelWidth] = useState(300);
   const panelResizeRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
@@ -1200,7 +1220,7 @@ export default function App() {
     const hasUnsaved = projectCatalog.activeProjectId
       ? geometryPersistence.hasPendingFor(drawingTools.elements, projectCatalog.activeProjectId)
       : drawingTools.elements.length > 0;
-    if (!hasUnsaved && !comparisonHasUnsaved) return;
+    if ((!hasUnsaved && !comparisonHasUnsaved) || integrationLeavingRef.current) return;
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
@@ -1951,6 +1971,26 @@ export default function App() {
             onMapReady={handleMapReady}
             onCenterChange={handleMapCenterChange}
           />
+          {dssIntegrationState && <div className="dss-integration-banner" role="region" aria-label="Integración con Crete Valley DSS">
+            <div className="dss-integration-banner__copy">
+              <strong>Crete Valley DSS</strong>
+              <span>{dssPublicationId ? "Publicación lista para devolver." : "Prepara o abre una publicación de comparación para devolver las alternativas."}</span>
+            </div>
+            <div className="dss-integration-banner__actions">
+              {projectCatalog.activeProjectId && <Button variant="ghost" size="small" onClick={openAreaComparison}>
+                <Layers size={14} aria-hidden="true" /> Abrir comparaciones
+              </Button>}
+              <Button variant="ghost" size="small" onClick={() => returnToDss()}>
+                <X size={14} aria-hidden="true" /> Volver sin importar
+              </Button>
+              <Button size="small" disabled={!dssPublicationId || comparisonWriteBusy} onClick={() => returnToDss(dssPublicationId ?? undefined)}>
+                <Check size={14} aria-hidden="true" /> Confirmar y volver al DSS
+              </Button>
+              {!projectCatalog.activeProjectId && <Button variant="ghost" size="small" onClick={() => setProjectManagerOpen(true)}>
+                <Plus size={14} aria-hidden="true" /> Crear proyecto GIS
+              </Button>}
+            </div>
+          </div>}
           {projectLoadBusy && <div className="project-load-shield" role="status" aria-live="polite">
             <LoaderCircle size={16} className="spinner" aria-hidden="true" />
             <span>Abriendo proyecto. El mapa está protegido mientras se recuperan sus geometrías…</span>
@@ -2197,6 +2237,7 @@ export default function App() {
           );
         }}
         onStopCalculation={terrainAnalysis.stopAnalysisBatch}
+        onPublicationChange={handleSelectedPublicationChange}
       />
       {isolatedTerrainTarget && isolatedTerrainTargetIsCurrent && isolatedTerrainArea?.geometryInfo?.kind === "Area" && isolatedTerrainArea.geoJsonGeometry && (
         <Suspense fallback={(

@@ -55,6 +55,7 @@ type ObjectiveAreaComparisonProps = {
   onOpenArea: (areaId: string) => void;
   onCalculate: (areas: DrawnElement[], criterionIds: string[], needsTerrainAnalysis: boolean) => void;
   onStopCalculation: () => void;
+  onPublicationChange?: (publication: ObjectiveComparisonPublication | null) => void;
   onUnsavedChange: (dirty: boolean) => void;
   onBusyChange: (busy: boolean) => void;
   onRegisterSaveHandler: (handler: (() => Promise<boolean>) | null) => void;
@@ -213,6 +214,7 @@ export function ObjectiveAreaComparison({
   onOpenArea,
   onCalculate,
   onStopCalculation,
+  onPublicationChange,
   onUnsavedChange,
   onBusyChange,
   onRegisterSaveHandler,
@@ -252,6 +254,10 @@ export function ObjectiveAreaComparison({
   const analysisControllerRef = useRef<AbortController | null>(null);
   const publicationControllerRef = useRef<AbortController | null>(null);
   const publicationListControllerRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    onPublicationChange?.(selectedPublication);
+  }, [onPublicationChange, selectedPublication]);
   const actionControllerRef = useRef<AbortController | null>(null);
   const requestGenerationRef = useRef(0);
   const actionStateRef = useRef<"idle" | "loading-preview" | "saving" | "refreshing">("idle");
