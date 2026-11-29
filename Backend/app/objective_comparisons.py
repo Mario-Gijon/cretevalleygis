@@ -40,12 +40,24 @@ class ObjectiveAlternative(BaseModel):
     geometry_id: UUID
     geometry_revision: int = Field(strict=True, gt=0, le=2_147_483_647)
     analysis_id: UUID | None = None
+    # Omitted/null analysis_id retains the 03B.5B.1 auto-select behavior for
+    # existing API clients. The GIS UI can explicitly request no analysis.
+    analysis_selection: str | None = Field(default=None, pattern=r"^(auto|none)$")
+
+    @model_validator(mode="after")
+    def validate_analysis_selection(self) -> "ObjectiveAlternative":
+        if self.analysis_id is not None and self.analysis_selection == "none":
+            raise ValueError("analysis_id cannot be combined with analysis_selection=none")
+        return self
 
 
 class ObjectiveComparisonRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     alternatives: list[ObjectiveAlternative] = Field(min_length=1, max_length=MAX_ALTERNATIVES)
     criteria: list[StrictStr] = Field(min_length=1, max_length=MAX_CRITERIA)
+    # Optional for backward compatibility. New clients provide the content
+    # digest of the matrix they reviewed; PUT checks it after recalculation.
+    expected_content_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     @model_validator(mode="after")
     def validate_unique_selections(self) -> "ObjectiveComparisonRequest":
@@ -252,7 +264,7 @@ def _cell(
         "geometry_fingerprint": geometry_row["geometry_fingerprint"],
         "geometry_type": geometry_row["geometry_object"]["type"],
     }
-    if analysis is not None:
+    if analysis is not None and dependency is not None:
         provenance.update({
             "analysis_uuid": str(analysis["id"]),
             "analysis_job_id": analysis["analysis_job_id"],
@@ -285,14 +297,23 @@ async def _calculate(
     lock_geometries: bool,
 ) -> dict[str, Any]:
     geometries = await _geometries(connection, project_id, payload.alternatives, lock=lock_geometries)
-    analyses_by_geometry = await _analysis_rows(connection, project_id, payload.alternatives)
+    needs_analyses = any(CRITERION_BY_ID[criterion_id].dependencies for criterion_id in payload.criteria)
+    analyses_by_geometry = (
+        await _analysis_rows(connection, project_id, payload.alternatives)
+        if needs_analyses else {item.geometry_id: [] for item in payload.alternatives}
+    )
     main = _runtime()
     alternatives: list[dict[str, Any]] = []
     for selected in payload.alternatives:
         row = geometries[selected.geometry_id]
-        analysis, incompatible = _latest_for_current_revision(
-            selected, analyses_by_geometry[selected.geometry_id], selected.analysis_id, main
-        )
+        if selected.analysis_selection == "none" and selected.analysis_id is None:
+            analysis, incompatible = None, False
+        elif needs_analyses:
+            analysis, incompatible = _latest_for_current_revision(
+                selected, analyses_by_geometry[selected.geometry_id], selected.analysis_id, main
+            )
+        else:
+            analysis, incompatible = None, False
         alternatives.append({
             "geometry_id": str(selected.geometry_id),
             "geometry_revision": selected.geometry_revision,
@@ -362,6 +383,8 @@ async def preview_objective_comparison(
     except psycopg.Error as error:
         raise _database_error(error) from error
     _assert_response_size(body)
+    body["content_fingerprint"] = _fingerprint(body)
+    _assert_response_size(body)
     _set_response_headers(response)
     return body
 
@@ -408,6 +431,12 @@ async def save_objective_comparison(
             # deleted/revised geometry remains intelligible; analyses stay as
             # UUID/fingerprint references and their full payloads are not copied.
             content_fingerprint = _fingerprint(document)
+            if payload.expected_content_fingerprint is not None and payload.expected_content_fingerprint != content_fingerprint:
+                raise HTTPException(status_code=409, detail={
+                    "code": "preview_changed",
+                    "message": "La matriz cambió desde la última previsualización. Revisa los nuevos valores antes de guardarla.",
+                    "preview": {**document, "content_fingerprint": content_fingerprint},
+                })
             if current is None:
                 cursor = await connection.execute(
                     "INSERT INTO gis.objective_comparisons "
@@ -428,6 +457,17 @@ async def save_objective_comparison(
             saved = await cursor.fetchone()
             if saved is None:
                 raise HTTPException(status_code=412, detail="The comparison changed during the update.")
+            cell_states = {
+                cell["status"]
+                for alternative in document["alternatives"]
+                for cell in alternative["cells"]
+            }
+            validity_state = (
+                "incompatible" if "incompatible" in cell_states
+                else "invalidated" if "invalidated" in cell_states
+                else "pending" if cell_states & {"pending", "running", "error"}
+                else "current"
+            )
             body = {
                 **document,
                 "id": str(saved["id"]),
@@ -436,7 +476,7 @@ async def save_objective_comparison(
                 "created_at": _iso(saved["created_at"]),
                 "updated_at": _iso(saved["updated_at"]),
                 "created": created,
-                "validity": {"state": "current", "catalog_compatible": True},
+                "validity": {"state": validity_state, "catalog_compatible": True},
             }
     except HTTPException:
         raise
@@ -561,6 +601,17 @@ async def get_objective_comparison(
                         "state": freshness,
                         "stored_status": cell.get("status"),
                     })
+            validity_states = {item["state"] for item in cell_validity}
+            if any(item["state"] in {"missing", "revision_changed"} for item in geometry_status.values()):
+                global_state = "invalidated"
+            elif not (saved["catalog_version"] == OBJECTIVE_CRITERIA_CATALOG_VERSION) or "incompatible" in validity_states:
+                global_state = "incompatible"
+            elif "invalidated" in validity_states:
+                global_state = "invalidated"
+            elif "pending" in validity_states:
+                global_state = "pending"
+            else:
+                global_state = "current"
             body = {
                 **document,
                 "id": str(saved["id"]),
@@ -569,7 +620,7 @@ async def get_objective_comparison(
                 "created_at": _iso(saved["created_at"]),
                 "updated_at": _iso(saved["updated_at"]),
                 "validity": {
-                    "state": "current" if saved["catalog_version"] == OBJECTIVE_CRITERIA_CATALOG_VERSION else "incompatible",
+                    "state": global_state,
                     "catalog_compatible": saved["catalog_version"] == OBJECTIVE_CRITERIA_CATALOG_VERSION,
                     "geometries": geometry_status,
                     "analyses": analysis_status,

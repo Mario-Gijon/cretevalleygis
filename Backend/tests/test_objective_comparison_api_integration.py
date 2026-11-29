@@ -144,17 +144,41 @@ class ObjectiveComparisonApiIntegrationTests(unittest.TestCase):
         analyzed_cells = {cell["criterion_id"]: cell for cell in preview["alternatives"][0]["cells"]}
         second_cells = {cell["criterion_id"]: cell for cell in preview["alternatives"][1]["cells"]}
         self.assertEqual(analyzed_cells["geometry-area-ha"]["status"], "available")
+        self.assertNotIn("analysis_uuid", analyzed_cells["geometry-area-ha"]["provenance"])
+        self.assertNotIn("source", analyzed_cells["geometry-area-ha"]["provenance"])
         self.assertEqual(analyzed_cells["elevation-minimum-m"]["provenance"]["analysis_uuid"], saved_analysis_a["id"])
         self.assertIn(analyzed_cells["slope-up-to-15-percent"]["status"], {"available", "insufficient_data"})
         self.assertEqual(second_cells["elevation-minimum-m"]["provenance"]["analysis_uuid"], saved_analysis_b["id"])
         self.assertEqual(preview["selection"]["alternatives"][1]["analysis_id"], saved_analysis_b["id"])
 
+        geometry_only = {"alternatives": [
+            {"geometry_id": geometry_a_id, "geometry_revision": 1, "analysis_selection": "none"},
+            {"geometry_id": geometry_b_id, "geometry_revision": 1, "analysis_selection": "none"},
+        ], "criteria": ["geometry-area-ha"]}
+        geometry_only_status, _, geometry_only_preview = http_request("POST", f"{comparison_path}/preview", geometry_only)
+        self.assertEqual(geometry_only_status, 200, geometry_only_preview)
+        self.assertTrue(all(item["analysis_id"] is None for item in geometry_only_preview["selection"]["alternatives"]))
+        self.assertEqual(geometry_only_preview["alternatives"][0]["cells"][0]["status"], "available")
+
         missing_precondition, _, _ = http_request("PUT", comparison_path, payload)
         self.assertEqual(missing_precondition, 428)
+        mismatched_preview, _, mismatch_body = http_request(
+            "PUT", comparison_path,
+            {**payload, "expected_content_fingerprint": "0" * 64},
+            {"If-None-Match": "*"},
+        )
+        self.assertEqual(mismatched_preview, 409, mismatch_body)
+        self.assertEqual(mismatch_body["detail"]["code"], "preview_changed")
+        self.assertRegex(mismatch_body["detail"]["preview"]["content_fingerprint"], r"^[0-9a-f]{64}$")
+        still_missing, _, _ = http_request("GET", comparison_path)
+        self.assertEqual(still_missing, 404, "mismatched content rolls back the transaction and writes nothing")
         create_status, create_headers, created = http_request(
-            "PUT", comparison_path, payload, {"If-None-Match": "*"}
+            "PUT", comparison_path,
+            {**payload, "expected_content_fingerprint": preview["content_fingerprint"]},
+            {"If-None-Match": "*"},
         )
         self.assertEqual(create_status, 201, created)
+        self.assertEqual(created["content_fingerprint"], preview["content_fingerprint"])
         self.assertEqual(create_headers["ETag"], '"1"')
         self.assertEqual(created["alternatives"], preview["alternatives"])
 
@@ -204,6 +228,7 @@ class ObjectiveComparisonApiIntegrationTests(unittest.TestCase):
         self.assertIsNone(refresh["alternatives"][1]["analysis_id"])
         self.assertEqual(refresh["alternatives"][1]["cells"][0]["status"], "available")
         self.assertEqual(refresh["alternatives"][1]["cells"][2]["status"], "pending")
+        self.assertEqual(refresh["validity"]["state"], "pending")
 
         status, headers, _ = http_request("DELETE", geometry_b_path, headers={"If-Match": self.geometries[1][2]})
         self.assertEqual(status, 204)

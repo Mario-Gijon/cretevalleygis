@@ -207,6 +207,8 @@ export default function App() {
   const [panelTab, setPanelTab] = useState<PanelTab>("layers");
   const [areaPanelView, setAreaPanelView] = useState<AreaPanelView>("list");
   const [comparisonOpen, setComparisonOpen] = useState(false);
+  const [comparisonHasUnsaved, setComparisonHasUnsaved] = useState(false);
+  const [comparisonWriteBusy, setComparisonWriteBusy] = useState(false);
   const [geometryOperationsOpen, setGeometryOperationsOpen] = useState(false);
   const [projectLoadBusy, setProjectLoadBusy] = useState(false);
   const [projectManagerOpen, setProjectManagerOpen] = useState(false);
@@ -232,6 +234,20 @@ export default function App() {
   }, []);
   const [comparisonAreaIds, setComparisonAreaIds] = useState<string[] | null>(null);
   const [comparisonCriterionIds, setComparisonCriterionIds] = useState(() => OBJECTIVE_CRITERIA.map((criterion) => criterion.id));
+  const comparisonHasUnsavedRef = useRef(false);
+  const comparisonWriteBusyRef = useRef(false);
+  const comparisonSaveActionRef = useRef<(() => Promise<boolean>) | null>(null);
+  const setComparisonUnsavedState = useCallback((dirty: boolean) => {
+    comparisonHasUnsavedRef.current = dirty;
+    setComparisonHasUnsaved(dirty);
+  }, []);
+  const setComparisonWriteBusyState = useCallback((busy: boolean) => {
+    comparisonWriteBusyRef.current = busy;
+    setComparisonWriteBusy(busy);
+  }, []);
+  const registerComparisonSaveAction = useCallback((handler: (() => Promise<boolean>) | null) => {
+    comparisonSaveActionRef.current = handler;
+  }, []);
   const [panelWidth, setPanelWidth] = useState(300);
   const panelResizeRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const [baseMap, setBaseMap] = useState<BaseMapId>(initialBaseMap);
@@ -694,6 +710,17 @@ export default function App() {
     () => drawingTools.elements.filter((element) => isSurfaceGeometryType(element.geometryType)),
     [drawingTools.elements],
   );
+  const objectiveAreaPersistence = useMemo(() => Object.fromEntries(areaElements.map((area) => {
+    const identity = geometryPersistence.analysisIdentityFor(area.id, projectCatalog.activeProjectId);
+    return [area.id, identity ? {
+      geometryId: identity.geometryId,
+      geometryRevision: identity.geometryRevision,
+      geometryChangesPending: identity.geometryChangesPending,
+      nameChangesPending: identity.nameChangesPending,
+      eligible: identity.eligible,
+      ...(identity.reason ? { reason: identity.reason } : {}),
+    } : null];
+  })), [areaElements, geometryPersistence.analysisIdentityFor, geometryPersistence.identityVersion, projectCatalog.activeProjectId]);
   const persistentExecutionForArea = useCallback((areaId: string): PersistentAnalysisExecution | undefined => {
     const projectId = projectCatalog.activeProjectId;
     const identity = geometryPersistence.analysisIdentityFor(areaId, projectId);
@@ -951,18 +978,20 @@ export default function App() {
     setGeometryOperationsOpen(false);
     setComparisonOpen(false);
     setComparisonAreaIds(null);
+    setComparisonCriterionIds(OBJECTIVE_CRITERIA.map((criterion) => criterion.id));
+    setComparisonUnsavedState(false);
     setAreaPanelView("list");
     setPanelTab("areas");
     setIsolatedTerrainTarget(null);
     elevationProfiles.closePanel();
-  }, [elevationProfiles.closePanel, geometryOperations.clearPreview, terrainAnalysis.resetWorkspace]);
+  }, [elevationProfiles.closePanel, geometryOperations.clearPreview, setComparisonUnsavedState, terrainAnalysis.resetWorkspace]);
 
   const performProjectSelection = useCallback(async (
     targetId: string | null,
     options: { restore?: boolean; reload?: boolean; allowDiscard?: boolean; preserveAsTemporary?: boolean } = {},
   ) => {
     const { restore = false, reload = false, allowDiscard = false, preserveAsTemporary = false } = options;
-    if (projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations) {
+    if (projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations || comparisonWriteBusyRef.current) {
       setProjectActionError("Espera a que terminen las operaciones GIS antes de cambiar de proyecto.");
       return false;
     }
@@ -975,8 +1004,8 @@ export default function App() {
       const pending = projectCatalog.activeProjectId
         ? geometryPersistence.hasPendingFor(currentElements, projectCatalog.activeProjectId)
         : currentElements.length > 0;
-      if (pending) {
-        setProjectActionError("Hay cambios locales pendientes. Guárdalos, consérvalos como copia temporal o descártalos explícitamente antes de sustituir el mapa.");
+      if (pending || comparisonHasUnsavedRef.current) {
+        setProjectActionError("Hay cambios locales en las áreas o la comparación. Guárdalos, consérvalos como copia temporal o descártalos explícitamente antes de sustituir el espacio de trabajo.");
         return false;
       }
     }
@@ -1050,7 +1079,7 @@ export default function App() {
 
   const requestProjectSelection = (targetId: string | null, reload = false) => {
     if (projectCatalog.activeProjectId === targetId && !missingSavedProject && !reload) return;
-    if (projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations) {
+    if (projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations || comparisonWriteBusyRef.current) {
       setProjectActionError("Espera a que terminen las operaciones GIS antes de cambiar de proyecto.");
       return;
     }
@@ -1064,7 +1093,7 @@ export default function App() {
 
   const saveAndContinueProjectSwitch = async () => {
     const request = projectSwitchRequestRef.current;
-    if (!request || projectSwitchSavingRef.current || projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations) return;
+    if (!request || projectSwitchSavingRef.current || projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations || comparisonWriteBusyRef.current) return;
     const destination = request.id;
     const source = projectCatalog.activeProjectId ?? destination;
     if (!source) return;
@@ -1095,6 +1124,14 @@ export default function App() {
       if (remaining.length > 0) {
         throw new Error(`El mapa cambió durante el guardado. Revisa ${remaining.length} elemento(s) pendiente(s) y vuelve a guardar antes de cambiar de proyecto.`);
       }
+      if (comparisonHasUnsavedRef.current) {
+        const savedComparison = comparisonSaveActionRef.current ? await comparisonSaveActionRef.current() : false;
+        if (!savedComparison) {
+          throw new Error("Las áreas se guardaron, pero la comparación no se confirmó. Revisa la previsualización y guarda la matriz antes de cambiar de proyecto.");
+        }
+        setComparisonUnsavedState(false);
+        setComparisonWriteBusyState(false);
+      }
       const complete = await performProjectSelection(destination, { reload: request.reload });
       if (complete && projectSwitchRequestRef.current === request) updateProjectSwitchRequest(null);
     } catch (error) {
@@ -1109,7 +1146,7 @@ export default function App() {
 
   const continueProjectSwitchTemporarily = () => {
     const request = projectSwitchRequestRef.current;
-    if (!request || request.id !== null || projectSwitchSavingRef.current || projectLoadBusyRef.current) return;
+    if (!request || request.id !== null || projectSwitchSavingRef.current || projectLoadBusyRef.current || comparisonWriteBusyRef.current) return;
     void performProjectSelection(null, { preserveAsTemporary: true }).then((complete) => {
       if (complete && projectSwitchRequestRef.current === request) updateProjectSwitchRequest(null);
     });
@@ -1117,7 +1154,7 @@ export default function App() {
 
   const discardAndContinueProjectSwitch = () => {
     const request = projectSwitchRequestRef.current;
-    if (!request || projectSwitchSavingRef.current || projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations) return;
+    if (!request || projectSwitchSavingRef.current || projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations || comparisonWriteBusyRef.current) return;
     const target = request.id;
     if (target === null) {
       projectReadControllerRef.current?.abort();
@@ -1138,7 +1175,7 @@ export default function App() {
   };
 
   const cancelProjectSwitch = () => {
-    if (projectSwitchSavingRef.current || projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations) return;
+    if (projectSwitchSavingRef.current || projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations || comparisonWriteBusyRef.current) return;
     updateProjectSwitchRequest(null);
     setProjectActionError(null);
   };
@@ -1163,14 +1200,14 @@ export default function App() {
     const hasUnsaved = projectCatalog.activeProjectId
       ? geometryPersistence.hasPendingFor(drawingTools.elements, projectCatalog.activeProjectId)
       : drawingTools.elements.length > 0;
-    if (!hasUnsaved) return;
+    if (!hasUnsaved && !comparisonHasUnsaved) return;
     const warn = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = "";
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [drawingTools.elements, geometryPersistence.hasPendingFor, projectCatalog.activeProjectId]);
+  }, [comparisonHasUnsaved, drawingTools.elements, geometryPersistence.hasPendingFor, projectCatalog.activeProjectId]);
 
   const createGISProject = async (name: string, description: string) => {
     const project = await projectCatalog.create({ name, description: description || null });
@@ -2130,7 +2167,10 @@ export default function App() {
           && !projectLoadBusy}
         closeBlocked={projectSwitchSaving || projectLoadBusy}
       />
-      {comparisonOpen && <ObjectiveAreaComparison
+      <ObjectiveAreaComparison
+        open={comparisonOpen}
+        projectId={projectCatalog.activeProjectId}
+        areaPersistence={objectiveAreaPersistence}
         areas={areaElements}
         analyses={terrainAnalysis.analyses}
         batchState={terrainAnalysis.batchState}
@@ -2139,6 +2179,9 @@ export default function App() {
         selectedCriterionIds={comparisonCriterionIds}
         onSelectedCriterionIdsChange={setComparisonCriterionIds}
         onClose={() => setComparisonOpen(false)}
+        onUnsavedChange={setComparisonUnsavedState}
+        onBusyChange={setComparisonWriteBusyState}
+        onRegisterSaveHandler={registerComparisonSaveAction}
         onOpenArea={(areaId) => {
           setComparisonOpen(false);
           openAreaDetails(areaId);
@@ -2154,7 +2197,7 @@ export default function App() {
           );
         }}
         onStopCalculation={terrainAnalysis.stopAnalysisBatch}
-      />}
+      />
       {isolatedTerrainTarget && isolatedTerrainTargetIsCurrent && isolatedTerrainArea?.geometryInfo?.kind === "Area" && isolatedTerrainArea.geoJsonGeometry && (
         <Suspense fallback={(
           <div className="isolated-terrain-backdrop" data-theme={theme} role="status">
@@ -2176,10 +2219,11 @@ export default function App() {
           ? null
           : projectCatalog.projects.find((project) => project.id === projectSwitchRequest.id)?.name ?? "proyecto seleccionado"}
         currentName={projectCatalog.projects.find((project) => project.id === projectCatalog.activeProjectId)?.name ?? null}
-        hasUnsaved={projectCatalog.activeProjectId
+        hasUnsaved={comparisonHasUnsaved || (projectCatalog.activeProjectId
           ? geometryPersistence.hasPendingFor(drawingTools.elements, projectCatalog.activeProjectId)
-          : drawingTools.elements.length > 0}
-        saving={projectSwitchSaving || projectLoadBusy}
+          : drawingTools.elements.length > 0)}
+        hasUnsavedComparison={comparisonHasUnsaved}
+        saving={projectSwitchSaving || projectLoadBusy || comparisonWriteBusy}
         error={projectActionError}
         onSaveAndContinue={() => { void saveAndContinueProjectSwitch(); }}
         onContinueTemporary={continueProjectSwitchTemporarily}

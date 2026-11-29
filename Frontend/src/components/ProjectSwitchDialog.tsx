@@ -6,6 +6,7 @@ type ProjectSwitchDialogProps = {
   targetName: string | null;
   currentName: string | null;
   hasUnsaved: boolean;
+  hasUnsavedComparison?: boolean;
   saving: boolean;
   error: string | null;
   onSaveAndContinue: () => void;
@@ -14,7 +15,7 @@ type ProjectSwitchDialogProps = {
   onCancel: () => void;
 };
 
-export function ProjectSwitchDialog({ targetName, currentName, hasUnsaved, saving, error, onSaveAndContinue, onContinueTemporary, onDiscard, onCancel }: ProjectSwitchDialogProps) {
+export function ProjectSwitchDialog({ targetName, currentName, hasUnsaved, hasUnsavedComparison = false, saving, error, onSaveAndContinue, onContinueTemporary, onDiscard, onCancel }: ProjectSwitchDialogProps) {
   useEffect(() => {
     if (saving) return;
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -44,11 +45,12 @@ export function ProjectSwitchDialog({ targetName, currentName, hasUnsaved, savin
               ? `Se abrirá «${targetName}». Los elementos dibujados en el espacio temporal no están guardados y solo pasarán al proyecto si eliges guardarlos allí.`
               : "El mapa ya está en modo temporal. Puedes mantener estos elementos locales o descartarlos para vaciar el espacio de trabajo."}
           {hasUnsaved ? " Hay cambios locales sin guardar." : ""}
+          {hasUnsavedComparison ? " También hay selección, criterios o una previsualización de comparación sin guardar." : ""}
         </p>
         {error && <p className="project-switch-dialog__error" role="alert">{error}</p>}
         <div className="project-switch-dialog__actions">
-          {(currentName || targetName) && <Button variant="outline" disabled={saving} onClick={onSaveAndContinue}><Save size={14} /> {saving ? "Guardando…" : currentName ? "Guardar cambios del proyecto actual y continuar" : `Guardar elementos temporales en «${targetName}»`}</Button>}
-          {!targetName && currentName && <Button variant="outline" disabled={saving} onClick={onContinueTemporary}><Cloud size={14} /> Conservar copia temporal desvinculada</Button>}
+          {(currentName || targetName) && <Button variant="outline" disabled={saving} onClick={onSaveAndContinue}><Save size={14} /> {saving ? "Guardando…" : currentName ? hasUnsavedComparison ? "Guardar áreas y comparación y continuar" : "Guardar cambios del proyecto actual y continuar" : `Guardar elementos temporales en «${targetName}»`}</Button>}
+          {!targetName && currentName && <Button variant="outline" disabled={saving} onClick={onContinueTemporary}><Cloud size={14} /> {hasUnsavedComparison ? "Conservar el mapa y descartar la comparación sin guardar" : "Conservar copia temporal desvinculada"}</Button>}
           <Button variant="ghost" disabled={saving} onClick={onDiscard}><FolderOpen size={14} /> {currentName ? "Descartar cambios locales y continuar" : targetName ? "Descartar la copia temporal y abrir" : "Vaciar el espacio temporal"}</Button>
           <Button variant="ghost" disabled={saving} onClick={onCancel}>Cancelar</Button>
         </div>

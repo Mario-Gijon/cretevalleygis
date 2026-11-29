@@ -78,6 +78,13 @@ class ObjectiveCriteriaTests(unittest.TestCase):
             "criteria": ["geometry-area-ha"],
         })
         self.assertEqual(request.alternatives[0].geometry_revision, 1)
+        explicit_none = ObjectiveComparisonRequest.model_validate({
+            "alternatives": [{"geometry_id": geometry_id, "geometry_revision": 1, "analysis_selection": "none"}],
+            "criteria": ["elevation-minimum-m"],
+            "expected_content_fingerprint": "a" * 64,
+        })
+        self.assertEqual(explicit_none.alternatives[0].analysis_selection, "none")
+        self.assertEqual(explicit_none.expected_content_fingerprint, "a" * 64)
         invalid_inputs = [
             {"alternatives": [
                 {"geometry_id": geometry_id, "geometry_revision": 1},
@@ -87,6 +94,9 @@ class ObjectiveCriteriaTests(unittest.TestCase):
             {"alternatives": [{"geometry_id": geometry_id, "geometry_revision": 1}], "criteria": ["geometry-area-ha"], "values": [99]},
             {"alternatives": [{"geometry_id": geometry_id, "geometry_revision": True}], "criteria": ["geometry-area-ha"]},
             {"alternatives": [{"geometry_id": geometry_id, "geometry_revision": 1}], "criteria": ["geometry-area-ha", "geometry-area-ha"]},
+            {"alternatives": [{"geometry_id": geometry_id, "geometry_revision": 1, "analysis_id": "33333333-3333-4333-8333-333333333333", "analysis_selection": "none"}], "criteria": ["geometry-area-ha"]},
+            {"alternatives": [{"geometry_id": geometry_id, "geometry_revision": 1}], "criteria": ["geometry-area-ha"], "expected_content_fingerprint": "not-a-sha"},
+            {"alternatives": [{"geometry_id": geometry_id, "geometry_revision": 1, "analysis_selection": "latest"}], "criteria": ["geometry-area-ha"]},
         ]
         for payload in invalid_inputs:
             with self.subTest(payload=payload), self.assertRaises(ValidationError):
