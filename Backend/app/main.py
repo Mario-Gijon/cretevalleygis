@@ -513,8 +513,8 @@ app = FastAPI(
     version="0.1.0",
     description=(
         "Local GIS API for terrain preparation and analysis, plus optional PostGIS persistence "
-        "for projects, GeoJSON geometries, immutable analysis results, and server-calculated objective comparison drafts. "
-        "Objective comparison persistence is currently exposed as a backend API and is not integrated into the frontend workflow."
+        "for projects, GeoJSON geometries, immutable analysis results, server-calculated objective comparison drafts, "
+        "and immutable comparison publications."
     ),
     lifespan=lifespan,
 )

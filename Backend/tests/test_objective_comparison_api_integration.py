@@ -114,8 +114,8 @@ class ObjectiveComparisonApiIntegrationTests(unittest.TestCase):
 
         status, _, catalog = http_request("GET", "/api/objective-criteria")
         self.assertEqual(status, 200)
-        self.assertEqual(len(catalog["criteria"]), 21)
-        self.assertEqual(len(set(item["id"] for item in catalog["criteria"])), 21)
+        self.assertGreaterEqual(len(catalog["criteria"]), 1)
+        self.assertEqual(len(set(item["id"] for item in catalog["criteria"])), len(catalog["criteria"]))
 
         comparison_path = f"/api/projects/{project_id}/objective-comparison"
         missing_status, _, _ = http_request("GET", comparison_path)
@@ -223,7 +223,7 @@ class ObjectiveComparisonApiIntegrationTests(unittest.TestCase):
             **payload,
             "alternatives": [payload["alternatives"][0], {"geometry_id": geometry_b_id, "geometry_revision": 2}],
         }
-        refresh_status, _, refresh = http_request("PUT", comparison_path, refreshed, {"If-Match": '"2"'})
+        refresh_status, refresh_headers, refresh = http_request("PUT", comparison_path, refreshed, {"If-Match": '"2"'})
         self.assertEqual(refresh_status, 200, refresh)
         self.assertIsNone(refresh["alternatives"][1]["analysis_id"])
         self.assertEqual(refresh["alternatives"][1]["cells"][0]["status"], "available")
@@ -235,6 +235,109 @@ class ObjectiveComparisonApiIntegrationTests(unittest.TestCase):
         self.geometries.pop(1)
         _, _, after_delete = http_request("GET", comparison_path)
         self.assertEqual(after_delete["validity"]["geometries"][geometry_b_id]["state"], "missing")
+
+        publications_path = f"{comparison_path}/publications"
+        stale_publication_status, _, _ = http_request("POST", publications_path, headers={"If-Match": '"2"'})
+        self.assertEqual(stale_publication_status, 412)
+        publication_status, publication_headers, created_publication = http_request(
+            "POST", publications_path, headers={"If-Match": refresh_headers["ETag"]}
+        )
+        self.assertEqual(publication_status, 201, created_publication)
+        publication_id = created_publication["id"]
+        self._record_publication_fixture(publication_id)
+        self.assertEqual(publication_headers["Location"], f"/api/objective-comparison-publications/{publication_id}")
+        self.assertEqual(created_publication["source"]["project_id"], project_id)
+        self.assertEqual(created_publication["source"]["comparison_version"], 3)
+        self.assertEqual(created_publication["comparison"]["content_fingerprint"], refresh["content_fingerprint"])
+        self.assertEqual([item["id"] for item in created_publication["criteria"]], criteria)
+        self.assertTrue(created_publication["completeness"]["partial"])
+        self.assertGreater(created_publication["completeness"]["null_value_count"], 0)
+        historical_b = next(item for item in created_publication["comparison"]["alternatives"] if item["geometry_id"] == geometry_b_id)
+        self.assertEqual(historical_b["geometry_snapshot"], edited)
+        self.assertEqual(created_publication["freshness_at_publication"]["geometries"][1]["state"], "missing")
+        archived_analyses = created_publication["analyses"]
+        self.assertEqual(len(archived_analyses), 1)
+        self.assertEqual(archived_analyses[0]["availability"], "available")
+        self.assertIn("result_payload", archived_analyses[0])
+        self.assertIn("provenance", archived_analyses[0])
+
+        list_status, _, publication_list = http_request("GET", publications_path)
+        self.assertEqual(list_status, 200)
+        self.assertEqual(publication_list["items"][0]["id"], publication_id)
+        detail_path = f"/api/objective-comparison-publications/{publication_id}"
+        detail_status, _, recovered_publication = http_request("GET", detail_path)
+        self.assertEqual(detail_status, 200)
+        self.assertEqual(recovered_publication, created_publication)
+        self.assertEqual(http_request("PATCH", detail_path, {"comparison": {}})[0], 405)
+        self.assertEqual(http_request("PUT", detail_path, {"comparison": {}})[0], 405)
+        self.assertEqual(http_request("DELETE", detail_path)[0], 405)
+
+        changed_geometry_a = {
+            "type": "Polygon",
+            "coordinates": [[
+                [24.721, 35.18], [24.736, 35.18], [24.736, 35.195], [24.721, 35.195], [24.721, 35.18],
+            ]],
+        }
+        geometry_a_path, _, geometry_a_etag = self.geometries[0]
+        edit_status, edit_headers, _ = http_request(
+            "PATCH", geometry_a_path, {"geometry": changed_geometry_a}, {"If-Match": geometry_a_etag}
+        )
+        self.assertEqual(edit_status, 200)
+        self.geometries[0] = (geometry_a_path, geometry_a_id, edit_headers["ETag"])
+        detail_after_edit = http_request("GET", detail_path)[2]
+        self.assertEqual(detail_after_edit, created_publication, "editing work geometry cannot alter a published snapshot")
+
+        for path, geometry_id, etag in reversed(self.geometries):
+            status, headers, _ = http_request("GET", path)
+            if status == 200:
+                http_request("DELETE", path, headers={"If-Match": headers["ETag"] or etag})
+        self.geometries.clear()
+        project_status, project_headers, _ = http_request("GET", f"/api/projects/{project_id}")
+        self.assertEqual(project_status, 200)
+        self.assertEqual(http_request("DELETE", f"/api/projects/{project_id}", headers={"If-Match": project_headers["ETag"]})[0], 204)
+        after_source_delete = http_request("GET", detail_path)
+        self.assertEqual(after_source_delete[0], 200)
+        self.assertEqual(after_source_delete[2], created_publication)
+        orphan_source_list = http_request("GET", publications_path)
+        self.assertEqual(orphan_source_list[0], 200)
+        self.assertEqual(orphan_source_list[2]["items"][0]["id"], publication_id)
+
+    def test_comparison_accepts_more_than_eight_alternatives(self) -> None:
+        for index in range(7):
+            longitude = 24.80 + index * 0.015
+            geometry = {
+                "type": "Polygon",
+                "coordinates": [[
+                    [longitude, 35.18], [longitude + 0.006, 35.18],
+                    [longitude + 0.006, 35.186], [longitude, 35.186], [longitude, 35.18],
+                ]],
+            }
+            self.create_geometry(f"Extra alternative {index + 1}", geometry)
+        alternatives = [
+            {"geometry_id": geometry["id"], "geometry_revision": geometry["geometry_revision"], "analysis_selection": "none"}
+            for geometry in [self.geometry_a_out, self.geometry_b_out, *[
+                {"id": geometry_id, "geometry_revision": 1} for _, geometry_id, _ in self.geometries[2:]
+            ]]
+        ]
+        comparison_path = f"/api/projects/{self.project['id']}/objective-comparison"
+        payload = {"alternatives": alternatives, "criteria": ["geometry-area-ha"]}
+        preview_status, _, preview = http_request("POST", f"{comparison_path}/preview", payload)
+        self.assertEqual(preview_status, 200, preview)
+        self.assertEqual(len(preview["alternatives"]), 9)
+        saved_status, headers, saved = http_request(
+            "PUT", comparison_path, {**payload, "expected_content_fingerprint": preview["content_fingerprint"]},
+            {"If-None-Match": "*"},
+        )
+        self.assertEqual(saved_status, 201, saved)
+        self.assertEqual(headers["ETag"], '"1"')
+        self.assertEqual(len(saved["selection"]["alternatives"]), 9)
+
+    def _record_publication_fixture(self, publication_id: str) -> None:
+        log_path = os.environ.get("GIS_TEST_PUBLICATION_FIXTURE_LOG")
+        if not log_path:
+            return
+        with open(log_path, "a", encoding="utf-8") as fixture_log:
+            fixture_log.write(json.dumps({"publication_id": publication_id, "project_id": self.project["id"]}) + "\n")
 
 
 if __name__ == "__main__":

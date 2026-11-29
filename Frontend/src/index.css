@@ -2252,6 +2252,7 @@ button {
   line-height: 1.4;
 }
 .comparison-persistent-area label { display: grid; gap: 3px; }
+.comparison-persistent-analysis-picker { display: grid; gap: 3px; }
 .comparison-persistent-area select {
   min-width: 0;
   min-height: 28px;
@@ -2262,6 +2263,81 @@ button {
   color: var(--text);
   font: inherit;
 }
+.comparison-use-latest {
+  justify-self: start;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--cv-blue);
+  font: inherit;
+  cursor: pointer;
+}
+.comparison-use-latest:disabled { opacity: .5; cursor: not-allowed; }
+
+.objective-publications {
+  display: grid;
+  flex: 0 0 auto;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.objective-publications__heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.objective-publications__heading h3 { margin: 0; font-size: 10px; }
+.objective-publications__heading p,
+.objective-publications__empty,
+.objective-publications__loading { margin: 3px 0 0; color: var(--muted); font-size: 8px; }
+.objective-publications__loading { display: inline-flex; align-items: center; gap: 5px; }
+.objective-publications__list {
+  display: grid;
+  max-height: 150px;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.objective-publications__list button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.objective-publications__list button[aria-pressed="true"] { border-color: var(--cv-blue); background: color-mix(in srgb, var(--surface), var(--cv-blue) 7%); }
+.objective-publications__list button > span:first-child { display: grid; min-width: 0; gap: 3px; }
+.objective-publications__list strong { font-size: 8px; }
+.objective-publications__list small,
+.objective-publications__list button > span:last-child { color: var(--muted); font-size: 7px; }
+.objective-publications__list button > span:last-child { flex: 0 0 auto; }
+.objective-publication-detail {
+  display: grid;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-soft);
+}
+.objective-publication-detail__meta { display: grid; gap: 3px; color: var(--muted); font-size: 8px; }
+.objective-publication-detail__meta strong { color: var(--text); }
+.objective-publication-detail__meta code { overflow-wrap: anywhere; color: var(--cv-blue); font-size: 7px; }
+.objective-publication-table-scroll { max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; }
+.objective-publication-table-scroll .objective-matrix-table { min-width: max-content; }
+.objective-publication-table-scroll .objective-matrix-table th,
+.objective-publication-table-scroll .objective-matrix-table td { font-size: 8px; }
+.objective-publication-null { color: var(--muted); font-style: italic; }
 
 .comparison-selected-order {
   display: grid;

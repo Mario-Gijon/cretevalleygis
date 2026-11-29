@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import {
   getObjectiveCriteria,
+  createObjectiveComparisonPublication,
+  getObjectiveComparisonPublication,
+  listObjectiveComparisonPublications,
   getSavedObjectiveComparison,
   ObjectiveComparisonApiError,
   previewObjectiveComparison,
@@ -173,6 +176,58 @@ mockFetch((url, init) => {
 const updated = await saveObjectiveComparison(projectId, request, parsedCatalog, created.comparison.etag, hash);
 assert.equal(updated.comparison.etag, '"2"');
 
+const publicationId = "66666666-6666-4666-8666-666666666666";
+const publication = {
+  id: publicationId,
+  created_at: timestamp,
+  content_fingerprint: hash,
+  publication_schema_version: "objective-comparison-publication-1.0",
+  source: {
+    project_id: projectId,
+    comparison_id: "55555555-5555-4555-8555-555555555555",
+    comparison_version: 1,
+    comparison_fingerprint: hash,
+    comparison_schema_version: "objective-comparison-1.0",
+    catalog_version: catalog.catalog_version,
+    comparison_created_at: timestamp,
+    comparison_updated_at: timestamp,
+  },
+  criteria: [
+    { id: "elevation-minimum-m", name: "Elevación mínima", description: "Mínimo", category: "elevation", unit: "m", dependencies: ["elevation"], method: "zonal", definition_version: "1" },
+    { id: "geometry-area-ha", name: "Superficie", description: "Área", category: "geometry", unit: "ha", dependencies: [], method: "geodesic", definition_version: "1" },
+  ],
+  comparison: makeComparison({ saved: true }),
+  analyses: [{ analysis_id: analysisUuid, availability: "available", result_payload: { result: { elevation: { statistics: { minimum: 12.5 } } } }, provenance: { source: "Copernicus DEM GLO-30 Public" } }],
+  freshness_at_publication: { geometries: [], analyses: [] },
+  completeness: { alternative_count: 2, criterion_count: 2, cell_count: 4, null_value_count: 1, analysis_count: 1, analysis_results_available: 1, analysis_results_unavailable: 0, partial: true },
+};
+mockFetch((url, init) => {
+  assert.equal(url, `/api/projects/${projectId}/objective-comparison/publications`);
+  assert.equal(init.method, "POST");
+  assert.equal(new Headers(init.headers).get("If-Match"), '"1"');
+  return json(publication, 201);
+});
+const createdPublication = await createObjectiveComparisonPublication(projectId, '"1"');
+assert.equal(createdPublication.id, publicationId);
+assert.equal(createdPublication.completeness.partial, true);
+assert.equal(createdPublication.comparison.alternatives[1].cells[1].value, null);
+assert.equal(createdPublication.criteria[0].unit, "m");
+
+mockFetch((url) => {
+  assert.equal(url, `/api/projects/${projectId}/objective-comparison/publications?limit=20&offset=0`);
+  return json({ items: [publication], limit: 20, offset: 0, has_more: false, next_offset: null });
+});
+const listedPublications = await listObjectiveComparisonPublications(projectId);
+assert.equal(listedPublications.items[0].id, publicationId);
+
+mockFetch((url) => {
+  assert.equal(url, `/api/objective-comparison-publications/${publicationId}`);
+  return json(publication);
+});
+const recoveredPublication = await getObjectiveComparisonPublication(publicationId);
+assert.equal(recoveredPublication.comparison.selection.alternatives.length, 2);
+assert.equal(recoveredPublication.analyses[0].availability, "available");
+
 mockFetch(() => json({ detail: "The comparison changed since it was read." }, 412));
 await assert.rejects(saveObjectiveComparison(projectId, request, parsedCatalog, '"1"', hash), (error) => error instanceof ObjectiveComparisonApiError && error.status === 412);
 mockFetch(() => json({ detail: { code: "preview_changed", message: "Changed", preview: makeComparison() } }, 409));
@@ -184,5 +239,23 @@ mockFetch(() => json({ detail: "Project not found." }, 404));
 await assert.rejects(getSavedObjectiveComparison(projectId, parsedCatalog), (error) => error instanceof ObjectiveComparisonApiError && error.code === "project_not_found");
 mockFetch(() => { throw new TypeError("socket closed after write"); });
 await assert.rejects(saveObjectiveComparison(projectId, request, parsedCatalog, null, hash), (error) => error instanceof ObjectiveComparisonApiError && error.outcomeUncertain);
+
+const wideCriteria = Array.from({ length: 22 }, (_, index) => ({
+  id: `test-criterion-${index + 1}`, name: `Criterio ${index + 1}`, description: "Prueba", category: "geometry",
+  unit: "u", dependencies: [], method: "fixture", definition_version: "1",
+}));
+const wideCatalog = { ...catalog, criteria: wideCriteria };
+const wideRequest = {
+  alternatives: Array.from({ length: 9 }, (_, index) => ({
+    geometry_id: `77777777-7777-4777-8777-${String(index + 1).padStart(12, "0")}`,
+    geometry_revision: 1,
+    analysis_selection: "none",
+  })),
+  criteria: wideCriteria.map((criterion) => criterion.id),
+};
+mockFetch((url) => url === "/api/objective-criteria" ? json(wideCatalog) : json({}));
+const wideParsedCatalog = await getObjectiveCriteria();
+await assert.rejects(previewObjectiveComparison(projectId, wideRequest, wideParsedCatalog), (error) => error instanceof ObjectiveComparisonApiError && error.code === "invalid_response");
+assert.equal(requests.length, 2, "the client sends more than eight alternatives and 21 catalog-backed criteria to the server without arbitrary count rejection");
 
 console.log("Objective comparison API checks passed.");

@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
@@ -26,11 +26,11 @@ from app.objective_criteria import (
 
 
 router = APIRouter(tags=["objective comparisons"])
-MAX_ALTERNATIVES = 8
-MAX_CRITERIA = 21
 MAX_GEOMETRY_BYTES = 512 * 1024
 MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
 MAX_RESPONSE_BYTES = 6 * 1024 * 1024
+# Bound matrix allocation independently from the number of definitions in the catalog.
+MAX_MATRIX_CELLS = 20_000
 ETAG_RE = re.compile(r'^"([1-9][0-9]*)"$')
 ANALYTIC_CATEGORIES = {"elevation", "slope", "aspect"}
 
@@ -53,8 +53,8 @@ class ObjectiveAlternative(BaseModel):
 
 class ObjectiveComparisonRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    alternatives: list[ObjectiveAlternative] = Field(min_length=1, max_length=MAX_ALTERNATIVES)
-    criteria: list[StrictStr] = Field(min_length=1, max_length=MAX_CRITERIA)
+    alternatives: list[ObjectiveAlternative] = Field(min_length=1)
+    criteria: list[StrictStr] = Field(min_length=1)
     # Optional for backward compatibility. New clients provide the content
     # digest of the matrix they reviewed; PUT checks it after recalculation.
     expected_content_fingerprint: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -296,6 +296,10 @@ async def _calculate(
     *,
     lock_geometries: bool,
 ) -> dict[str, Any]:
+    if len(payload.alternatives) * len(payload.criteria) > MAX_MATRIX_CELLS:
+        raise HTTPException(status_code=413, detail=(
+            f"The comparison exceeds the technical matrix limit of {MAX_MATRIX_CELLS} cells."
+        ))
     geometries = await _geometries(connection, project_id, payload.alternatives, lock=lock_geometries)
     needs_analyses = any(CRITERION_BY_ID[criterion_id].dependencies for criterion_id in payload.criteria)
     analyses_by_geometry = (
@@ -332,6 +336,7 @@ async def _calculate(
         "schema_version": "objective-comparison-1.0",
         "catalog_version": OBJECTIVE_CRITERIA_CATALOG_VERSION,
         "project_id": str(project_id),
+        "criteria": [CRITERION_BY_ID[criterion_id].as_dict() for criterion_id in payload.criteria],
         "selection": {
             "alternatives": [
                 {"geometry_id": item["geometry_id"], "geometry_revision": item["geometry_revision"],
@@ -386,6 +391,280 @@ async def preview_objective_comparison(
     body["content_fingerprint"] = _fingerprint(body)
     _assert_response_size(body)
     _set_response_headers(response)
+    return body
+
+
+def _json_document(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+def _publication_criteria(document: dict[str, Any]) -> list[dict[str, Any]]:
+    saved_definitions = document.get("criteria")
+    if isinstance(saved_definitions, list) and len(saved_definitions) == len(document["selection"]["criteria"]):
+        return saved_definitions
+    # Comparisons saved before this schema addition did not contain full
+    # definitions. Preserve every field that was stored and fill names only
+    # from an exactly matching current definition version.
+    by_id: dict[str, dict[str, Any]] = {}
+    for alternative in document.get("alternatives", []):
+        for cell in alternative.get("cells", []):
+            by_id.setdefault(cell["criterion_id"], cell)
+    result = []
+    for criterion_id in document["selection"]["criteria"]:
+        cell = by_id.get(criterion_id, {})
+        current = CRITERION_BY_ID.get(criterion_id)
+        if current and current.definition_version == cell.get("definition_version"):
+            result.append(current.as_dict())
+        else:
+            result.append({
+                "id": criterion_id,
+                "name": criterion_id,
+                "description": "Definición archivada no disponible en el catálogo actual.",
+                "category": "archived",
+                "unit": cell.get("unit", ""),
+                "dependencies": [],
+                "method": cell.get("provenance", {}).get("method", "unknown"),
+                "definition_version": cell.get("definition_version", "unknown"),
+                "definition_available": False,
+            })
+    return result
+
+
+async def _publication_analysis_snapshots(
+    connection: AsyncConnection,
+    document: dict[str, Any],
+) -> list[dict[str, Any]]:
+    selected: dict[str, dict[str, Any]] = {}
+    for alternative in document.get("alternatives", []):
+        analysis_id = alternative.get("analysis_id")
+        if analysis_id:
+            selected[analysis_id] = alternative
+    if not selected:
+        return []
+    ids = [UUID(value) for value in sorted(selected)]
+    cursor = await connection.execute(
+        "SELECT id, geometry_id, geometry_revision, analysis_type, analysis_job_id, "
+        "analysis_schema_version, analysis_algorithm_version, source, resolution_m, "
+        "horizontal_crs, data_status, result_payload, provenance, geometry_fingerprint, "
+        "result_fingerprint, calculated_at, created_at "
+        "FROM gis.geometry_analyses WHERE id = ANY(%s) ORDER BY id",
+        (ids,),
+    )
+    rows = {str(row["id"]): row for row in await cursor.fetchall()}
+    snapshots: list[dict[str, Any]] = []
+    for analysis_id in sorted(selected):
+        alternative = selected[analysis_id]
+        row = rows.get(analysis_id)
+        if row is None:
+            snapshots.append({
+                "analysis_id": analysis_id,
+                "geometry_id": alternative["geometry_id"],
+                "geometry_revision": alternative["geometry_revision"],
+                "availability": "unavailable_at_publication",
+                "result_fingerprint": alternative.get("analysis_result_fingerprint"),
+            })
+            continue
+        snapshots.append({
+            "analysis_id": analysis_id,
+            "geometry_id": str(row["geometry_id"]),
+            "geometry_revision": row["geometry_revision"],
+            "availability": "available",
+            "analysis_type": row["analysis_type"],
+            "analysis_job_id": row["analysis_job_id"],
+            "analysis_schema_version": row["analysis_schema_version"],
+            "analysis_algorithm_version": row["analysis_algorithm_version"],
+            "source": row["source"],
+            "resolution_m": row["resolution_m"],
+            "horizontal_crs": row["horizontal_crs"],
+            "data_status": row["data_status"],
+            "result_payload": _json_document(row["result_payload"]),
+            "provenance": _json_document(row["provenance"]),
+            "geometry_fingerprint": row["geometry_fingerprint"].strip(),
+            "result_fingerprint": row["result_fingerprint"].strip(),
+            "calculated_at": _iso(row["calculated_at"]),
+            "created_at": _iso(row["created_at"]),
+        })
+    return snapshots
+
+
+def _publication_freshness(document: dict[str, Any], geometry_rows: dict[UUID, dict[str, Any]], analysis_snapshots: list[dict[str, Any]]) -> dict[str, Any]:
+    geometry_states = []
+    for alternative in document.get("alternatives", []):
+        geometry_id = UUID(alternative["geometry_id"])
+        row = geometry_rows.get(geometry_id)
+        geometry_states.append({
+            "geometry_id": str(geometry_id),
+            "stored_revision": alternative["geometry_revision"],
+            "current_revision": row["geometry_revision"] if row else None,
+            "state": "missing" if row is None else (
+                "current" if row["geometry_revision"] == alternative["geometry_revision"] else "revision_changed"
+            ),
+        })
+    analyses = [{
+        "analysis_id": item["analysis_id"],
+        "availability": item["availability"],
+        "geometry_id": item["geometry_id"],
+        "geometry_revision": item["geometry_revision"],
+        "result_fingerprint": item.get("result_fingerprint"),
+    } for item in analysis_snapshots]
+    return {"geometries": geometry_states, "analyses": analyses}
+
+
+def _publication_summary(row: dict[str, Any]) -> dict[str, Any]:
+    payload = _json_document(row["publication_payload"])
+    return {
+        "id": str(row["id"]),
+        "created_at": _iso(row["created_at"]),
+        "content_fingerprint": row["content_fingerprint"].strip(),
+        "publication_schema_version": payload["publication_schema_version"],
+        "source": payload["source"],
+        "completeness": payload["completeness"],
+    }
+
+
+@router.post("/api/projects/{project_id}/objective-comparison/publications", status_code=status.HTTP_201_CREATED)
+async def create_objective_comparison_publication(
+    project_id: UUID,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    connection: AsyncConnection = Depends(get_database),
+) -> dict[str, Any]:
+    if if_match is None:
+        raise HTTPException(status_code=428, detail="If-Match with the saved comparison ETag is required.")
+    match = ETAG_RE.fullmatch(if_match)
+    if match is None:
+        raise HTTPException(status_code=400, detail="If-Match must contain the strong comparison ETag.")
+    try:
+        async with connection.transaction():
+            await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            project_cursor = await connection.execute(
+                "SELECT id FROM gis.projects WHERE id = %s FOR SHARE", (project_id,)
+            )
+            if await project_cursor.fetchone() is None:
+                raise HTTPException(status_code=404, detail="Project not found.")
+            cursor = await connection.execute(
+                "SELECT id, catalog_version, comparison_payload, content_fingerprint, version, created_at, updated_at "
+                "FROM gis.objective_comparisons WHERE project_id = %s FOR SHARE", (project_id,)
+            )
+            saved = await cursor.fetchone()
+            if saved is None:
+                raise HTTPException(status_code=404, detail="No objective comparison has been saved for this project.")
+            if int(match.group(1)) != saved["version"]:
+                raise HTTPException(status_code=412, detail="The comparison changed since it was read.")
+            document = _json_document(saved["comparison_payload"])
+            document = {**document, "content_fingerprint": saved["content_fingerprint"].strip()}
+            geometry_ids = [UUID(item["geometry_id"]) for item in document["selection"]["alternatives"]]
+            geometry_cursor = await connection.execute(
+                "SELECT id, geometry_revision FROM gis.geometries WHERE project_id = %s AND id = ANY(%s)",
+                (project_id, geometry_ids),
+            )
+            geometry_rows = {row["id"]: row for row in await geometry_cursor.fetchall()}
+            analyses = await _publication_analysis_snapshots(connection, document)
+            cells = [cell for alternative in document["alternatives"] for cell in alternative["cells"]]
+            partial_cells = sum(cell.get("value") is None for cell in cells)
+            completeness = {
+                "alternative_count": len(document["alternatives"]),
+                "criterion_count": len(document["selection"]["criteria"]),
+                "cell_count": len(cells),
+                "null_value_count": partial_cells,
+                "analysis_count": len(analyses),
+                "analysis_results_available": sum(item["availability"] == "available" for item in analyses),
+                "analysis_results_unavailable": sum(item["availability"] != "available" for item in analyses),
+                "partial": any(cell.get("value") is None or cell.get("status") != "available" for cell in cells)
+                or any(item["availability"] != "available" for item in analyses),
+            }
+            publication_payload = {
+                "publication_schema_version": "objective-comparison-publication-1.0",
+                "source": {
+                    "project_id": str(project_id),
+                    "comparison_id": str(saved["id"]),
+                    "comparison_version": saved["version"],
+                    "comparison_fingerprint": saved["content_fingerprint"].strip(),
+                    "comparison_schema_version": document.get("schema_version"),
+                    "catalog_version": saved["catalog_version"],
+                    "comparison_created_at": _iso(saved["created_at"]),
+                    "comparison_updated_at": _iso(saved["updated_at"]),
+                },
+                "criteria": _publication_criteria(document),
+                "comparison": document,
+                "analyses": analyses,
+                "freshness_at_publication": _publication_freshness(document, geometry_rows, analyses),
+                "completeness": completeness,
+            }
+            _assert_response_size(publication_payload)
+            fingerprint = _fingerprint(publication_payload)
+            publication_id = uuid4()
+            insert = await connection.execute(
+                "INSERT INTO gis.objective_comparison_publications "
+                "(id, source_project_id, source_comparison_id, source_comparison_version, content_fingerprint, publication_payload) "
+                "VALUES (%s, %s, %s, %s, %s, %s) RETURNING created_at",
+                (publication_id, project_id, saved["id"], saved["version"], fingerprint, Jsonb(publication_payload)),
+            )
+            created_at = _iso((await insert.fetchone())["created_at"])
+            body = {"id": str(publication_id), "created_at": created_at,
+                    "content_fingerprint": fingerprint, **publication_payload}
+            # Check the complete response before committing the append-only row.
+            _assert_response_size(body)
+    except HTTPException:
+        raise
+    except psycopg.Error as error:
+        raise _database_error(error) from error
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["ETag"] = f'"{publication_id}"'
+    response.headers["Location"] = f"/api/objective-comparison-publications/{publication_id}"
+    return body
+
+
+@router.get("/api/projects/{project_id}/objective-comparison/publications")
+async def list_objective_comparison_publications(
+    project_id: UUID,
+    response: Response,
+    limit: int = 20,
+    offset: int = 0,
+    connection: AsyncConnection = Depends(get_database),
+) -> dict[str, Any]:
+    if not 1 <= limit <= 100 or offset < 0:
+        raise HTTPException(status_code=422, detail="Publication pagination is out of range.")
+    try:
+        cursor = await connection.execute(
+            "SELECT id, created_at, content_fingerprint, publication_payload "
+            "FROM gis.objective_comparison_publications WHERE source_project_id = %s "
+            "ORDER BY created_at DESC, id DESC OFFSET %s LIMIT %s",
+            (project_id, offset, limit + 1),
+        )
+        rows = await cursor.fetchall()
+    except psycopg.Error as error:
+        raise _database_error(error) from error
+    has_more = len(rows) > limit
+    items = [_publication_summary(row) for row in rows[:limit]]
+    body = {"items": items, "limit": limit, "offset": offset, "has_more": has_more,
+            "next_offset": offset + limit if has_more else None}
+    response.headers["Cache-Control"] = "no-store"
+    return body
+
+
+@router.get("/api/objective-comparison-publications/{publication_id}")
+async def get_objective_comparison_publication(
+    publication_id: UUID,
+    response: Response,
+    connection: AsyncConnection = Depends(get_database),
+) -> dict[str, Any]:
+    try:
+        cursor = await connection.execute(
+            "SELECT id, created_at, content_fingerprint, publication_payload "
+            "FROM gis.objective_comparison_publications WHERE id = %s", (publication_id,)
+        )
+        row = await cursor.fetchone()
+    except psycopg.Error as error:
+        raise _database_error(error) from error
+    if row is None:
+        raise HTTPException(status_code=404, detail="Publication not found.")
+    body = {"id": str(row["id"]), "created_at": _iso(row["created_at"]),
+            "content_fingerprint": row["content_fingerprint"].strip(),
+            **_json_document(row["publication_payload"])}
+    _assert_response_size(body)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["ETag"] = f'"{row["id"]}"'
     return body
 
 

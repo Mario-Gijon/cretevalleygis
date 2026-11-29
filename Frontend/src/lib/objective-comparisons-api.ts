@@ -3,11 +3,11 @@ import { validateGeoJSONGeometry } from "./projects-api.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA_RE = /^[0-9a-f]{64}$/;
-const MAX_ALTERNATIVES = 8;
-const MAX_CRITERIA = 21;
 const MAX_GEOMETRY_BYTES = 512 * 1024;
 const MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024;
 const MAX_RESPONSE_BYTES = 6 * 1024 * 1024;
+const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
+export const OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS = 20_000;
 
 export type ObjectiveCatalogCategory = { id: string; name: string };
 export type ObjectiveCatalogCriterion = {
@@ -102,6 +102,43 @@ export type SavedObjectiveComparison = ObjectiveComparison & {
   etag: string;
 };
 
+export type ObjectiveComparisonPublicationSummary = {
+  id: string;
+  created_at: string;
+  content_fingerprint: string;
+  publication_schema_version: string;
+  source: {
+    project_id: string;
+    comparison_id: string;
+    comparison_version: number;
+    comparison_fingerprint: string;
+    comparison_schema_version: string;
+    catalog_version: string;
+    comparison_created_at: string;
+    comparison_updated_at: string;
+  };
+  completeness: {
+    alternative_count: number;
+    criterion_count: number;
+    cell_count: number;
+    null_value_count: number;
+    analysis_count: number;
+    analysis_results_available: number;
+    analysis_results_unavailable: number;
+    partial: boolean;
+  };
+};
+
+export type ObjectiveComparisonPublication = ObjectiveComparisonPublicationSummary & {
+  criteria: Array<ObjectiveCatalogCriterion & { definition_available?: boolean }>;
+  comparison: ObjectiveComparison;
+  analyses: Array<Record<string, unknown>>;
+  freshness_at_publication: {
+    geometries: Array<Record<string, unknown>>;
+    analyses: Array<Record<string, unknown>>;
+  };
+};
+
 export class ObjectiveComparisonApiError extends Error {
   readonly status: number | null;
   readonly code: string;
@@ -163,7 +200,7 @@ function parseCatalog(value: unknown): ObjectiveCriteriaCatalog {
     }
     return item as unknown as ObjectiveCatalogCriterion;
   });
-  if (new Set(criteria.map((item) => item.id)).size !== criteria.length || criteria.length > MAX_CRITERIA) fail("El catálogo contiene identificadores duplicados o supera el límite admitido.");
+  if (new Set(criteria.map((item) => item.id)).size !== criteria.length) fail("El catálogo contiene identificadores duplicados.");
   return { catalog_version: value.catalog_version, categories, criteria };
 }
 
@@ -273,10 +310,11 @@ function parseComparison(value: unknown, expectedProjectId: string, expectedSele
     || !isRecord(value.selection) || !Array.isArray(value.selection.alternatives)
     || !Array.isArray(value.selection.criteria) || !Array.isArray(value.alternatives)) fail("La respuesta de comparación pertenece a otro proyecto o está incompleta.");
   const selectedCriteria = value.selection.criteria;
-  if (!selectedCriteria.every((id) => typeof id === "string") || selectedCriteria.length < 1 || selectedCriteria.length > MAX_CRITERIA
+  if (!selectedCriteria.every((id) => typeof id === "string") || selectedCriteria.length < 1
     || new Set(selectedCriteria).size !== selectedCriteria.length) fail("La selección de criterios de la matriz es inválida.");
   const selections = value.selection.alternatives;
-  if (selections.length < 1 || selections.length > MAX_ALTERNATIVES || value.alternatives.length !== selections.length) fail("La matriz supera los límites de alternativas.");
+  if (selections.length < 1 || value.alternatives.length !== selections.length
+    || selections.length * selectedCriteria.length > OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS) fail("La matriz supera el límite técnico de celdas.");
   const selectionIds = new Set<string>();
   const alternatives = value.alternatives.map((item, index) => {
     const selection = selections[index];
@@ -403,9 +441,9 @@ export async function getObjectiveCriteria(signal?: AbortSignal): Promise<Object
 
 function validateRequest(projectId: string, input: ObjectiveComparisonRequest, catalog: ObjectiveCriteriaCatalog): ObjectiveComparisonRequest {
   assertUuid(projectId, "El proyecto");
-  if (!input.alternatives.length || input.alternatives.length > MAX_ALTERNATIVES || input.criteria.length < 1 || input.criteria.length > MAX_CRITERIA
+  if (!input.alternatives.length || input.criteria.length < 1 || input.alternatives.length * input.criteria.length > OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS
     || new Set(input.alternatives.map((item) => item.geometry_id)).size !== input.alternatives.length
-    || new Set(input.criteria).size !== input.criteria.length) throw new ObjectiveComparisonApiError("La selección supera los límites o contiene duplicados.", 422, "invalid_selection");
+    || new Set(input.criteria).size !== input.criteria.length) throw new ObjectiveComparisonApiError("La selección supera el límite técnico de la matriz o contiene duplicados.", 422, "invalid_selection");
   for (const item of input.alternatives) {
     assertUuid(item.geometry_id, "La alternativa");
     assertRevision(item.geometry_revision, "La revisión");
@@ -414,7 +452,64 @@ function validateRequest(projectId: string, input: ObjectiveComparisonRequest, c
   }
   const ids = new Set(catalog.criteria.map((item) => item.id));
   if (input.criteria.some((id) => !ids.has(id))) throw new ObjectiveComparisonApiError("La selección incluye criterios que ya no existen en el catálogo actual.", 422, "unknown_criterion");
+  if (new TextEncoder().encode(JSON.stringify(input)).byteLength > MAX_REQUEST_BYTES) throw new ObjectiveComparisonApiError("La selección supera el tamaño técnico máximo de solicitud.", 413, "request_too_large");
   return input;
+}
+
+function parsePublicationSummary(value: unknown): ObjectiveComparisonPublicationSummary {
+  if (!isRecord(value) || typeof value.id !== "string" || typeof value.created_at !== "string"
+    || !Number.isFinite(Date.parse(value.created_at)) || typeof value.publication_schema_version !== "string"
+    || !isRecord(value.source) || !isRecord(value.completeness)) fail("La publicación devuelta está incompleta.");
+  assertUuid(value.id, "La publicación");
+  assertSha(value.content_fingerprint, "La huella de publicación");
+  const source = value.source;
+  assertUuid(source.project_id, "El proyecto de origen");
+  assertUuid(source.comparison_id, "La comparación de origen");
+  assertRevision(source.comparison_version, "La versión de comparación");
+  assertSha(source.comparison_fingerprint, "La huella de comparación de origen");
+  for (const field of ["comparison_schema_version", "catalog_version", "comparison_created_at", "comparison_updated_at"]) {
+    if (typeof source[field] !== "string" || !source[field]) fail("La publicación no conserva las referencias de origen.");
+  }
+  for (const field of ["alternative_count", "criterion_count", "cell_count", "null_value_count", "analysis_count", "analysis_results_available", "analysis_results_unavailable"]) {
+    if (!Number.isSafeInteger(value.completeness[field]) || Number(value.completeness[field]) < 0) fail("El resumen de integridad de publicación no es válido.");
+  }
+  if (typeof value.completeness.partial !== "boolean") fail("El estado parcial de la publicación no es válido.");
+  return value as unknown as ObjectiveComparisonPublicationSummary;
+}
+
+function parsePublication(value: unknown): ObjectiveComparisonPublication {
+  if (!isRecord(value) || new TextEncoder().encode(JSON.stringify(value)).byteLength > MAX_RESPONSE_BYTES
+    || !Array.isArray(value.criteria) || !Array.isArray(value.analyses) || !isRecord(value.comparison)
+    || !isRecord(value.freshness_at_publication) || !Array.isArray(value.freshness_at_publication.geometries)
+    || !Array.isArray(value.freshness_at_publication.analyses)) fail("La instantánea de publicación supera el límite o está incompleta.");
+  const summary = parsePublicationSummary(value);
+  const comparison = parseComparison(value.comparison, summary.source.project_id);
+  if (comparison.content_fingerprint !== summary.source.comparison_fingerprint) fail("La publicación no coincide con la huella de su comparación de origen.");
+  const criteria = value.criteria.map((item) => {
+    if (!isRecord(item) || typeof item.id !== "string" || !item.id || typeof item.name !== "string"
+      || typeof item.description !== "string" || typeof item.category !== "string" || typeof item.unit !== "string"
+      || typeof item.method !== "string" || typeof item.definition_version !== "string"
+      || !Array.isArray(item.dependencies) || !item.dependencies.every((dependency) => typeof dependency === "string")) {
+      fail("La publicación contiene definiciones de criterio incompletas.");
+    }
+    if (item.definition_available !== undefined && typeof item.definition_available !== "boolean") fail("La disponibilidad de una definición archivada no es válida.");
+    return item as unknown as ObjectiveCatalogCriterion & { definition_available?: boolean };
+  });
+  if (criteria.length !== comparison.selection.criteria.length
+    || criteria.some((criterion, index) => criterion.id !== comparison.selection.criteria[index])) fail("La publicación no conserva el orden de criterios.");
+  const analyses = value.analyses.map((item) => {
+    if (!isRecord(item)) fail("Una instantánea analítica de publicación no es válida.");
+    assertUuid(item.analysis_id, "El UUID de análisis publicado");
+    if (typeof item.availability !== "string" || !["available", "unavailable_at_publication"].includes(item.availability)) fail("La disponibilidad de un análisis publicado no es válida.");
+    return item;
+  });
+  return {
+    ...summary,
+    criteria,
+    comparison,
+    analyses,
+    freshness_at_publication: value.freshness_at_publication as ObjectiveComparisonPublication["freshness_at_publication"],
+  };
 }
 
 export async function previewObjectiveComparison(
@@ -480,4 +575,41 @@ export async function saveObjectiveComparison(
     validity: parsed.validity,
   };
   return { comparison: saved, created: response.status === 201 };
+}
+
+export async function createObjectiveComparisonPublication(
+  projectId: string,
+  etag: string,
+  signal?: AbortSignal,
+): Promise<ObjectiveComparisonPublication> {
+  assertUuid(projectId, "El proyecto");
+  if (!etag || etag.startsWith("W/") || !/^"[1-9][0-9]*"$/.test(etag)) throw new ObjectiveComparisonApiError("El ETag de la comparación no es válido.", 400, "invalid_etag");
+  const { body } = await request(`${projectPath(projectId)}/publications`, {
+    method: "POST", headers: { "If-Match": etag }, signal,
+  }, true);
+  return parsePublication(body);
+}
+
+export async function listObjectiveComparisonPublications(
+  projectId: string,
+  options: { limit?: number; offset?: number; signal?: AbortSignal } = {},
+): Promise<{ items: ObjectiveComparisonPublicationSummary[]; limit: number; offset: number; has_more: boolean; next_offset: number | null }> {
+  assertUuid(projectId, "El proyecto");
+  const limit = options.limit ?? 20;
+  const offset = options.offset ?? 0;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100 || !Number.isSafeInteger(offset) || offset < 0) throw new ObjectiveComparisonApiError("La paginación de publicaciones no es válida.", 422, "invalid_pagination");
+  const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+  const { body } = await request(`${projectPath(projectId)}/publications?${query}`, { signal: options.signal });
+  if (!isRecord(body) || !Array.isArray(body.items) || body.limit !== limit || body.offset !== offset
+    || typeof body.has_more !== "boolean" || !(body.next_offset === null || Number.isSafeInteger(body.next_offset))) fail("El listado de publicaciones está incompleto.");
+  return { items: body.items.map(parsePublicationSummary), limit, offset, has_more: body.has_more, next_offset: body.next_offset as number | null };
+}
+
+export async function getObjectiveComparisonPublication(
+  publicationId: string,
+  signal?: AbortSignal,
+): Promise<ObjectiveComparisonPublication> {
+  assertUuid(publicationId, "La publicación");
+  const { body } = await request(`/api/objective-comparison-publications/${encodeURIComponent(publicationId)}`, { signal });
+  return parsePublication(body);
 }

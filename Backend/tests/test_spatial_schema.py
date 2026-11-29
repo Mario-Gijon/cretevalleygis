@@ -423,6 +423,40 @@ class SpatialSchemaIntegrationTests(unittest.TestCase):
             "SELECT count(*) FROM gis.objective_comparisons WHERE project_id = %s", (project_id,)
         ).fetchone()[0], 0)
 
+    def test_objective_comparison_publications_are_append_only_and_independent(self) -> None:
+        project_id, _, _ = self.create_project("Objective comparison publication")
+        publication_id = uuid4()
+        self.connection.execute(
+            "INSERT INTO gis.objective_comparison_publications "
+            "(id, source_project_id, source_comparison_id, source_comparison_version, content_fingerprint, publication_payload) "
+            "VALUES (%s, %s, %s, 1, %s, %s)",
+            (publication_id, project_id, uuid4(), "a" * 64, Jsonb({"publication_schema_version": "test"})),
+        )
+        privileges = self.connection.execute("""
+            SELECT pg_catalog.has_table_privilege(current_user, 'gis.objective_comparison_publications', 'SELECT'),
+                   pg_catalog.has_table_privilege(current_user, 'gis.objective_comparison_publications', 'INSERT'),
+                   pg_catalog.has_table_privilege(current_user, 'gis.objective_comparison_publications', 'UPDATE'),
+                   pg_catalog.has_table_privilege(current_user, 'gis.objective_comparison_publications', 'DELETE')
+        """).fetchone()
+        self.assertEqual(privileges, (True, True, False, False))
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            with self.connection.transaction():
+                self.connection.execute(
+                    "UPDATE gis.objective_comparison_publications SET publication_payload = '{}'::jsonb WHERE id = %s",
+                    (publication_id,),
+                )
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+            with self.connection.transaction():
+                self.connection.execute(
+                    "DELETE FROM gis.objective_comparison_publications WHERE id = %s", (publication_id,)
+                )
+        self.connection.execute("DELETE FROM gis.projects WHERE id = %s", (project_id,))
+        retained = self.connection.execute(
+            "SELECT source_project_id, publication_payload FROM gis.objective_comparison_publications WHERE id = %s",
+            (publication_id,),
+        ).fetchone()
+        self.assertEqual(retained, (project_id, {"publication_schema_version": "test"}))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, Check, Cloud, Database, Info, LoaderCircle, Play, RefreshCw, Save, Square, X } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, BookOpenCheck, Check, Cloud, Database, FilePlus2, Info, LoaderCircle, Play, RefreshCw, Save, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatTerrainAnalysisWarning } from "@/components/TerrainAnalysisPanel";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
@@ -15,15 +15,21 @@ import {
 } from "@/lib/objective-criteria";
 import {
   getObjectiveCriteria,
+  createObjectiveComparisonPublication,
+  getObjectiveComparisonPublication,
+  listObjectiveComparisonPublications,
   getSavedObjectiveComparison,
   ObjectiveComparisonApiError,
   previewObjectiveComparison,
   saveObjectiveComparison,
   type ObjectiveCriteriaCatalog,
   type ObjectiveComparison,
+  type ObjectiveComparisonPublication,
+  type ObjectiveComparisonPublicationSummary,
   type ObjectiveComparisonRequest,
   type ObjectiveComparisonCell as ServerComparisonCell,
   type SavedObjectiveComparison,
+  OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS,
 } from "@/lib/objective-comparisons-api";
 import { listPersistentAnalyses, type PersistentAnalysisSummary } from "@/lib/persistent-analyses-api";
 
@@ -155,9 +161,9 @@ function ComparisonCell({ cell }: { cell: ReturnType<typeof buildObjectiveCriter
 }
 
 function ServerComparisonCell({ cell, freshness }: { cell: ServerComparisonCell; freshness: string }) {
-  const stale = freshness === "invalidated" || freshness === "incompatible";
+  const stale = freshness === "invalidated" || freshness === "incompatible" || freshness === "unknown";
   const usable = !stale && cell.status === "available" && typeof cell.value === "number";
-  const status = stale ? freshness === "invalidated" ? "Obsoleto" : "Incompatible"
+  const status = stale ? freshness === "invalidated" ? "Obsoleto" : freshness === "unknown" ? "Vigencia sin comprobar" : "Incompatible"
     : cell.status === "available" ? "Disponible"
       : cell.status === "insufficient_data" ? "Datos insuficientes"
         : cell.status === "incompatible" ? "Análisis incompatible" : "Pendiente de análisis";
@@ -220,6 +226,7 @@ export function ObjectiveAreaComparison({
   const [saved, setSaved] = useState<SavedObjectiveComparison | null>(null);
   const [savedState, setSavedState] = useState<"loading" | "none" | "saved" | "error">("none");
   const [savedError, setSavedError] = useState<string | null>(null);
+  const [savedFreshnessCheck, setSavedFreshnessCheck] = useState<"checking" | "confirmed" | "unknown">("unknown");
   const [preview, setPreview] = useState<ObjectiveComparison | null>(null);
   const [previewSelectionKey, setPreviewSelectionKey] = useState<string | null>(null);
   const [analysisOptions, setAnalysisOptions] = useState<Record<string, PersistentAnalysisSummary[]>>({});
@@ -231,9 +238,20 @@ export function ObjectiveAreaComparison({
   const [remoteConflict, setRemoteConflict] = useState<SavedObjectiveComparison | null>(null);
   const [selectionTouched, setSelectionTouched] = useState(false);
   const [analysisRefreshVersion, setAnalysisRefreshVersion] = useState(0);
+  const [publications, setPublications] = useState<ObjectiveComparisonPublicationSummary[]>([]);
+  const [publicationsState, setPublicationsState] = useState<"idle" | "loading" | "error">("idle");
+  const [publicationsError, setPublicationsError] = useState<string | null>(null);
+  const [showPublications, setShowPublications] = useState(false);
+  const [selectedPublication, setSelectedPublication] = useState<ObjectiveComparisonPublication | null>(null);
+  const [publicationBusy, setPublicationBusy] = useState(false);
+  const [publicationRefreshVersion, setPublicationRefreshVersion] = useState(0);
+  const [publicationError, setPublicationError] = useState<string | null>(null);
+  const [publicationMessage, setPublicationMessage] = useState<string | null>(null);
   const catalogControllerRef = useRef<AbortController | null>(null);
   const savedControllerRef = useRef<AbortController | null>(null);
   const analysisControllerRef = useRef<AbortController | null>(null);
+  const publicationControllerRef = useRef<AbortController | null>(null);
+  const publicationListControllerRef = useRef<AbortController | null>(null);
   const actionControllerRef = useRef<AbortController | null>(null);
   const requestGenerationRef = useRef(0);
   const actionStateRef = useRef<"idle" | "loading-preview" | "saving" | "refreshing">("idle");
@@ -312,11 +330,13 @@ export function ObjectiveAreaComparison({
     alternatives: selectedAreas.map((area) => {
       const binding = areaPersistence[area.id];
       return [binding?.geometryId ?? area.id, binding?.geometryRevision ?? area.geometryRevision,
+        area.geometryRevision, Boolean(binding?.geometryChangesPending), Boolean(binding?.eligible),
         binding ? analysisSelections[binding.geometryId] ?? null : null];
     }),
     criteria: selectedCriterionIds,
   });
-  const previewMatchesSelection = Boolean(preview && previewSelectionKey === activeSelectionKey);
+  const previewMatchesSelection = Boolean(preview && mode === "persistent" && persistentSelectionReady
+    && previewSelectionKey === activeSelectionKey);
   const savedMatchesSelection = Boolean(saved
     && sameValues(saved.selection.alternatives.map((item) => item.geometry_id), selectedAreaIds.map((id) => {
       const area = areas.find((item) => item.id === id);
@@ -327,6 +347,7 @@ export function ObjectiveAreaComparison({
       const area = areas.find((candidate) => candidate.id === localId);
       const binding = area ? areaPersistence[area.id] : undefined;
       return (binding?.geometryRevision ?? item.geometry_revision) === item.geometry_revision
+        && (!area || (area.geometryRevision === item.geometry_revision && !binding?.geometryChangesPending))
         && (analysisSelections[item.geometry_id] ?? null) === item.analysis_id;
     })
     && sameValues(saved.selection.criteria, selectedCriterionIds));
@@ -334,6 +355,11 @@ export function ObjectiveAreaComparison({
     ? (saved ? !savedMatchesSelection : selectionTouched) || (preview !== null && preview.content_fingerprint !== saved?.content_fingerprint)
     : selectionTouched;
   const persistedDirty = locallyDirty || (preview !== null && preview.content_fingerprint !== saved?.content_fingerprint);
+  const matrixCellCount = selectedAreaIds.length * selectedCriterionIds.length;
+  const matrixExceedsTechnicalLimit = matrixCellCount > OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS;
+  const canPublish = Boolean(mode === "persistent" && projectId && saved && savedMatchesSelection
+    && persistentSelectionReady && savedFreshnessCheck === "confirmed" && !persistedDirty && !remoteConflict
+    && actionState === "idle" && !publicationBusy && !matrixExceedsTechnicalLimit);
   const displayedServerComparison = preview ?? saved;
   const displayedServerKind = preview ? "preview" : saved ? "saved" : "none";
   const calculationButtonLabel = !needsTerrainAnalysis
@@ -402,6 +428,8 @@ export function ObjectiveAreaComparison({
       currentProjectRef.current = projectId;
       savedControllerRef.current?.abort();
       analysisControllerRef.current?.abort();
+      publicationControllerRef.current?.abort();
+      publicationListControllerRef.current?.abort();
       if (actionStateRef.current === "loading-preview" || actionStateRef.current === "refreshing") actionControllerRef.current?.abort();
       requestGenerationRef.current += 1;
       setSavedComparison(null);
@@ -409,6 +437,14 @@ export function ObjectiveAreaComparison({
       setPreviewSelectionKey(null);
       setSavedState(projectId ? "loading" : "none");
       setSavedError(null);
+      setSavedFreshnessCheck("unknown");
+      setPublications([]);
+      setPublicationsState("idle");
+      setPublicationsError(null);
+      setShowPublications(false);
+      setSelectedPublication(null);
+      setPublicationError(null);
+      setPublicationMessage(null);
       setAnalysisOptions({});
       setAnalysisSelections({});
       setRemoteConflict(null);
@@ -429,10 +465,12 @@ export function ObjectiveAreaComparison({
     const requestId = ++requestGenerationRef.current;
     setSavedState("loading");
     setSavedError(null);
+    setSavedFreshnessCheck("checking");
     void getSavedObjectiveComparison(projectId, catalog ?? undefined, controller.signal).then((comparison) => {
       if (controller.signal.aborted || requestId !== requestGenerationRef.current || currentProjectRef.current !== projectId) return;
       setSavedComparison(comparison);
       setSavedState(comparison ? "saved" : "none");
+      setSavedFreshnessCheck(comparison ? "confirmed" : "unknown");
       if (comparison && !selectionTouchedRef.current) {
         setMode("persistent");
         onSelectedAreaIdsChange(comparison.selection.alternatives.map((item) => areasRef.current.find((area) => areaPersistenceRef.current[area.id]?.geometryId === item.geometry_id)?.id ?? item.geometry_id));
@@ -443,6 +481,7 @@ export function ObjectiveAreaComparison({
       if (controller.signal.aborted || requestId !== requestGenerationRef.current) return;
       setSavedState("error");
       setSavedError(error instanceof Error ? error.message : "No se pudo recuperar la comparación del proyecto.");
+      setSavedFreshnessCheck("unknown");
     });
     return () => controller.abort();
   }, [catalog, onSelectedAreaIdsChange, onSelectedCriterionIdsChange, projectId, setAction, setPreviewComparison, setSavedComparison]);
@@ -463,16 +502,45 @@ export function ObjectiveAreaComparison({
     const controller = new AbortController();
     const expectedVersion = saved.version;
     const expectedFingerprint = saved.content_fingerprint;
+    setSavedFreshnessCheck("checking");
     void getSavedObjectiveComparison(projectId, catalog ?? undefined, controller.signal).then((remote) => {
-      if (controller.signal.aborted || currentProjectRef.current !== projectId || !remote) return;
+      if (controller.signal.aborted || currentProjectRef.current !== projectId) return;
+      if (!remote) {
+        setSavedFreshnessCheck("unknown");
+        return;
+      }
       if (remote.version === expectedVersion && remote.content_fingerprint === expectedFingerprint) {
         setSavedComparison(remote);
+        setSavedFreshnessCheck("confirmed");
       } else if (remote) {
         setRemoteConflict(remote);
+        setSavedFreshnessCheck("unknown");
       }
-    }).catch(() => { /* The last confirmed snapshot remains visible with its known validity. */ });
+    }).catch(() => {
+      if (!controller.signal.aborted && currentProjectRef.current === projectId) setSavedFreshnessCheck("unknown");
+    });
     return () => controller.abort();
   }, [areas, areaPersistence, catalog, projectId, saved?.content_fingerprint, saved?.version, savedGeometryValidityKey, setSavedComparison]);
+
+  useEffect(() => {
+    if (!open || !projectId || mode !== "persistent") return;
+    const controller = new AbortController();
+    publicationListControllerRef.current?.abort();
+    publicationListControllerRef.current = controller;
+    const requestedProjectId = projectId;
+    setPublicationsState("loading");
+    setPublicationsError(null);
+    void listObjectiveComparisonPublications(projectId, { signal: controller.signal }).then((result) => {
+      if (controller.signal.aborted || currentProjectRef.current !== requestedProjectId) return;
+      setPublications(result.items);
+      setPublicationsState("idle");
+    }).catch((error) => {
+      if (controller.signal.aborted || currentProjectRef.current !== requestedProjectId) return;
+      setPublicationsState("error");
+      setPublicationsError(error instanceof Error ? error.message : "No se pudieron consultar las publicaciones.");
+    });
+    return () => controller.abort();
+  }, [mode, open, projectId, publicationRefreshVersion]);
 
   const analysisRequestKey = JSON.stringify({ projectId, open, mode, selectedGeometryKey, analysisRefreshVersion });
   useEffect(() => {
@@ -540,9 +608,12 @@ export function ObjectiveAreaComparison({
 
   const toggleArea = (id: string) => {
     if (batchActive) return;
-    const next = selectedAreaIds.includes(id)
-      ? selectedAreaIds.filter((selectedId) => selectedId !== id)
-      : selectedAreaIds.length >= 8 ? selectedAreaIds : [...selectedAreaIds, id];
+    const adding = !selectedAreaIds.includes(id);
+    const next = adding ? [...selectedAreaIds, id] : selectedAreaIds.filter((selectedId) => selectedId !== id);
+    if (adding && next.length * selectedCriterionIds.length > OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS) {
+      setActionError("La matriz supera el límite técnico de celdas. Reduce el número de áreas o criterios.");
+      return;
+    }
     if (sameValues(next, selectedAreaIds)) return;
     markSelectionTouched();
     onSelectedAreaIdsChange(next);
@@ -550,9 +621,12 @@ export function ObjectiveAreaComparison({
 
   const toggleCriterion = (id: string) => {
     if (batchActive) return;
-    const next = selectedCriterionIds.includes(id)
-      ? selectedCriterionIds.filter((selectedId) => selectedId !== id)
-      : selectedCriterionIds.length >= 21 ? selectedCriterionIds : [...selectedCriterionIds, id];
+    const adding = !selectedCriterionIds.includes(id);
+    const next = adding ? [...selectedCriterionIds, id] : selectedCriterionIds.filter((selectedId) => selectedId !== id);
+    if (adding && next.length * selectedAreaIds.length > OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS) {
+      setActionError("La matriz supera el límite técnico de celdas. Reduce el número de áreas o criterios.");
+      return;
+    }
     if (sameValues(next, selectedCriterionIds)) return;
     markSelectionTouched();
     onSelectedCriterionIdsChange(next);
@@ -563,7 +637,10 @@ export function ObjectiveAreaComparison({
     const selected = new Set(selectedCriterionIds);
     criterionIds.forEach((id) => checked ? selected.add(id) : selected.delete(id));
     const next = [...selected];
-    if (next.length > 21) return;
+    if (next.length * selectedAreaIds.length > OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS) {
+      setActionError("La matriz supera el límite técnico de celdas. Reduce el número de áreas o criterios.");
+      return;
+    }
     if (sameValues(next, selectedCriterionIds)) return;
     markSelectionTouched();
     onSelectedCriterionIdsChange(next);
@@ -771,10 +848,76 @@ export function ObjectiveAreaComparison({
     setAnalysisSelections((current) => ({ ...current, [geometryId]: value || null }));
   };
 
+  const publishSavedComparison = async () => {
+    if (!canPublish || !projectId || !saved) {
+      setPublicationError("Guarda y confirma la comparación actual antes de publicarla.");
+      return;
+    }
+    const requestedProjectId = projectId;
+    setPublicationBusy(true);
+    setPublicationError(null);
+    setPublicationMessage(null);
+    const controller = new AbortController();
+    publicationControllerRef.current?.abort();
+    publicationControllerRef.current = controller;
+    try {
+      const publication = await createObjectiveComparisonPublication(projectId, saved.etag, controller.signal);
+      if (controller.signal.aborted || currentProjectRef.current !== requestedProjectId) return;
+      setSelectedPublication(publication);
+      setShowPublications(true);
+      setPublicationMessage("Publicación inmutable creada.");
+      setPublicationRefreshVersion((value) => value + 1);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof ObjectiveComparisonApiError && error.outcomeUncertain) {
+        try {
+          const result = await listObjectiveComparisonPublications(requestedProjectId);
+          if (currentProjectRef.current !== requestedProjectId) return;
+          setPublications(result.items);
+          const existing = result.items.find((item) => item.source.comparison_id === saved.id
+            && item.source.comparison_version === saved.version
+            && item.source.comparison_fingerprint === saved.content_fingerprint);
+          if (existing) {
+            const confirmed = await getObjectiveComparisonPublication(existing.id);
+            if (currentProjectRef.current !== requestedProjectId) return;
+            setSelectedPublication(confirmed);
+            setShowPublications(true);
+            setPublicationMessage("La publicación se confirmó al consultar el listado.");
+            return;
+          }
+        } catch { /* Keep the explicit uncertain result below. */ }
+        setPublicationError("No se pudo confirmar la publicación. Consulta el listado antes de volver a intentarlo.");
+      } else {
+        setPublicationError(error instanceof Error ? error.message : "No se pudo crear la publicación.");
+      }
+    } finally {
+      setPublicationBusy(false);
+    }
+  };
+
+  const openPublication = async (publicationId: string) => {
+    setPublicationBusy(true);
+    setPublicationError(null);
+    setPublicationMessage(null);
+    const requestedProjectId = projectId;
+    const controller = new AbortController();
+    publicationControllerRef.current?.abort();
+    publicationControllerRef.current = controller;
+    try {
+      const publication = await getObjectiveComparisonPublication(publicationId, controller.signal);
+      if (!controller.signal.aborted && currentProjectRef.current === requestedProjectId) setSelectedPublication(publication);
+    } catch (error) {
+      if (!controller.signal.aborted && currentProjectRef.current === requestedProjectId) setPublicationError(error instanceof Error ? error.message : "No se pudo recuperar la publicación.");
+    } finally {
+      setPublicationBusy(false);
+    }
+  };
+
   const orderedServerMatrix = displayedServerComparison;
   const criteriaById = new Map((catalog?.criteria ?? []).map((criterion) => [criterion.id, criterion]));
   const validityByCell = new Map((orderedServerMatrix?.validity?.cells ?? []).map((cell) => [`${cell.geometry_id}:${cell.criterion_id}`, cell]));
-  const serverMatrixIsCurrent = displayedServerKind === "preview" ? previewMatchesSelection : saved?.validity?.state === "current";
+  const serverMatrixIsCurrent = displayedServerKind === "preview" ? previewMatchesSelection
+    : saved?.validity?.state === "current" && savedFreshnessCheck === "confirmed" && savedMatchesSelection;
   const uiCategories = mode === "persistent"
     ? catalog?.categories ?? []
     : OBJECTIVE_CRITERION_CATEGORIES;
@@ -833,10 +976,11 @@ export function ObjectiveAreaComparison({
           <div className="comparison-mode-note comparison-mode-note--server" role="status">
             {catalogLoading ? "Consultando catálogo de criterios…" : catalogError
               ? `El catálogo backend no está disponible. El modo temporal sigue funcionando. ${catalogError}`
-              : `Catálogo backend ${catalog?.catalog_version ?? ""} · 2 criterios geométricos, 19 topográficos.`}
+              : `Catálogo backend ${catalog?.catalog_version ?? ""} · ${catalog?.criteria.length ?? 0} criterios disponibles.`}
             {savedState === "loading" && <span> Recuperando el borrador guardado…</span>}
             {savedState === "none" && projectId && <span> Este proyecto todavía no tiene comparación guardada.</span>}
             {savedState === "error" && savedError && <span> No se pudo recuperar: {savedError}</span>}
+            {saved && savedFreshnessCheck === "unknown" && <span> La vigencia del borrador no se ha podido comprobar.</span>}
             {!projectId && <span> Selecciona un proyecto persistente para guardar una matriz.</span>}
           </div>
         )}
@@ -849,7 +993,7 @@ export function ObjectiveAreaComparison({
                   <h3 id="comparison-areas-title">Áreas incluidas</h3>
                   <p>El orden de selección define las columnas.</p>
                 </div>
-                <span>{selectedAreaIds.length}/8</span>
+                <span>{selectedAreaIds.length} áreas</span>
               </div>
               <ul className="comparison-area-list">
                 {areas.map((area) => {
@@ -863,7 +1007,7 @@ export function ObjectiveAreaComparison({
                     <li className="comparison-area-option comparison-area-option--ordered" key={area.id}>
                       <div className="comparison-area-option__main">
                         <label>
-                          <input type="checkbox" checked={order >= 0} disabled={batchActive || actionState === "saving" || (order < 0 && selectedAreaIds.length >= 8)} onChange={() => toggleArea(area.id)} />
+                          <input type="checkbox" checked={order >= 0} disabled={batchActive || actionState === "saving" || (order < 0 && (selectedAreaIds.length + 1) * selectedCriterionIds.length > OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS)} onChange={() => toggleArea(area.id)} />
                           <span className="comparison-area-option__copy">
                             <strong>{area.name}</strong>
                             <AnalysisStatus area={area} analysis={analyses[area.id]} />
@@ -893,9 +1037,9 @@ export function ObjectiveAreaComparison({
                                 ? <span>Nombre local pendiente; el servidor usa el nombre confirmado.</span>
                                 : <span>Revisión persistente {binding.geometryRevision} confirmada.</span>}
                           {binding?.eligible && !binding.geometryChangesPending && (
-                            <label>
-                              <span>Análisis topográfico persistente</span>
-                              <select value={chosenAnalysis ?? ""} disabled={!needsTerrainAnalysis || actionState === "saving" || batchActive} onChange={(event) => changeAnalysisSelection(binding.geometryId, event.target.value)}>
+                            <div className="comparison-persistent-analysis-picker">
+                              <label htmlFor={`comparison-analysis-${binding.geometryId}`}>Análisis topográfico persistente</label>
+                              <select id={`comparison-analysis-${binding.geometryId}`} value={chosenAnalysis ?? ""} disabled={!needsTerrainAnalysis || actionState === "saving" || batchActive} onChange={(event) => changeAnalysisSelection(binding.geometryId, event.target.value)}>
                                 {chosenMissing && <option value={chosenAnalysis ?? ""}>Análisis seleccionado fuera de la lista actual</option>}
                                 <option value="">No usar análisis · valores topográficos pendientes</option>
                                 {options.map((item) => (
@@ -904,7 +1048,13 @@ export function ObjectiveAreaComparison({
                                   </option>
                                 ))}
                               </select>
-                            </label>
+                              {options.some((item) => item.compatible_with_current_analysis) && (
+                                <button type="button" className="comparison-use-latest" disabled={!needsTerrainAnalysis || actionState === "saving" || batchActive}
+                                  onClick={() => { const latest = options.find((item) => item.compatible_with_current_analysis); if (latest) changeAnalysisSelection(binding.geometryId, latest.id); }}>
+                                  Usar análisis más reciente
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
                       )}
@@ -919,8 +1069,6 @@ export function ObjectiveAreaComparison({
                   </li>
                 ))}
               </ul>
-              {selectedAreaIds.length > 8 && <p className="comparison-limit-note" role="alert">La matriz guardada supera el límite actual de 8 áreas. Excluye áreas antes de preparar una nueva.</p>}
-              {selectedAreaIds.length === 8 && <p className="comparison-limit-note">Límite actual: 8 alternativas. Quita una antes de añadir otra.</p>}
               {analysisOptionsError && mode === "persistent" && <p className="comparison-inline-error" role="status">{analysisOptionsError}</p>}
             </section>
 
@@ -930,7 +1078,7 @@ export function ObjectiveAreaComparison({
                   <h3 id="comparison-criteria-title">Criterios</h3>
                   <p>El orden de selección define las filas.</p>
                 </div>
-                <span>{selectedCriterionIds.length}/21</span>
+                <span>{selectedCriterionIds.length} criterios</span>
               </div>
               <div className="comparison-criteria-actions">
                 <button type="button" disabled={batchActive || actionState === "saving" || allCriterionIds.length === 0} onClick={() => { markSelectionTouched(); onSelectedCriterionIdsChange(allCriterionIds); }}>Seleccionar todos</button>
@@ -974,7 +1122,7 @@ export function ObjectiveAreaComparison({
                       </div>
                       {categoryCriteria.map((criterion) => (
                         <label className="comparison-criterion-option" key={criterion.id} title={criterion.description}>
-                          <input type="checkbox" checked={selectedCriterionIds.includes(criterion.id)} disabled={batchActive || actionState === "saving" || selectedCriterionIds.length >= 21 && !selectedCriterionIds.includes(criterion.id)} onChange={() => toggleCriterion(criterion.id)} />
+                          <input type="checkbox" checked={selectedCriterionIds.includes(criterion.id)} disabled={batchActive || actionState === "saving" || (!selectedCriterionIds.includes(criterion.id) && (selectedCriterionIds.length + 1) * selectedAreaIds.length > OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS)} onChange={() => toggleCriterion(criterion.id)} />
                           <span>{criterion.name}<small>{criterion.unit}</small></span>
                         </label>
                       ))}
@@ -1012,6 +1160,12 @@ export function ObjectiveAreaComparison({
                     <Button variant="outline" size="small" disabled={!previewMatchesSelection || !preview || actionState !== "idle" || !persistedDirty} onClick={() => { void saveServerMatrix(); }}>
                       <Save size={13} aria-hidden="true" /> {saved ? "Guardar actualización" : "Guardar comparación"}
                     </Button>
+                    {saved && <Button variant="outline" size="small" disabled={!canPublish} title={canPublish ? "Crear una instantánea inmutable" : "Guarda y confirma la comparación seleccionada antes de publicarla"} onClick={() => { void publishSavedComparison(); }}>
+                      {publicationBusy ? <LoaderCircle size={13} className="spinner" aria-hidden="true" /> : <FilePlus2 size={13} aria-hidden="true" />} Publicar
+                    </Button>}
+                    {projectId && <Button variant="ghost" size="small" disabled={publicationsState === "loading"} onClick={() => { setShowPublications((current) => !current); setPublicationRefreshVersion((value) => value + 1); }}>
+                      <BookOpenCheck size={13} aria-hidden="true" /> Publicaciones ({publications.length})
+                    </Button>}
                     <Button variant="ghost" size="icon" aria-label="Consultar la comparación guardada" title="Consultar versión guardada" disabled={!projectId || actionState === "saving" || actionState === "loading-preview"} onClick={() => { void refreshSavedComparison(); }}>
                       <RefreshCw size={14} aria-hidden="true" />
                     </Button>
@@ -1023,13 +1177,17 @@ export function ObjectiveAreaComparison({
 
             <div className="objective-comparison-statusbar" aria-live="polite">
               {mode === "temporary" ? <span className="comparison-state-pill"><Cloud size={12} /> Comparación temporal orientativa</span>
-                : displayedServerKind === "preview" ? <span className="comparison-state-pill"><Check size={12} /> Previsualizada por servidor · no guardada</span>
-                  : saved ? <span className={`comparison-state-pill${serverMatrixIsCurrent ? "" : " comparison-state-pill--stale"}`}><Database size={12} /> Guardada · vigencia {saved.validity.state}</span>
+                : displayedServerKind === "preview" ? <span className={`comparison-state-pill${previewMatchesSelection ? "" : " comparison-state-pill--stale"}`}><Check size={12} /> {previewMatchesSelection ? "Previsualizada por servidor · no guardada" : "Previsualización desactualizada"}</span>
+                  : saved ? <span className={`comparison-state-pill${serverMatrixIsCurrent ? "" : " comparison-state-pill--stale"}`}><Database size={12} /> Guardada · {savedFreshnessCheck === "checking" ? "comprobando vigencia" : savedFreshnessCheck === "unknown" ? "vigencia sin comprobar" : `vigencia ${saved.validity.state}`}</span>
                     : <span className="comparison-state-pill"><Database size={12} /> Sin matriz guardada</span>}
               {mode === "persistent" && persistedDirty && <span className="comparison-state-pill comparison-state-pill--stale">Cambios pendientes</span>}
+              {matrixExceedsTechnicalLimit && <span className="comparison-state-pill comparison-state-pill--stale">La matriz supera el límite técnico de {OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS.toLocaleString("es-ES")} celdas</span>}
+              {saved && savedFreshnessCheck === "unknown" && <span>La vigencia no se ha podido comprobar; los valores guardados son históricos.</span>}
               {actionState === "saving" && <span><LoaderCircle size={12} className="spinner" /> Guardando en PostgreSQL…</span>}
               {actionMessage && <span role="status">{actionMessage}</span>}
               {actionError && <span className="comparison-inline-error" role="alert">{actionError}</span>}
+              {publicationMessage && <span role="status">{publicationMessage}</span>}
+              {publicationError && <span className="comparison-inline-error" role="alert">{publicationError}</span>}
               {needsTerrainAnalysis && <span>{selectedAreas.length} áreas · {reusableCount} análisis reutilizables · {trackedCount} en curso · {pendingCount} pendientes</span>}
             </div>
 
@@ -1052,8 +1210,7 @@ export function ObjectiveAreaComparison({
             {mode === "persistent" && projectId && selectedAreas.some((area) => areaPersistence[area.id]?.nameChangesPending) && (
               <section className="comparison-persistence-hint" role="status">Hay cambios de nombre sin guardar. Los valores pueden previsualizarse con el nombre confirmado que conserva PostgreSQL.</section>
             )}
-            {mode === "persistent" && selectedAreaIds.length > 8 && <section className="comparison-persistence-hint" role="alert">El backend admite hasta 8 alternativas. Excluye áreas explícitamente antes de previsualizar.</section>}
-            {mode === "persistent" && selectedCriterionIds.length > 21 && <section className="comparison-persistence-hint" role="alert">El backend admite hasta 21 criterios. Excluye criterios antes de previsualizar.</section>}
+            {matrixExceedsTechnicalLimit && <section className="comparison-persistence-hint" role="alert">La matriz supera el límite técnico de {OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS.toLocaleString("es-ES")} celdas. Reduce el número de áreas o criterios.</section>}
             {mode === "persistent" && (catalogError || savedError) && <section className="comparison-persistence-hint" role="status">{catalogError ?? savedError}</section>}
 
             {showBatchState && batchState && (
@@ -1106,7 +1263,11 @@ export function ObjectiveAreaComparison({
                         {orderedServerMatrix.alternatives.map((alternative) => {
                           const cell = alternative.cells.find((item) => item.criterion_id === criterionId);
                           if (!cell) return <td key={alternative.geometry_id}>Celda no disponible</td>;
-                          const freshness = validityByCell.get(`${alternative.geometry_id}:${criterionId}`)?.state ?? (displayedServerKind === "preview" ? "current" : "pending");
+                          const freshness = displayedServerKind === "preview"
+                            ? previewMatchesSelection ? validityByCell.get(`${alternative.geometry_id}:${criterionId}`)?.state ?? "current" : "invalidated"
+                            : savedMatchesSelection && savedFreshnessCheck === "confirmed"
+                              ? validityByCell.get(`${alternative.geometry_id}:${criterionId}`)?.state ?? "pending"
+                              : savedMatchesSelection ? "unknown" : "invalidated";
                           return <ServerComparisonCell key={`${alternative.geometry_id}:${criterionId}`} cell={cell} freshness={freshness} />;
                         })}
                       </tr>
@@ -1124,6 +1285,57 @@ export function ObjectiveAreaComparison({
             <p className="objective-comparison-footnote">
               Los porcentajes de pendiente y orientación usan la superficie válida analizada. Cero es un valor; null indica ausencia de datos. Los valores persistidos conservan su precisión y solo se formatean en pantalla. La matriz no asigna preferencias ni determina qué alternativa es mejor.
             </p>
+
+            {mode === "persistent" && showPublications && (
+              <section className="objective-publications" aria-labelledby="objective-publications-title">
+                <div className="objective-publications__heading">
+                  <div><h3 id="objective-publications-title">Publicaciones inmutables</h3><p>Instantáneas independientes del borrador editable.</p></div>
+                  <Button variant="ghost" size="icon" aria-label="Actualizar publicaciones" title="Actualizar publicaciones" disabled={publicationsState === "loading"} onClick={() => setPublicationRefreshVersion((value) => value + 1)}>
+                    {publicationsState === "loading" ? <LoaderCircle size={14} className="spinner" /> : <RefreshCw size={14} />}
+                  </Button>
+                </div>
+                {publicationsError && <p className="comparison-inline-error" role="status">{publicationsError}</p>}
+                {publicationsState !== "loading" && publications.length === 0 && <p className="objective-publications__empty">Todavía no hay publicaciones para este proyecto.</p>}
+                {publications.length > 0 && (
+                  <ul className="objective-publications__list">
+                    {publications.map((item) => (
+                      <li key={item.id}>
+                        <button type="button" aria-pressed={selectedPublication?.id === item.id} disabled={publicationBusy} onClick={() => { void openPublication(item.id); }}>
+                          <span><strong>{new Date(item.created_at).toLocaleString("es-ES")}</strong><small>Comparación v{item.source.comparison_version} · {item.completeness.alternative_count} áreas · {item.completeness.criterion_count} criterios</small></span>
+                          <span>{item.completeness.partial ? "Parcial" : "Completa"}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {publicationBusy && <p className="objective-publications__loading" role="status"><LoaderCircle size={13} className="spinner" /> Consultando publicación…</p>}
+                {publicationError && <p className="comparison-inline-error" role="alert">{publicationError}</p>}
+                {selectedPublication && (
+                  <div className="objective-publication-detail">
+                    <div className="objective-publication-detail__meta">
+                      <strong>{selectedPublication.completeness.partial ? "Publicación parcial" : "Publicación completa"}</strong>
+                      <span>{new Date(selectedPublication.created_at).toLocaleString("es-ES")} · comparación v{selectedPublication.source.comparison_version}</span>
+                      <span>{selectedPublication.completeness.null_value_count} valores sin dato · {selectedPublication.analyses.length} resultados analíticos archivados</span>
+                      <code>{selectedPublication.id}</code>
+                    </div>
+                    <div className="objective-publication-table-scroll">
+                      <table className="objective-matrix-table objective-matrix-table--persistent">
+                        <thead><tr><th scope="col">Criterio</th>{selectedPublication.comparison.alternatives.map((alternative, index) => <th scope="col" key={alternative.geometry_id}><span className="objective-matrix-area-name">{index + 1}. {alternative.name}</span><small>Revisión {alternative.geometry_revision}</small></th>)}</tr></thead>
+                        <tbody>{selectedPublication.criteria.map((criterion) => (
+                          <tr key={criterion.id}>
+                            <th scope="row" title={criterion.description}><span>{criterion.name}</span><small>{criterion.unit}</small></th>
+                            {selectedPublication.comparison.alternatives.map((alternative) => {
+                              const cell = alternative.cells.find((item) => item.criterion_id === criterion.id);
+                              return <td key={alternative.geometry_id}>{!cell || cell.value === null ? <span className="objective-publication-null">{cell?.status === "pending" ? "Pendiente" : "Sin datos"}</span> : <span>{valueFormat.format(cell.value)} {cell.unit}</span>}</td>;
+                            })}
+                          </tr>
+                        ))}</tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
           </main>
         </div>
       </div>
