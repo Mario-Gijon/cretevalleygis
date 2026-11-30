@@ -374,7 +374,7 @@ button {
 }
 
 .workspace--panel-open {
-  grid-template-columns: 278px minmax(0, 1fr);
+  grid-template-columns: minmax(320px, 360px) minmax(0, 1fr);
 }
 
 .workspace--panel-closed {

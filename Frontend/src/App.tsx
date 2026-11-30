@@ -346,7 +346,7 @@ export default function App() {
     dssIntegrationInitializedRef.current = true;
     if (isDssIntegrationConfigured()) setDssIntegrationState(readDssIntegrationState());
   }, []);
-  const [panelWidth, setPanelWidth] = useState(300);
+  const [panelWidth, setPanelWidth] = useState(320);
   const panelResizeRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const [baseMap, setBaseMap] = useState<BaseMapId>(initialBaseMap);
   const baseMapRef = useRef<BaseMapId>(baseMap);
@@ -2048,14 +2048,14 @@ export default function App() {
             onPointerMove={(event) => {
               const drag = panelResizeRef.current;
               if (!drag || drag.pointerId !== event.pointerId) return;
-              setPanelWidth(Math.max(260, Math.min(460, Math.min(window.innerWidth * 0.44, drag.startWidth + event.clientX - drag.startX))));
+              setPanelWidth(Math.max(320, Math.min(460, Math.min(window.innerWidth * 0.44, drag.startWidth + event.clientX - drag.startX))));
             }}
             onPointerUp={() => { panelResizeRef.current = null; }}
             onPointerCancel={() => { panelResizeRef.current = null; }}
             onKeyDown={(event) => {
               if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
               event.preventDefault();
-              setPanelWidth((width) => Math.max(260, Math.min(460, width + (event.key === "ArrowRight" ? 16 : -16))));
+              setPanelWidth((width) => Math.max(320, Math.min(460, width + (event.key === "ArrowRight" ? 16 : -16))));
             }}
           />
         </aside>
