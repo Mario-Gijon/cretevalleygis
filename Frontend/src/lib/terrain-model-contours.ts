@@ -68,27 +68,36 @@ function emptyResult(status: TerrainContourBuildResult["status"], intervalM: num
   return { status, intervalM, levels, minorPositions: new Float32Array(), majorPositions: new Float32Array(), segmentCount: 0, majorSegmentCount: 0, majorLevelCount: 0 };
 }
 
-function vertexPoint(grid: TerrainGrid, vertex: number): ContourPoint {
-  const row = Math.floor(vertex / grid.columns);
-  const column = vertex - row * grid.columns;
+function vertexPoint(surface: TerrainMeshData, vertex: number, centerEast: number, centerNorth: number): ContourPoint {
+  const offset = vertex * 3;
   return {
     key: `v${vertex}`,
-    east: grid.first_sample_local_m.east + column * grid.sample_spacing_m.east,
-    north: grid.first_sample_local_m.north - row * grid.sample_spacing_m.north,
+    east: surface.positions[offset] + centerEast,
+    north: centerNorth - surface.positions[offset + 2],
   };
 }
 
-function edgePoint(grid: TerrainGrid, a: number, b: number, elevationA: number, elevationB: number, levelM: number, tolerance: number): ContourPoint | null {
+function edgePoint(
+  surface: TerrainMeshData,
+  a: number,
+  b: number,
+  elevationA: number,
+  elevationB: number,
+  levelM: number,
+  tolerance: number,
+  centerEast: number,
+  centerNorth: number,
+): ContourPoint | null {
   const aOnLevel = Math.abs(elevationA - levelM) <= tolerance;
   const bOnLevel = Math.abs(elevationB - levelM) <= tolerance;
   if (aOnLevel && bOnLevel) return null;
-  if (aOnLevel) return vertexPoint(grid, a);
-  if (bOnLevel) return vertexPoint(grid, b);
+  if (aOnLevel) return vertexPoint(surface, a, centerEast, centerNorth);
+  if (bOnLevel) return vertexPoint(surface, b, centerEast, centerNorth);
   if ((elevationA < levelM) === (elevationB < levelM)) return null;
 
   const fraction = Math.max(0, Math.min(1, (levelM - elevationA) / (elevationB - elevationA)));
-  const pointA = vertexPoint(grid, a);
-  const pointB = vertexPoint(grid, b);
+  const pointA = vertexPoint(surface, a, centerEast, centerNorth);
+  const pointB = vertexPoint(surface, b, centerEast, centerNorth);
   const first = Math.min(a, b);
   const second = Math.max(a, b);
   return {
@@ -117,9 +126,14 @@ export function buildTerrainContours(
   const firstLevelIndex = range.firstIndex;
   const levels = Array.from({ length: range.count }, (_, offset) => (firstLevelIndex + offset) * intervalM);
   const buckets: ContourBucket[] = levels.map((_, levelIndex) => ({ levelIndex, triangleOffsets: [] }));
-  const samples = grid.values_m;
   const indices = surface.indices;
-  const elevationAt = (vertex: number) => samples[Math.floor(vertex / grid.columns)]?.[vertex % grid.columns] ?? null;
+  const elevationAt = (vertex: number) => surface.elevationsM[vertex];
+  const frameWest = grid.first_sample_local_m.east;
+  const frameEast = frameWest + (grid.columns - 1) * grid.sample_spacing_m.east;
+  const frameNorth = grid.first_sample_local_m.north;
+  const frameSouth = frameNorth - (grid.rows - 1) * grid.sample_spacing_m.north;
+  const centerEast = (frameWest + frameEast) / 2;
+  const centerNorth = (frameSouth + frameNorth) / 2;
   let triangleLevelChecks = 0;
 
   for (let offset = 0; offset + 2 < indices.length; offset += 3) {
@@ -127,8 +141,8 @@ export function buildTerrainContours(
     const b = indices[offset + 1];
     const c = indices[offset + 2];
     const elevations = [elevationAt(a), elevationAt(b), elevationAt(c)];
-    if (elevations.some((value) => value === null)) continue;
-    const values = elevations as number[];
+    if (elevations.some((value) => !Number.isFinite(value))) continue;
+    const values = elevations;
     const lowIndex = Math.max(firstLevelIndex, Math.ceil((Math.min(...values) - elevationTolerance(...values, intervalM)) / intervalM));
     const highIndex = Math.min(firstLevelIndex + levels.length - 1, Math.floor((Math.max(...values) + elevationTolerance(...values, intervalM)) / intervalM));
     for (let levelIndex = lowIndex; levelIndex <= highIndex; levelIndex += 1) {
@@ -140,12 +154,6 @@ export function buildTerrainContours(
     }
   }
 
-  const frameWest = grid.first_sample_local_m.east;
-  const frameEast = frameWest + (grid.columns - 1) * grid.sample_spacing_m.east;
-  const frameNorth = grid.first_sample_local_m.north;
-  const frameSouth = frameNorth - (grid.rows - 1) * grid.sample_spacing_m.north;
-  const centerEast = (frameWest + frameEast) / 2;
-  const centerNorth = (frameSouth + frameNorth) / 2;
   const minorPositions: number[] = [];
   const majorPositions: number[] = [];
   const emitted = new Set<string>();
@@ -160,7 +168,7 @@ export function buildTerrainContours(
       const a = indices[offset];
       const b = indices[offset + 1];
       const c = indices[offset + 2];
-      const elevations = [elevationAt(a), elevationAt(b), elevationAt(c)] as number[];
+      const elevations = [elevationAt(a), elevationAt(b), elevationAt(c)];
       const onLevel = elevations.map((value) => Math.abs(value - levelM) <= tolerance);
       // A flat triangle is an area at this height, not a contour line.
       if (onLevel.every(Boolean)) continue;
@@ -170,10 +178,23 @@ export function buildTerrainContours(
       const intersections = new Map<string, ContourPoint>();
       for (const [first, second] of [[0, 1], [1, 2], [2, 0]] as const) {
         if (onLevel[first] && onLevel[second]) {
-          exactEdges.push([vertexPoint(grid, vertices[first]), vertexPoint(grid, vertices[second])]);
+          exactEdges.push([
+            vertexPoint(surface, vertices[first], centerEast, centerNorth),
+            vertexPoint(surface, vertices[second], centerEast, centerNorth),
+          ]);
           continue;
         }
-        const point = edgePoint(grid, vertices[first], vertices[second], elevations[first], elevations[second], levelM, tolerance);
+        const point = edgePoint(
+          surface,
+          vertices[first],
+          vertices[second],
+          elevations[first],
+          elevations[second],
+          levelM,
+          tolerance,
+          centerEast,
+          centerNorth,
+        );
         if (point) intersections.set(point.key, point);
       }
       const segment = exactEdges[0] ?? (intersections.size === 2 ? Array.from(intersections.values()) as [ContourPoint, ContourPoint] : null);

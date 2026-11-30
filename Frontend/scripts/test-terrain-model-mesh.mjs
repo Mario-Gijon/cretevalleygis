@@ -5,7 +5,7 @@ import ts from "typescript";
 const source = await readFile(new URL("../src/lib/terrain-model-mesh.ts", import.meta.url), "utf8");
 const javascript = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-}).outputText;
+}).outputText.replace('from "three"', `from "${new URL("../node_modules/three/build/three.module.js", import.meta.url).href}"`);
 const meshModule = await import(`data:text/javascript;base64,${Buffer.from(javascript).toString("base64")}`);
 
 const explorationSource = await readFile(new URL("../src/lib/exploration-terrain.ts", import.meta.url), "utf8");
@@ -89,6 +89,50 @@ function geometricEdgeUseCounts(meshes) {
     }
   }
   return counts;
+}
+
+function meshArea(mesh) {
+  let area = 0;
+  for (let offset = 0; offset < mesh.indices.length; offset += 3) {
+    const points = [0, 1, 2].map((part) => vertex(mesh, mesh.indices[offset + part]));
+    area += Math.abs((points[1][0] - points[0][0]) * (points[2][2] - points[0][2])
+      - (points[1][2] - points[0][2]) * (points[2][0] - points[0][0])) / 2;
+  }
+  return area;
+}
+
+function ringArea(ring) {
+  return Math.abs(ring.reduce((area, point, index) => {
+    const next = ring[(index + 1) % ring.length];
+    return area + point[0] * next[1] - next[0] * point[1];
+  }, 0) / 2);
+}
+
+function pointInRing(point, ring) {
+  let inside = false;
+  for (let index = 0, previous = ring.length - 1; index < ring.length; previous = index, index += 1) {
+    const [x, y] = ring[index];
+    const [previousX, previousY] = ring[previous];
+    if ((y > point[1]) !== (previousY > point[1])
+      && point[0] < (previousX - x) * (point[1] - y) / (previousY - y) + x) inside = !inside;
+  }
+  return inside;
+}
+
+function pointInGeometry(point, geometry) {
+  const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+  return polygons.some((polygon) => pointInRing(point, polygon[0])
+    && !polygon.slice(1).some((hole) => pointInRing(point, hole)));
+}
+
+function assertMeshTriangleCentroidsInGeometry(mesh, grid, geometry) {
+  const { centerEast, centerNorth } = meshModule.terrainGridFrame(grid);
+  for (let offset = 0; offset < mesh.indices.length; offset += 3) {
+    const vertices = [0, 1, 2].map((part) => vertex(mesh, mesh.indices[offset + part]));
+    const centroid = [vertices.reduce((sum, current) => sum + current[0], 0) / 3,
+      -vertices.reduce((sum, current) => sum + current[2], 0) / 3];
+    assert.ok(pointInGeometry([centroid[0] + centerEast, centerNorth + centroid[1]], geometry), "triangle centroid must remain inside the selected geometry");
+  }
 }
 
 const cases = [];
@@ -198,6 +242,92 @@ test("Polygon holes and separated MultiPolygon components stay separate texture 
   assert.equal(multi.length, 2);
   assert.equal(multi[0].rings.length, 1);
   assert.equal(multi[1].rings.length, 1);
+});
+
+test("terrain surface follows an exact triangular alternative footprint", () => {
+  const input = grid(Array.from({ length: 5 }, () => Array(5).fill(100)));
+  const geometry = { type: "Polygon", coordinates: [[[5, 45], [45, 45], [5, 5], [5, 45]]] };
+  const data = meshModule.buildTerrainMeshForGeometry(input, geometry);
+  assert.ok(Math.abs(meshArea(data) - 800) < 1e-4);
+  assertMeshTriangleCentroidsInGeometry(data, input, geometry);
+  assertValidTriangles(data);
+});
+
+test("irregular polygon surface and its volume contain no terrain outside the perimeter", () => {
+  const input = grid(Array.from({ length: 5 }, (_, row) => Array.from({ length: 5 }, (_, column) => row * 12 + column * 3)));
+  const outer = [[5, 45], [45, 45], [45, 5], [25, 5], [25, 25], [5, 25], [5, 45]];
+  const geometry = { type: "Polygon", coordinates: [outer] };
+  const data = meshModule.buildTerrainMeshForGeometry(input, geometry);
+  assert.ok(Math.abs(meshArea(data) - ringArea(outer)) < 1e-3);
+  assertMeshTriangleCentroidsInGeometry(data, input, geometry);
+  const volume = meshModule.buildTerrainVolumeSupports(data);
+  assert.ok(volume.boundaryEdgeCount > 0);
+  assert.ok(Array.from(geometricEdgeUseCounts([data, volume.walls, volume.base]).values()).every((uses) => uses === 2), "the clipped volume shell must close along the irregular perimeter");
+});
+
+test("interior holes remain empty in the surface and produce an inner volume wall", () => {
+  const input = grid(Array.from({ length: 5 }, () => Array(5).fill(40)));
+  const outer = [[5, 45], [45, 45], [45, 5], [5, 5], [5, 45]];
+  const hole = [[15, 35], [35, 35], [35, 15], [15, 15], [15, 35]];
+  const geometry = { type: "Polygon", coordinates: [outer, hole] };
+  const data = meshModule.buildTerrainMeshForGeometry(input, geometry);
+  assert.ok(Math.abs(meshArea(data) - (ringArea(outer) - ringArea(hole))) < 1e-3);
+  assertMeshTriangleCentroidsInGeometry(data, input, geometry);
+  const volume = meshModule.buildTerrainVolumeSupports(data);
+  const expectedOuterEdges = 4;
+  assert.ok(volume.boundaryEdgeCount > expectedOuterEdges, "hole perimeter must be represented by side walls");
+  assert.ok(Array.from(geometricEdgeUseCounts([data, volume.walls, volume.base]).values()).every((uses) => uses === 2), "the volume shell must close around the interior hole");
+});
+
+test("MultiPolygon components remain disconnected and are clipped independently", () => {
+  const input = grid(Array.from({ length: 5 }, () => Array(5).fill(12)));
+  const first = [[5, 45], [15, 45], [15, 35], [5, 35], [5, 45]];
+  const second = [[35, 15], [45, 15], [45, 5], [35, 5], [35, 15]];
+  const geometry = { type: "MultiPolygon", coordinates: [[first], [second]] };
+  const data = meshModule.buildTerrainMeshForGeometry(input, geometry);
+  assert.ok(Math.abs(meshArea(data) - ringArea(first) - ringArea(second)) < 1e-3);
+  assertMeshTriangleCentroidsInGeometry(data, input, geometry);
+  const componentIds = new Map();
+  const parent = Array.from({ length: data.positions.length / 3 }, (_, index) => index);
+  const root = (index) => parent[index] === index ? index : (parent[index] = root(parent[index]));
+  for (let offset = 0; offset < data.indices.length; offset += 3) {
+    const indices = [data.indices[offset], data.indices[offset + 1], data.indices[offset + 2]];
+    for (const index of indices.slice(1)) parent[root(index)] = root(indices[0]);
+  }
+  for (let index = 0; index < parent.length; index += 1) componentIds.set(root(index), true);
+  assert.equal(componentIds.size, 2);
+});
+
+test("NoData terrain triangles stay omitted when clipping a complete polygon", () => {
+  const input = grid([[10, null], [30, 40]], 10, 10);
+  const geometry = { type: "Polygon", coordinates: [[[5, 15], [15, 15], [15, 5], [5, 5], [5, 15]]] };
+  const data = meshModule.buildTerrainMeshForGeometry(input, geometry);
+  assert.ok(Math.abs(meshArea(data) - 50) < 1e-4);
+  assert.equal(data.minimumElevationM, 10);
+  assert.equal(data.maximumElevationM, 40);
+  assertMeshTriangleCentroidsInGeometry(data, input, geometry);
+});
+
+test("contours are generated only on the clipped surface and respect polygon holes", () => {
+  const input = grid(Array.from({ length: 5 }, (_, row) => Array.from({ length: 5 }, (_, column) => row * 10 + column * 2)));
+  const outer = [[5, 45], [45, 45], [45, 5], [5, 5], [5, 45]];
+  const hole = [[15, 35], [35, 35], [35, 15], [15, 15], [15, 35]];
+  const geometry = { type: "Polygon", coordinates: [outer, hole] };
+  const data = meshModule.buildTerrainMeshForGeometry(input, geometry);
+  const contours = contoursModule.buildTerrainContours(input, data, 10);
+  assert.equal(contours.status, "ready");
+  assert.ok(contours.segmentCount > 0);
+  const { centerEast, centerNorth } = meshModule.terrainGridFrame(input);
+  for (const positions of [contours.minorPositions, contours.majorPositions]) {
+    for (let offset = 0; offset + 5 < positions.length; offset += 6) {
+      const midpoint = [
+        centerEast + (positions[offset] + positions[offset + 3]) / 2,
+        centerNorth - (positions[offset + 2] + positions[offset + 5]) / 2,
+      ];
+      assert.ok(pointInRing(midpoint, outer), "contour must stay within the polygon perimeter");
+      assert.ok(!pointInRing(midpoint, hole), "contour must not cross the hole interior");
+    }
+  }
 });
 
 test("position and index buffers contain finite coordinates and in-range indices", () => {

@@ -126,6 +126,23 @@ export function buildTerrainVertexColors(
   return colors;
 }
 
+/** Produces linear-RGB vertex colors for a clipped mesh's interpolated samples. */
+export function buildTerrainVertexColorsForElevations(
+  elevationsM: Float32Array,
+  theme: TerrainModelBaseTheme,
+  minimumElevationM: number,
+  maximumElevationM: number,
+): Float32Array {
+  const colors = new Float32Array(elevationsM.length * 3);
+  elevationsM.forEach((elevation, index) => {
+    const color = hexChannels(terrainModelColorForElevation(elevation, theme, minimumElevationM, maximumElevationM));
+    colors[index * 3] = srgbChannelToLinear(color[0] / 255);
+    colors[index * 3 + 1] = srgbChannelToLinear(color[1] / 255);
+    colors[index * 3 + 2] = srgbChannelToLinear(color[2] / 255);
+  });
+  return colors;
+}
+
 export function terrainModelLegendStops(theme: Exclude<TerrainModelBaseTheme, "hillshade">): Array<{ position: number; color: string }> {
   if (theme === "natural") {
     return NATURAL_RELIEF_STOPS.map((stop) => ({ position: stop.position * 100, color: stop.color }));

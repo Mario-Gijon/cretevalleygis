@@ -6,7 +6,7 @@ import { AlertCircle, ArrowUp, Compass, LoaderCircle, Mountain, RefreshCw, Rotat
 import { formatArea } from "@/lib/geometry-metrics";
 import {
   buildTerrainWireframeIndices,
-  buildTerrainMesh,
+  buildTerrainMeshForGeometry,
   buildTerrainVolumeSupports,
   projectGeometryToTexture,
   type TerrainMeshData,
@@ -19,9 +19,8 @@ import {
   SLOPE_THEME_LEGEND,
   TERRAIN_THEME_NODATA_COLOR,
   buildCategoricalColors,
-  buildCategoricalSampleUvs,
   categoricalColorsToRgba,
-  buildTerrainVertexColors,
+  buildTerrainVertexColorsForElevations,
   terrainModelLegendStops,
   type TerrainModelBaseTheme,
   type TerrainModelTheme,
@@ -356,10 +355,18 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const topViewRef = useRef<(() => void) | null>(null);
   const themeRef = useRef(theme);
   const frameRequestRef = useRef<number | null>(null);
-  const meshData = useMemo(
-    () => loadState.status === "ready" ? buildTerrainMesh(loadState.model.grid) : null,
-    [loadState],
-  );
+  const meshBuildResult = useMemo(() => {
+    if (loadState.status !== "ready") return { data: null, error: null };
+    try {
+      return { data: buildTerrainMeshForGeometry(loadState.model.grid, loadState.model.geometry_local_m), error: null };
+    } catch (error) {
+      return {
+        data: null,
+        error: error instanceof Error ? error.message : "No se pudo recortar la malla a la geometría seleccionada.",
+      };
+    }
+  }, [loadState]);
+  const meshData = meshBuildResult.data;
   const volumeSupportData = useMemo(
     () => meshData ? buildTerrainVolumeSupports(meshData) : null,
     [meshData],
@@ -444,7 +451,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     const thematicAvailability = availableThematicThemes(loadState.model);
     if (thematicAvailability.slope || thematicAvailability.aspect) {
       surface.setAttribute("uv1", new THREE.BufferAttribute(
-        buildCategoricalSampleUvs(loadState.model.grid.columns, loadState.model.grid.rows),
+        meshData.sampleUvs,
         2,
       ));
     }
@@ -455,12 +462,11 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       ...(aspectTexture ? { aspect: aspectTexture } : {}),
     };
     const initialTheme = effectiveTerrainTheme(terrainThemeRef.current, loadState.model);
-    const elevationRange = loadState.model.sampled_elevation_range_m;
-    const vertexColors = buildTerrainVertexColors(
-      loadState.model.grid,
+    const vertexColors = buildTerrainVertexColorsForElevations(
+      meshData.elevationsM,
       isCategoricalTheme(initialTheme) ? "natural" : initialTheme,
-      elevationRange?.minimum ?? meshData.minimumElevationM ?? 0,
-      elevationRange?.maximum ?? meshData.maximumElevationM ?? 0,
+      meshData.minimumElevationM ?? 0,
+      meshData.maximumElevationM ?? 0,
     );
     const colorAttribute = new THREE.BufferAttribute(vertexColors, 3);
     surface.setAttribute("color", colorAttribute);
@@ -564,15 +570,17 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     const height = Math.max(1, host.clientHeight);
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 250_000);
     const { east: gridEast, north: gridNorth } = loadState.model.grid.sample_spacing_m;
-    const spanX = (loadState.model.grid.columns - 1) * gridEast;
-    const spanZ = (loadState.model.grid.rows - 1) * gridNorth;
+    const spanX = Math.max(gridEast, meshData.bounds.maxX - meshData.bounds.minX);
+    const spanZ = Math.max(gridNorth, meshData.bounds.maxZ - meshData.bounds.minZ);
+    const centerX = (meshData.bounds.minX + meshData.bounds.maxX) / 2;
+    const centerZ = (meshData.bounds.minZ + meshData.bounds.maxZ) / 2;
     const baseY = (volumeSupportData?.baseElevationM ?? meshData.minimumElevationM ?? 0) - meshData.referenceElevationM;
     const minimumSurfaceY = (meshData.minimumElevationM ?? 0) - meshData.referenceElevationM;
     const maximumY = (meshData.maximumElevationM ?? 0) - meshData.referenceElevationM;
     const cameraFrame = (shape: ModelShape, verticalExaggeration: number, frameWidth: number, frameHeight: number) => {
       const lowerY = (shape === "volume" ? baseY : minimumSurfaceY) * verticalExaggeration;
       const upperY = maximumY * verticalExaggeration;
-      const target = new THREE.Vector3(0, (lowerY + upperY) / 2, 0);
+      const target = new THREE.Vector3(centerX, (lowerY + upperY) / 2, centerZ);
       const radius = Math.max(1, Math.hypot(spanX / 2, spanZ / 2, (upperY - lowerY) / 2));
       const aspect = Math.max(0.1, frameWidth / frameHeight);
       const verticalFov = THREE.MathUtils.degToRad(camera.fov);
@@ -751,12 +759,12 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     terrainThemeRef.current = activeTheme;
     const colorAttribute = surfaceColorAttributeRef.current;
     if (model && colorAttribute) {
-      const range = model.sampled_elevation_range_m;
-      const colors = buildTerrainVertexColors(
-        model.grid,
+      const elevationsM = meshData?.elevationsM ?? new Float32Array();
+      const colors = buildTerrainVertexColorsForElevations(
+        elevationsM,
         isCategoricalTheme(activeTheme) ? "natural" : activeTheme,
-        range?.minimum ?? 0,
-        range?.maximum ?? 0,
+        meshData?.minimumElevationM ?? 0,
+        meshData?.maximumElevationM ?? 0,
       );
       (colorAttribute.array as Float32Array).set(colors);
       colorAttribute.needsUpdate = true;
@@ -778,7 +786,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     supportBaseMaterialRef.current?.color.set(supportColors.base);
     updateTerrainLighting(ambientLightRef.current, directionalLightRef.current, themeRef.current, activeTheme);
     scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
-  }, [terrainTheme, loadState]);
+  }, [terrainTheme, loadState, meshData]);
 
   useEffect(() => {
     boundaryModeRef.current = boundaryMode;
@@ -1031,12 +1039,18 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
                 </button>
               </div>
             )}
+            {meshBuildResult.error && (
+              <div className="isolated-terrain-state isolated-terrain-state--message" role="alert">
+                <AlertCircle size={20} aria-hidden="true" />
+                <span>{meshBuildResult.error}</span>
+              </div>
+            )}
             {surfaceMissing && model && (
               <div className="isolated-terrain-state isolated-terrain-state--message" role="status">
                 <AlertCircle size={20} aria-hidden="true" />
                 <span>{model.coverage.availability === "no_data"
                   ? "La cuadrícula no contiene elevaciones válidas. La ausencia de datos no se representa como cota cero."
-                  : "Hay algunas muestras, pero no forman triángulos suficientes para construir una superficie."}</span>
+                  : "No hay triángulos de elevación válidos dentro del polígono seleccionado. La ausencia de datos no se representa como cota cero."}</span>
               </div>
             )}
             {rendererError && (
