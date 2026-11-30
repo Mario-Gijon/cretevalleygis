@@ -291,7 +291,6 @@ export function CartographicLayerPanel(props: Props) {
     <section className="layer-section active-layer-order" aria-labelledby="active-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
       {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <>
-        <p className="panel-description">Orden de dibujo de abajo arriba. Arrastra o usa las flechas.</p>
         <div className="active-layer-list">{activeLayers.map((id, index) => <div key={id} className="active-layer-card" draggable onDragStart={() => setDragging(id)} onDragOver={(event) => event.preventDefault()} onDrop={() => { if (dragging && dragging !== id) props.onReorderLayer(dragging, id); setDragging(null); }} onDragEnd={() => setDragging(null)}>
           <details className="active-layer-accordion">
             <summary><GripVertical size={13} aria-hidden="true" /><span>{activeLabel(id)}</span></summary>
