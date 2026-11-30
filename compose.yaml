@@ -18,11 +18,16 @@ services:
     environment:
       QGIS_SERVER_PROXY_TARGET: http://qgis-server
       GIS_API_PROXY_TARGET: http://backend:7200
+      DSS_AUTH_PROXY_TARGET: http://dss-backend:5000
       VITE_CACHE_DIR: /tmp/cretevalley-vite-cache
       VITE_DSS_RETURN_URL: ${DSS_RETURN_URL:-http://localhost:5173/dashboard/create}
+      VITE_DSS_FRONTEND_URL: ${DSS_FRONTEND_URL:-http://localhost:5173}
     volumes:
       - ./Frontend:/app
       - frontend_node_modules:/app/node_modules
+    networks:
+      - default
+      - dss-integration
     restart: unless-stopped
 
   qgis-world-data:
@@ -76,6 +81,10 @@ services:
       TERRAIN_JOB_TIMEOUT_SECONDS: "${TERRAIN_JOB_TIMEOUT_SECONDS:-1800}"
       TERRAIN_STYLE_REFRESH_TIMEOUT_SECONDS: "${TERRAIN_STYLE_REFRESH_TIMEOUT_SECONDS:-120}"
       PUBLIC_QGIS_WMS_URL: http://localhost:8085/ogc/world
+      DSS_JWT_SECRET: ${DSS_JWT_SECRET:?Set the value from DSS Backend/.env JWT_SECRET in ignored GIS .env}
+      GIS_FRONTEND_ORIGIN: http://localhost:5177
+      GIS_SERVICE_TOKEN: ${GIS_SERVICE_TOKEN:?Set the shared local service secret in both ignored env files}
+      DSS_AUTH_SERVICE_URL: http://dss-backend:5000/api/auth/gis/users
     volumes:
       - ./QGIS/scripts:/io/scripts:ro
       - qgis_world_data:/io/data

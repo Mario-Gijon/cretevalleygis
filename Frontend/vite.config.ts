@@ -24,6 +24,11 @@ export default defineConfig({
         changeOrigin: true,
         rewrite: (path) => path.replace(/^\/qgis/, ""),
       },
+      "/dss-auth": {
+        target: process.env.DSS_AUTH_PROXY_TARGET ?? "http://127.0.0.1:5000",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/dss-auth/, "/api/auth"),
+      },
       "/api": {
         target: process.env.GIS_API_PROXY_TARGET ?? "http://127.0.0.1:7200",
         changeOrigin: true,

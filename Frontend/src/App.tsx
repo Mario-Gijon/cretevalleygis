@@ -67,6 +67,7 @@ import { CRETE_CENTER } from "@/lib/map-config";
 import type { SearchSelection } from "@/lib/place-search";
 import { formatCoordinate } from "@/lib/geometry-metrics";
 import { buildDssReturnUrl, isDssIntegrationConfigured, readDssIntegrationState } from "@/lib/dss-integration";
+import { useGISSession } from "@/auth/GISSessionContext";
 import { workspaceFitExtent } from "@/lib/workspace-extent";
 import { getPersistentAnalysis, getPersistentModelAvailability, listPersistentAnalyses } from "@/lib/persistent-analyses-api";
 import type { GeoJSONDrawingGeometry } from "@/lib/geometry-types";
@@ -188,6 +189,7 @@ function elevationGradient(
 }
 
 export default function App() {
+  const { user: sessionUser, dssReturnUrl, logout: logoutDssSession } = useGISSession();
   const mapStageRef = useRef<HTMLElement | null>(null);
   const traceMenuRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<OlMap | null>(null);
@@ -1441,6 +1443,11 @@ export default function App() {
         <PlaceSearchControl onSelect={navigateToSearchSelection} />
 
         <div className="header-actions flex items-center gap-2">
+          <div className="gis-session-context" aria-label={`Sesión DSS: ${sessionUser.email}`}>
+            <span className="gis-session-context__identity" title={sessionUser.email}>{sessionUser.email}</span>
+            <a className="gis-session-context__return" href={dssReturnUrl}>DSS</a>
+            <button className="gis-session-context__logout" type="button" onClick={() => { void logoutDssSession(); }} aria-label="Cerrar sesión DSS" title="Cerrar sesión">Salir</button>
+          </div>
           <div className="map-mode-switch" role="group" aria-label="Modo de visualización">
             <Button
               variant="ghost"

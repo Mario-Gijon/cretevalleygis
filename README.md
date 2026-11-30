@@ -2,6 +2,14 @@
 
 Entorno local de desarrollo con el frontend OpenLayers, QGIS Server y la demo de referencia QWC2. La imagen oficial de QGIS Server está fijada en `qgis/qgis-server:3.44.16-noble`.
 
+## Entorno local habitual DSS–GIS
+
+El uso diario mantiene una sola instancia por frontend: DSS en `http://localhost:5173` y GIS en `http://localhost:5177`. Los backends siguen en `5000` y `7200`; los servicios cartográficos/de datos internos conservan sus puertos actuales. Evita arrancar Vite adicionales o abrir duplicados de las aplicaciones. Las pruebas E2E pueden usar puertos aislados, pero deben detener sus contenedores al terminar y conservar sus volúmenes salvo autorización expresa para borrarlos.
+
+DSS es la autoridad de autenticación. GIS acepta únicamente la cookie `HttpOnly` firmada por DSS; no guarda contraseñas ni crea cuentas independientes. Configura `DSS_JWT_SECRET` en el `.env` ignorado de GIS con el valor local `JWT_SECRET` del DSS y comparte el mismo secreto aleatorio `GIS_SERVICE_TOKEN` entre ambos `.env` de backend. No copies secretos al frontend, la documentación o Git. El acceso directo a GIS usa el login de DSS y vuelve sin incluir tokens en la URL.
+
+Para comprobaciones manuales utiliza las cuentas de desarrollo existentes. Mantén `DISABLE_OUTBOUND_EMAILS=true`; no envíes invitaciones reales. Los `.env.example` contienen solo valores de muestra.
+
 ## Arranque
 
 Requiere Git, Docker y Docker Compose.
@@ -30,7 +38,7 @@ Para iniciar el backend GIS y la red de integración sin reiniciar QWC2:
 docker compose up --build -d backend
 ```
 
-El modo standalone de GIS no cambia si se abre sin el estado de entrega emitido por DSS.
+El GIS puede abrirse directamente: si no hay una sesión DSS válida, redirige al login del DSS y vuelve a `localhost:5177` sin transferir tokens en la URL.
 
 El DSS vuelve a validar la publicación al crear el Issue y guarda una referencia compacta, no las geometrías ni los rásteres. Solo usa mediciones GIS automáticamente en TOPSIS cuando el dominio numérico, las unidades, el rango y la cobertura son compatibles; en otros casos conserva la medición como referencia. Las celdas de valores GIS verificadas quedan bloqueadas durante la evaluación.
 

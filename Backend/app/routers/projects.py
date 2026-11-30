@@ -12,10 +12,18 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from psycopg import AsyncConnection
 
 from app.database import api_connection
+from app.auth import Principal
+
+
+def current_principal(request: Request) -> Principal:
+    principal = getattr(request.state, "principal", None)
+    if not isinstance(principal, Principal):
+        raise HTTPException(status_code=401, detail="A valid DSS session is required.")
+    return principal
 from app.project_models import (
     GeometryCreate,
     GeometryOut,
@@ -40,6 +48,7 @@ PROJECT_LIST_QUERY = """
     WITH project_page AS MATERIALIZED (
         SELECT id, name, description, created_at, updated_at
         FROM gis.projects
+        WHERE (%s = 'admin' OR owner_user_id = %s)
         ORDER BY created_at, id
         LIMIT %s OFFSET %s
     ), geometry_counts AS (
@@ -203,12 +212,13 @@ async def list_projects(
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0, le=MAX_OFFSET),
     connection: AsyncConnection = Depends(get_database),
+    principal: Principal = Depends(current_principal),
 ) -> ProjectPage:
     try:
         async with connection.transaction():
             cursor = await connection.execute(
                 PROJECT_LIST_QUERY,
-                (limit + 1, offset),
+                (principal.role, principal.user_id, limit + 1, offset),
             )
             rows = await cursor.fetchall()
     except psycopg.Error as error:
@@ -229,13 +239,14 @@ async def create_project(
     payload: ProjectCreate,
     response: Response,
     connection: AsyncConnection = Depends(get_database),
+    principal: Principal = Depends(current_principal),
 ) -> ProjectOut:
     try:
         async with connection.transaction():
             cursor = await connection.execute(
-                "INSERT INTO gis.projects (name, description) VALUES (%s, %s) "
+                "INSERT INTO gis.projects (name, description, owner_user_id) VALUES (%s, %s, %s) "
                 f"RETURNING {PROJECT_COLUMNS}",
-                (payload.name, payload.description),
+                (payload.name, payload.description, principal.user_id),
             )
             row = await cursor.fetchone()
             row["geometry_count"] = 0

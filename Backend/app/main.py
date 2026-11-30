@@ -26,6 +26,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from osgeo import gdal
 from app.database import DatabaseUnavailable, check_database
+from app.auth import Principal, shared_auth_middleware
 from app.analysis_persistence import router as analysis_persistence_router
 from app.objective_comparisons import router as objective_comparisons_router
 from app.routers.projects import router as projects_router
@@ -518,6 +519,17 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
+app.middleware("http")(shared_auth_middleware)
+
+
+@app.get("/api/auth/me")
+def shared_dss_session(request: Request) -> dict[str, Any]:
+    principal = getattr(request.state, "principal", None)
+    if not isinstance(principal, Principal):
+        raise HTTPException(status_code=401, detail="A valid DSS session is required.")
+    return {"user_id": principal.user_id, "role": principal.role, "source": principal.source}
+
+
 app.include_router(projects_router)
 app.include_router(analysis_persistence_router)
 app.include_router(objective_comparisons_router)
