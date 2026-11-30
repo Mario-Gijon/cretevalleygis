@@ -5,7 +5,9 @@ import Attribution from "ol/control/Attribution.js";
 import ScaleLine from "ol/control/ScaleLine.js";
 import { defaults as defaultControls } from "ol/control/defaults.js";
 import { fromLonLat, toLonLat, transformExtent } from "ol/proj.js";
+import { unByKey } from "ol/Observable.js";
 import OSM from "ol/source/OSM.js";
+import XYZ from "ol/source/XYZ.js";
 import type DataTileSource from "ol/source/DataTile.js";
 import ImageWMS from "ol/source/ImageWMS.js";
 import type DataTile from "ol/DataTile.js";
@@ -31,6 +33,10 @@ import {
 import {
   BASE_MAP_WMS_LAYERS,
   GEOGRAPHIC_OVERLAYS,
+  SATELLITE_IMAGERY_SOURCES,
+  satelliteImageryTileUrl,
+  type SatelliteImagerySourceId,
+  type SatelliteImageryStatus,
   type GeographicOverlayId,
 } from "@/lib/cartographic-layers";
 import { CRETE_CENTER } from "@/lib/map-config";
@@ -67,6 +73,7 @@ export type OverlayLayers = Record<GeographicOverlayId, ImageLayer<ImageWMS>>;
 export type VectorBaseMapLayers = Record<OpenFreeMapId, LayerGroup>;
 export type BaseMapLayers = {
   osm: TileLayer<OSM>;
+  satellite: TileLayer<XYZ>;
   qgis: ImageLayer<ImageWMS>;
   vector: VectorBaseMapLayers;
   overlays: OverlayLayers;
@@ -303,10 +310,14 @@ type MapViewProps = {
   explorationElevationMode: ExplorationElevationMode;
   explorationElevationScale: ExplorationElevationScale;
   explorationElevationScaleRefresh: number;
+  satelliteImageryVisible: boolean;
+  satelliteImageryOpacity: number;
+  satelliteImagerySourceId: SatelliteImagerySourceId;
   onStatusChange: (status: MapStatus) => void;
   onQgisStatusChange: (status: QgisStatus) => void;
   onOpenFreeMapStatusChange: (id: OpenFreeMapId, status: OpenFreeMapStatus) => void;
   onOverlayAvailabilityChange: (id: GeographicOverlayId, available: boolean) => void;
+  onSatelliteImageryStatusChange: (status: SatelliteImageryStatus) => void;
   onExplorationTerrainStatusChange: (status: ExplorationTerrainStatus) => void;
   onExplorationElevationScaleChange: (scale: ExplorationElevationScale) => void;
   onMapReady: (map: Map) => (() => void) | void;
@@ -341,10 +352,14 @@ export default function MapView({
   explorationElevationMode,
   explorationElevationScale,
   explorationElevationScaleRefresh,
+  satelliteImageryVisible,
+  satelliteImageryOpacity,
+  satelliteImagerySourceId,
   onStatusChange,
   onQgisStatusChange,
   onOpenFreeMapStatusChange,
   onOverlayAvailabilityChange,
+  onSatelliteImageryStatusChange,
   onExplorationTerrainStatusChange,
   onExplorationElevationScaleChange,
   onMapReady,
@@ -365,6 +380,9 @@ export default function MapView({
   const explorationElevationModeRef = useRef(explorationElevationMode);
   const explorationElevationScaleRef = useRef(explorationElevationScale);
   const explorationScaleChangeRef = useRef(onExplorationElevationScaleChange);
+  const satelliteStatusChangeRef = useRef(onSatelliteImageryStatusChange);
+  const satelliteImagerySourceRef = useRef(satelliteImagerySourceId);
+  const satelliteLoadedProductRef = useRef<SatelliteImagerySourceId | null>(null);
   const mapZoomRef = useRef<number | null>(null);
   const updateExplorationRef = useRef<((zoom: number, latitude: number, resolution: number) => void) | null>(null);
   const scheduleElevationScaleRef = useRef<(() => void) | null>(null);
@@ -378,6 +396,8 @@ export default function MapView({
   baseMapRef.current = baseMap;
   explorationStatusRef.current = onExplorationTerrainStatusChange;
   explorationScaleChangeRef.current = onExplorationElevationScaleChange;
+  satelliteStatusChangeRef.current = onSatelliteImageryStatusChange;
+  satelliteImagerySourceRef.current = satelliteImagerySourceId;
   explorationEnabledRef.current = explorationTerrainEnabled;
   explorationOpacityRef.current = explorationTerrainOpacity;
   explorationTerrainThemeRef.current = explorationTerrainTheme;
@@ -397,6 +417,13 @@ export default function MapView({
     let initialQgisFailureTimer: ReturnType<typeof setTimeout> | undefined;
     const osmSource = new OSM();
     const osmLayer = new TileLayer({ source: osmSource, visible: false });
+    const satelliteSource = new XYZ({
+      url: satelliteImageryTileUrl(satelliteImagerySourceId),
+      maxZoom: SATELLITE_IMAGERY_SOURCES[satelliteImagerySourceId].maxZoom,
+      crossOrigin: "anonymous",
+      attributions: SATELLITE_IMAGERY_SOURCES[satelliteImagerySourceId].attribution,
+    });
+    const satelliteLayer = new TileLayer({ source: satelliteSource, visible: false, opacity: 0.9, zIndex: 4 });
     const naturalEarthAttribution = '<a href="https://www.naturalearthdata.com/" target="_blank" rel="noreferrer">Made with Natural Earth</a>';
     const qgisSource = new ImageWMS({
       url: "/qgis/ogc/world",
@@ -473,6 +500,7 @@ export default function MapView({
         qgisLayer,
         ...Object.values(vectorBaseMapLayers),
         ...(explorationLayer ? [explorationLayer] : []),
+        satelliteLayer,
         overlayLayers.boundaries,
         overlayLayers.localities,
         overlayLayers.rivers,
@@ -833,6 +861,7 @@ export default function MapView({
     mapRef.current = map;
     baseLayersRef.current = {
       osm: osmLayer,
+      satellite: satelliteLayer,
       qgis: qgisLayer,
       vector: vectorBaseMapLayers,
       overlays: overlayLayers,
@@ -910,6 +939,50 @@ export default function MapView({
     geometryOperationPreviewLayer.setVisible(!issueView);
     publishedAlternativesLayer.setVisible(issueView);
   }, [drawingsLayer, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, issueView]);
+
+  useEffect(() => {
+    const layer = baseLayersRef.current?.satellite;
+    if (!layer) return;
+    const sourceId = satelliteImagerySourceId;
+    const source = new XYZ({
+      url: satelliteImageryTileUrl(sourceId),
+      maxZoom: SATELLITE_IMAGERY_SOURCES[sourceId].maxZoom,
+      crossOrigin: "anonymous",
+      attributions: SATELLITE_IMAGERY_SOURCES[sourceId].attribution,
+    });
+    const handleTileLoadStart = () => {
+      if (layer.getSource() === source && satelliteImagerySourceRef.current === sourceId && layer.getVisible()) {
+        satelliteStatusChangeRef.current(satelliteLoadedProductRef.current === sourceId ? "available" : "loading");
+      }
+    };
+    const handleTileLoad = () => {
+      if (layer.getSource() !== source || satelliteImagerySourceRef.current !== sourceId) return;
+      satelliteLoadedProductRef.current = sourceId;
+      satelliteStatusChangeRef.current("available");
+    };
+    const handleTileError = () => {
+      if (layer.getSource() !== source || satelliteImagerySourceRef.current !== sourceId || !layer.getVisible()) return;
+      satelliteStatusChangeRef.current(satelliteLoadedProductRef.current === sourceId ? "available" : "error");
+    };
+    const sourceKeys = [
+      source.on("tileloadstart", handleTileLoadStart),
+      source.on("tileloadend", handleTileLoad),
+      source.on("tileloaderror", handleTileError),
+    ];
+    layer.setSource(source);
+    return () => unByKey(sourceKeys);
+  }, [baseLayersRef, satelliteImagerySourceId]);
+
+  useEffect(() => {
+    const layer = baseLayersRef.current?.satellite;
+    if (!layer) return;
+    layer.setOpacity(satelliteImageryOpacity / 100);
+    const visible = active && satelliteImageryVisible;
+    layer.setVisible(visible);
+    onSatelliteImageryStatusChange(visible
+      ? satelliteLoadedProductRef.current === satelliteImagerySourceId ? "available" : "loading"
+      : "disabled");
+  }, [active, baseLayersRef, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, onSatelliteImageryStatusChange]);
 
   useEffect(() => {
     const view = mapRef.current?.getView();

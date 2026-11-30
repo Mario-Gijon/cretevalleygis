@@ -62,6 +62,20 @@ class FakeConnection:
 
 
 class DssIssueViewTests(IsolatedAsyncioTestCase):
+    async def test_alternative_count_is_bounded_by_payload_size_not_fixed_count(self) -> None:
+        alternatives = [
+            {"id": str(index), "name": f"Alternative {index}", "source": None}
+            for index in range(101)
+        ]
+        context = {
+            "issue": {"id": ISSUE_ID, "name": "Large issue", "status": "active"},
+            "alternatives": alternatives,
+            "criteria": [],
+        }
+        with patch.object(dss_issue_view, "_authorized_issue_context", new=AsyncMock(return_value=context)):
+            result = await dss_issue_view.get_issue_alternatives(ISSUE_ID, issue_request())
+        self.assertEqual(len(result["alternatives"]), 101)
+
     async def test_returns_only_issue_linked_geometry_from_frozen_publication(self) -> None:
         frozen_geometry = {
             "type": "Polygon",

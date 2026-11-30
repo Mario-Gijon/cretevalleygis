@@ -1,5 +1,6 @@
 const STATE_PATTERN = /^[A-Za-z0-9_-]{32,128}$/;
 const PUBLICATION_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DSS_ISSUE_PATTERN = /^[a-f0-9]{24}$/i;
 
 function configuredDssReturnUrl(): URL | null {
   if (!import.meta.env.DEV) return null;
@@ -46,4 +47,29 @@ export function buildDssReturnUrl(state: string, publicationId?: string): URL | 
   }
   url.searchParams.set("gis_state", state);
   return url;
+}
+
+/** Build a same-origin return route for a read-only Issue handoff from DSS. */
+export function buildDssIssueReturnUrl(
+  dssReturnUrl: string | null | undefined,
+  issueId: string | null | undefined,
+  returnView: string | null | undefined,
+  returnTab?: number,
+): URL | null {
+  if (!dssReturnUrl) return null;
+  try {
+    const url = new URL(dssReturnUrl);
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null;
+    const view = returnView === "finished" ? "finished" : "active";
+    url.pathname = `/dashboard/${view}`;
+    url.search = "";
+    url.hash = "";
+    if (issueId && DSS_ISSUE_PATTERN.test(issueId)) url.searchParams.set("gis_return_issue", issueId);
+    if (view === "active" && Number.isInteger(returnTab) && (returnTab as number) >= 0 && (returnTab as number) <= 4) {
+      url.searchParams.set("gis_return_tab", String(returnTab));
+    }
+    return url;
+  } catch {
+    return null;
+  }
 }

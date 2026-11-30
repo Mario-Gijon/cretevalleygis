@@ -12,6 +12,12 @@ import {
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { OPEN_FREE_MAP_STYLES, type OpenFreeMapId } from "@/lib/base-maps";
+import {
+  SATELLITE_IMAGERY_SOURCES,
+  satelliteImageryTileUrls,
+  type SatelliteImagerySourceId,
+  type SatelliteImageryStatus,
+} from "@/lib/cartographic-layers";
 import { subscribeTerrariumDemTiles, TERRARIUM_DEM_TILE_TEMPLATE, type TerrariumDemTileEvent } from "@/lib/terrarium-dem-protocol";
 import { EXPLORATION_TERRAIN } from "@/lib/exploration-terrain";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
@@ -30,6 +36,10 @@ type Terrain3DViewProps = {
   bearing: number;
   pitch: number;
   styleId: OpenFreeMapId;
+  satelliteImageryVisible: boolean;
+  satelliteImageryOpacity: number;
+  satelliteImagerySourceId: SatelliteImagerySourceId;
+  onSatelliteImageryStatusChange: (status: SatelliteImageryStatus) => void;
   exaggeration: number;
   theme: "light" | "dark";
   navigationRevision: number;
@@ -51,6 +61,8 @@ const GEOMETRY_OUTLINE_LAYER_ID = "crete-valley-user-geometry-outline";
 const GEOMETRY_LINE_LAYER_ID = "crete-valley-user-lines";
 const GEOMETRY_POINT_LAYER_ID = "crete-valley-user-points";
 const GEOMETRY_LAYER_IDS = [GEOMETRY_FILL_LAYER_ID, GEOMETRY_OUTLINE_LAYER_ID, GEOMETRY_LINE_LAYER_ID, GEOMETRY_POINT_LAYER_ID];
+const SATELLITE_SOURCE_ID = "crete-valley-nasa-gibs";
+const SATELLITE_LAYER_ID = "crete-valley-nasa-gibs-imagery";
 const MAX_MAP_ZOOM = 18;
 const MIN_MAP_ZOOM = 1;
 const MAX_MAP_PITCH = 82;
@@ -166,6 +178,10 @@ export default function Terrain3DView({
   bearing,
   pitch,
   styleId,
+  satelliteImageryVisible,
+  satelliteImageryOpacity,
+  satelliteImagerySourceId,
+  onSatelliteImageryStatusChange,
   exaggeration,
   theme,
   navigationRevision,
@@ -183,6 +199,11 @@ export default function Terrain3DView({
   const exaggerationRef = useRef(exaggeration);
   const themeRef = useRef(theme);
   const currentStyleRef = useRef(styleId);
+  const satelliteImageryVisibleRef = useRef(satelliteImageryVisible);
+  const satelliteImageryOpacityRef = useRef(satelliteImageryOpacity);
+  const satelliteImagerySourceRef = useRef(satelliteImagerySourceId);
+  const satelliteImageryStatusRef = useRef(onSatelliteImageryStatusChange);
+  const updateSatelliteImageryRef = useRef<(() => void) | null>(null);
   const navigationRef = useRef({ center, zoom, bearing, pitch });
   const elementsRef = useRef(elements);
   const onSelectElementRef = useRef(onSelectElement);
@@ -264,6 +285,52 @@ export default function Terrain3DView({
       }
       updateVisibleTerrain();
     });
+
+    let satelliteLoadedOnce = false;
+    let satelliteProductId: SatelliteImagerySourceId | null = null;
+    const updateSatelliteImagery = () => {
+      if (!map.isStyleLoaded()) {
+        map.once("idle", updateSatelliteImagery);
+        return;
+      }
+      const productId = satelliteImagerySourceRef.current;
+      if (satelliteProductId !== productId) {
+        if (map.getLayer(SATELLITE_LAYER_ID)) map.removeLayer(SATELLITE_LAYER_ID);
+        if (map.getSource(SATELLITE_SOURCE_ID)) map.removeSource(SATELLITE_SOURCE_ID);
+        satelliteProductId = productId;
+        satelliteLoadedOnce = false;
+      }
+      if (!map.getSource(SATELLITE_SOURCE_ID)) {
+        map.addSource(SATELLITE_SOURCE_ID, {
+          type: "raster",
+          tiles: satelliteImageryTileUrls(productId),
+          tileSize: 256,
+          minzoom: 0,
+          maxzoom: SATELLITE_IMAGERY_SOURCES[productId].maxZoom,
+          attribution: SATELLITE_IMAGERY_SOURCES[productId].attribution,
+        });
+      }
+      if (!map.getLayer(SATELLITE_LAYER_ID)) {
+        const firstSymbolLayer = map.getStyle().layers.find((layer) => layer.type === "symbol");
+        const beforeId = map.getLayer(HILLSHADE_LAYER_ID)?.id
+          ?? map.getLayer(GEOMETRY_FILL_LAYER_ID)?.id
+          ?? firstSymbolLayer?.id;
+        map.addLayer({
+          id: SATELLITE_LAYER_ID,
+          type: "raster",
+          source: SATELLITE_SOURCE_ID,
+          minzoom: 0,
+          maxzoom: SATELLITE_IMAGERY_SOURCES[productId].maxZoom,
+          paint: { "raster-opacity": satelliteImageryOpacityRef.current / 100 },
+        }, beforeId);
+      }
+      map.setLayoutProperty(SATELLITE_LAYER_ID, "visibility", satelliteImageryVisibleRef.current ? "visible" : "none");
+      map.setPaintProperty(SATELLITE_LAYER_ID, "raster-opacity", satelliteImageryOpacityRef.current / 100);
+      satelliteImageryStatusRef.current(satelliteImageryVisibleRef.current
+        ? satelliteLoadedOnce ? "available" : "loading"
+        : "disabled");
+    };
+    updateSatelliteImageryRef.current = updateSatelliteImagery;
 
     const applyTerrain = () => {
       try {
@@ -356,6 +423,7 @@ export default function Terrain3DView({
             },
           }, map.getLayer(GEOMETRY_FILL_LAYER_ID)?.id ?? firstSymbolLayer?.id);
         }
+        updateSatelliteImagery();
         map.resize();
         setLoadError(null);
       } catch (error) {
@@ -421,9 +489,18 @@ export default function Terrain3DView({
       // MapLibre aborts requests that are no longer visible after a pan, zoom, or style change.
       // Those cancellations are expected and should not be shown as terrain failures.
       if ((event.error as Error & { name?: string }).name === "AbortError" || /signal is aborted|aborterror/i.test(message)) return;
+      if (sourceId === SATELLITE_SOURCE_ID) {
+        satelliteImageryStatusRef.current(satelliteLoadedOnce ? "available" : "error");
+        return;
+      }
       if (sourceId === TERRAIN_SOURCE_ID || /webgl|context/i.test(message)) {
         setLoadError(message);
       }
+    };
+    const handleSatelliteSourceData = (event: { sourceId?: string; isSourceLoaded?: boolean }) => {
+      if (event.sourceId !== SATELLITE_SOURCE_ID || !event.isSourceLoaded || !satelliteImageryVisibleRef.current) return;
+      satelliteLoadedOnce = true;
+      satelliteImageryStatusRef.current("available");
     };
     const handleContextLost = (event: Event) => {
       event.preventDefault();
@@ -436,6 +513,7 @@ export default function Terrain3DView({
     map.on("click", handleGeometryClick);
     map.on("moveend", handleMoveEnd);
     map.on("error", handleError);
+    map.on("sourcedata", handleSatelliteSourceData);
     map.getCanvas().addEventListener("webglcontextlost", handleContextLost);
     map.once("load", handleMoveEnd);
 
@@ -446,13 +524,19 @@ export default function Terrain3DView({
       map.off("click", handleGeometryClick);
       map.off("moveend", handleMoveEnd);
       map.off("error", handleError);
+      map.off("sourcedata", handleSatelliteSourceData);
       map.getCanvas().removeEventListener("webglcontextlost", handleContextLost);
       onCameraReaderChange(null);
       onLocateElementReaderChange(null);
       map.remove();
       if (mapRef.current === map) mapRef.current = null;
+      updateSatelliteImageryRef.current = null;
     };
   }, [onCameraChange, onCameraReaderChange, onLocateElementReaderChange]);
+
+  useEffect(() => {
+    updateSatelliteImageryRef.current?.();
+  }, [satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -487,6 +571,10 @@ export default function Terrain3DView({
     const map = mapRef.current;
     if (!map || currentStyleRef.current === styleId) return;
     currentStyleRef.current = styleId;
+  satelliteImageryVisibleRef.current = satelliteImageryVisible;
+  satelliteImageryOpacityRef.current = satelliteImageryOpacity;
+  satelliteImagerySourceRef.current = satelliteImagerySourceId;
+  satelliteImageryStatusRef.current = onSatelliteImageryStatusChange;
     map.setStyle(terrainStyleUrl(styleId));
   }, [styleId]);
 

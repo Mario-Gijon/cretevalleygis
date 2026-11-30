@@ -57,3 +57,8 @@ El acceso se inicia desde el DSS y abre una ventana nombrada para conservar el I
 Las alternativas geográficas se diferencian con una paleta compacta, miniaturas de sus geometrías y acciones visibles para mostrar, seleccionar, localizar, consultar detalles y abrir el modelo 3D. Las alternativas manuales se indican como tales sin asignarles coordenadas ni acciones geográficas. El diálogo de detalles presenta las estadísticas publicadas por variable, cobertura, unidades y procedencia en modo de solo lectura. El modelo reutiliza el visor aislado existente y declara si procede de un análisis publicado que coincide con la geometría o de una visualización topográfica actual solicitada bajo demanda. Los estados de carga, sesión caducada, falta de permiso, publicación no disponible y servicio inalcanzable se muestran junto a la acción, sin bloquear el mapa.
 
 El DSS sigue siendo autoridad de autenticación y autorización. GIS solicita el contexto por backend-to-backend con el token interno existente y la identidad derivada de la cookie DSS validada; la autorización se vuelve a comprobar para cada Issue. Nunca se confía en un rol, propietario o ID de usuario enviado por el navegador.
+
+
+## Imágenes satelitales
+
+La sección de imágenes satelitales agrupa proveedor y selector de producto con un control de opacidad compacto. Mantiene visible la atribución de cada proveedor a través de los controles cartográficos, indica resolución y periodo nominal, y aclara que las composiciones RGB son de consulta visual. El indicador de carga/error es no bloqueante; la cartografía vectorial y las geometrías siguen visibles por encima de la imagen. El mismo control aplica a 2D y al terreno 3D general.

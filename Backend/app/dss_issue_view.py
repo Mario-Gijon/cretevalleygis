@@ -126,7 +126,7 @@ async def _published_alternative(issue_id: str, alternative_id: str, request: Re
 async def get_issue_alternatives(issue_id: str, request: Request) -> dict[str, Any]:
     context = await _authorized_issue_context(issue_id, request)
     alternatives = context.get("alternatives")
-    if not isinstance(alternatives, list) or len(alternatives) > 100:
+    if not isinstance(alternatives, list) or any(not isinstance(item, dict) for item in alternatives):
         raise HTTPException(status_code=502, detail="DSS returned an unsupported alternative list.")
 
     source_refs: dict[str, set[str]] = {}
