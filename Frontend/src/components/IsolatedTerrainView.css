@@ -81,6 +81,18 @@
   white-space: nowrap;
 }
 
+.isolated-terrain-context-label {
+  display: block;
+  max-width: min(70vw, 640px);
+  overflow: hidden;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .isolated-terrain-close {
   display: grid;
   width: 34px;

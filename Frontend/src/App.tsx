@@ -106,6 +106,7 @@ type AreaPanelView = "list" | "detail";
 type TerrainTheme = "elevation" | "slope" | "aspect";
 type ViewMode = "2d" | "3d";
 type IsolatedTerrainTarget = { areaId: string; geometryRevision: number; analysisId: string; persistent?: { projectId: string; geometryId: string; analysisUuid: string } };
+type DssIssueTerrainTarget = { alternativeId: string; name: string; areaM2: number; analysisId: string; origin: "published_analysis" | "current_visualization" };
 
 const Terrain3DView = lazy(() => import("@/components/Terrain3DView"));
 const IsolatedTerrainView = lazy(() => import("@/components/IsolatedTerrainView"));
@@ -215,6 +216,7 @@ export default function App() {
   );
   const [panelTab, setPanelTab] = useState<PanelTab>(() => dssIssueId ? "areas" : "layers");
   const [areaPanelView, setAreaPanelView] = useState<AreaPanelView>("list");
+  const [dssIssueTerrainTarget, setDssIssueTerrainTarget] = useState<DssIssueTerrainTarget | null>(null);
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [comparisonHasUnsaved, setComparisonHasUnsaved] = useState(false);
   const [comparisonWriteBusy, setComparisonWriteBusy] = useState(false);
@@ -1757,6 +1759,7 @@ export default function App() {
           ))}
 
           {panelTab === "areas" && dssIssueId && <DssIssueAlternativesPanel
+            issueId={dssIssueId}
             issueName={issueAlternatives.context?.issue.name ?? null}
             alternatives={issueAlternatives.alternatives}
             criteria={issueAlternatives.criteria}
@@ -1768,6 +1771,7 @@ export default function App() {
             onToggleVisibility={issueAlternatives.toggleVisibility}
             onFocus={(id) => issueAlternatives.focus(id, mapRef.current)}
             onRetry={() => { void issueAlternatives.load(); }}
+            onOpenModel={setDssIssueTerrainTarget}
           />}
           {panelTab === "areas" && !dssIssueId && <ProjectWorkspaceControl
             projects={projectCatalog.projects}
@@ -2316,6 +2320,25 @@ export default function App() {
             persistentIdentity={isolatedTerrainTarget.persistent}
             theme={theme}
             onClose={() => setIsolatedTerrainTarget(null)}
+          />
+        </Suspense>
+      )}
+      {dssIssueId && dssIssueTerrainTarget && (
+        <Suspense fallback={(
+          <div className="isolated-terrain-backdrop" data-theme={theme} role="status">
+            <div className="isolated-terrain-state"><LoaderCircle size={18} className="spinner" aria-hidden="true" /> Abriendo el modelo de la alternativa…</div>
+          </div>
+        )}>
+          <IsolatedTerrainView
+            key={`${dssIssueTerrainTarget.alternativeId}:${dssIssueTerrainTarget.analysisId}`}
+            areaName={dssIssueTerrainTarget.name}
+            areaAreaM2={dssIssueTerrainTarget.areaM2}
+            analysisId={dssIssueTerrainTarget.analysisId}
+            theme={theme}
+            modelContextLabel={dssIssueTerrainTarget.origin === "published_analysis"
+              ? "Modelo recuperado del análisis publicado vinculado a esta geometría."
+              : "Visualización topográfica actual; no es evidencia histórica del Issue."}
+            onClose={() => setDssIssueTerrainTarget(null)}
           />
         </Suspense>
       )}

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Feature from "ol/Feature.js";
 import type Map from "ol/Map.js";
 import GeoJSON from "ol/format/GeoJSON.js";
+import { getArea } from "ol/sphere.js";
 import type Geometry from "ol/geom/Geometry.js";
 import { createEmpty, extend, isEmpty } from "ol/extent.js";
 import VectorLayer from "ol/layer/Vector.js";
@@ -17,7 +18,7 @@ export type IssueGeoJSON = { type: string; coordinates: unknown };
 export type DssIssueAlternative = {
   id: string; name: string; description: string | null; position: number;
   geographic: boolean; geometry?: IssueGeoJSON | null; geometryId?: string;
-  publicationId?: string; sourceName?: string | null;
+  publicationId?: string; sourceName?: string | null; areaM2?: number;
 };
 export type DssIssueCriterion = {
   id: string; criterionId: string; name: string; description?: string | null;
@@ -95,6 +96,7 @@ export function useDssIssueAlternatives(issueId: string | null) {
       if (generation !== generationRef.current || controller.signal.aborted) return;
       if (!next?.issue?.id || !Array.isArray(next.alternatives) || !Array.isArray(next.criteria)) throw new Error("GIS recibió un contexto de problema incompleto.");
       const format = new GeoJSON();
+      const areaByAlternative = new globalThis.Map<string, number>();
       const features = next.alternatives.flatMap((alternative) => {
         if (!alternative.geographic || !alternative.geometry) return [];
         const feature = format.readFeature({
@@ -103,8 +105,18 @@ export function useDssIssueAlternatives(issueId: string | null) {
           properties: { alternativeId: alternative.id, name: alternative.name, visible: true },
         }, { dataProjection: "EPSG:4326", featureProjection: "EPSG:3857" }) as Feature<Geometry>;
         feature.setId(alternative.id);
+        const geometry = feature.getGeometry();
+        const areaM2 = geometry && (geometry.getType() === "Polygon" || geometry.getType() === "MultiPolygon")
+          ? getArea(geometry, { projection: "EPSG:3857" })
+          : undefined;
+        if (areaM2 !== undefined) areaByAlternative.set(alternative.id, areaM2);
+        feature.set("areaM2", areaM2);
         return [feature];
       });
+      next.alternatives = next.alternatives.map((alternative) => ({
+        ...alternative,
+        ...(areaByAlternative.has(alternative.id) ? { areaM2: areaByAlternative.get(alternative.id) } : {}),
+      }));
       const source = layer.getSource();
       source?.clear(true);
       source?.addFeatures(features);

@@ -11,13 +11,14 @@ import urllib.request
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.database import DatabaseUnavailable, api_connection
 
 router = APIRouter()
 OBJECT_ID_RE = re.compile(r"^[0-9a-f]{24}$", re.IGNORECASE)
 MAX_CONTEXT_BYTES = 8 * 1024 * 1024
+ANALYSIS_ID_RE = re.compile(r"^[0-9a-f]{16}$", re.IGNORECASE)
 
 
 async def _dss_issue_context(issue_id: str, actor_id: str) -> dict[str, Any]:
@@ -49,15 +50,81 @@ async def _dss_issue_context(issue_id: str, actor_id: str) -> dict[str, Any]:
     return payload["data"]
 
 
-@router.get("/api/dss/issues/{issue_id}/alternatives")
-async def get_issue_alternatives(issue_id: str, request: Request) -> dict[str, Any]:
+async def _authorized_issue_context(issue_id: str, request: Request) -> dict[str, Any]:
     principal = getattr(request.state, "principal", None)
     if principal is None or principal.source != "dss_cookie":
         raise HTTPException(status_code=401, detail="A valid DSS user session is required.")
     if not OBJECT_ID_RE.fullmatch(issue_id):
         raise HTTPException(status_code=404, detail="DSS issue not found.")
+    return await _dss_issue_context(issue_id, principal.user_id)
 
-    context = await _dss_issue_context(issue_id, principal.user_id)
+
+async def _published_alternative(issue_id: str, alternative_id: str, request: Request) -> dict[str, Any]:
+    if not OBJECT_ID_RE.fullmatch(alternative_id):
+        raise HTTPException(status_code=404, detail="DSS alternative not found.")
+    context = await _authorized_issue_context(issue_id, request)
+    alternatives = context.get("alternatives")
+    if not isinstance(alternatives, list):
+        raise HTTPException(status_code=502, detail="DSS returned an invalid alternative list.")
+    alternative = next((item for item in alternatives if isinstance(item, dict) and str(item.get("id")) == alternative_id), None)
+    if alternative is None:
+        raise HTTPException(status_code=404, detail="DSS alternative not found.")
+    source = alternative.get("source")
+    if not isinstance(source, dict):
+        raise HTTPException(status_code=422, detail="This manual alternative has no published geography.")
+    try:
+        publication_id = str(UUID(str(source.get("publicationId"))))
+        geometry_id = str(UUID(str(source.get("geometryId"))))
+    except (ValueError, TypeError, AttributeError) as error:
+        raise HTTPException(status_code=502, detail="DSS returned an invalid GIS source reference.") from error
+    try:
+        async with api_connection() as connection:
+            cursor = await connection.execute(
+                "SELECT created_at, publication_payload FROM gis.objective_comparison_publications WHERE id = %s::uuid",
+                (publication_id,),
+            )
+            row = await cursor.fetchone()
+    except DatabaseUnavailable as error:
+        raise HTTPException(status_code=503, detail="GIS publication storage is temporarily unavailable.") from error
+    if row is None:
+        raise HTTPException(status_code=404, detail="The GIS publication referenced by this issue is unavailable.")
+    publication = row["publication_payload"]
+    if isinstance(publication, str):
+        publication = json.loads(publication)
+    candidates = publication.get("comparison", {}).get("alternatives", [])
+    published = next((item for item in candidates if str(item.get("geometry_id")) == geometry_id), None)
+    if published is None or not isinstance(published.get("geometry_snapshot"), dict):
+        raise HTTPException(status_code=404, detail="The published geometry referenced by this issue is unavailable.")
+    geometry = published["geometry_snapshot"]
+    geometry_revision = published.get("geometry_revision")
+    archived_analyses = [
+        item for item in publication.get("analyses", [])
+        if isinstance(item, dict)
+        and str(item.get("geometry_id")) == geometry_id
+        and (geometry_revision is None or item.get("geometry_revision") == geometry_revision)
+    ]
+    return {
+        "issue": context.get("issue"),
+        "alternative": {
+            "id": alternative_id,
+            "name": str(alternative.get("name", "Alternative")),
+            "description": alternative.get("description"),
+            "position": alternative.get("position", 0),
+        },
+        "geometry": geometry,
+        "geometryId": geometry_id,
+        "geometryRevision": geometry_revision,
+        "geometryFingerprint": published.get("geometry_fingerprint"),
+        "publicationId": publication_id,
+        "publicationCreatedAt": row["created_at"].isoformat() if hasattr(row["created_at"], "isoformat") else row["created_at"],
+        "sourceName": published.get("name"),
+        "analysisSnapshots": archived_analyses,
+    }
+
+
+@router.get("/api/dss/issues/{issue_id}/alternatives")
+async def get_issue_alternatives(issue_id: str, request: Request) -> dict[str, Any]:
+    context = await _authorized_issue_context(issue_id, request)
     alternatives = context.get("alternatives")
     if not isinstance(alternatives, list) or len(alternatives) > 100:
         raise HTTPException(status_code=502, detail="DSS returned an unsupported alternative list.")
@@ -135,3 +202,70 @@ async def get_issue_alternatives(issue_id: str, request: Request) -> dict[str, A
     if len(encoded) > MAX_CONTEXT_BYTES:
         raise HTTPException(status_code=413, detail="The combined issue geometry snapshots are too large to display.")
     return result
+
+
+@router.get("/api/dss/issues/{issue_id}/alternatives/{alternative_id}")
+async def get_issue_alternative_details(issue_id: str, alternative_id: str, request: Request) -> dict[str, Any]:
+    result = await _published_alternative(issue_id, alternative_id, request)
+    encoded = json.dumps(result, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if len(encoded) > MAX_CONTEXT_BYTES:
+        raise HTTPException(status_code=413, detail="The archived alternative details exceed the display size limit.")
+    return result
+
+
+@router.post("/api/dss/issues/{issue_id}/alternatives/{alternative_id}/terrain-model")
+async def prepare_issue_alternative_model(issue_id: str, alternative_id: str, request: Request, response: Response) -> dict[str, Any]:
+    snapshot = await _published_alternative(issue_id, alternative_id, request)
+    geometry = snapshot["geometry"]
+    if geometry.get("type") not in {"Polygon", "MultiPolygon"}:
+        raise HTTPException(status_code=422, detail="A 3D terrain model requires a published polygon.")
+
+    # Reuse an archived analysis job only when it is still available and its
+    # geometry and analytic payload exactly match the immutable publication.
+    from app.main import analysis_status_response, create_terrain_analysis_job, get_analysis_job_or_404
+
+    for archived in snapshot["analysisSnapshots"]:
+        analysis_id = str(archived.get("analysis_job_id") or "")
+        if (
+            archived.get("availability") != "available"
+            or archived.get("data_status") == "no_valid_data"
+            or not ANALYSIS_ID_RE.fullmatch(analysis_id)
+        ):
+            continue
+        try:
+            job = await asyncio.to_thread(get_analysis_job_or_404, analysis_id)
+        except HTTPException:
+            continue
+        if (
+            job.status == "completed"
+            and json.dumps(job.geometry, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            == json.dumps(geometry, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            and job.result == archived.get("result_payload")
+            and job.source == archived.get("source")
+            and job.horizontal_crs == archived.get("horizontal_crs")
+            and float(job.resolution_m or 0) == float(archived.get("resolution_m") or 0)
+        ):
+            return {
+                "analysis_id": job.analysis_id,
+                "status": "completed",
+                "stage": "Modelo recuperado del análisis publicado",
+                "model_origin": "published_analysis",
+                "archived_analysis_id": archived.get("analysis_id"),
+            }
+
+    try:
+        job, response_status = await asyncio.to_thread(
+            create_terrain_analysis_job,
+            snapshot["alternative"]["name"][:120] or "Alternativa publicada",
+            geometry,
+        )
+    except HTTPException:
+        raise
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    response.status_code = response_status
+    return {
+        **analysis_status_response(job),
+        "model_origin": "current_visualization",
+        "archived_analysis_id": None,
+    }

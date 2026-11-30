@@ -39,6 +39,7 @@ type IsolatedTerrainViewProps = {
   areaAreaM2: number;
   analysisId: string;
   persistentIdentity?: PersistentTerrainModelIdentity;
+  modelContextLabel?: string;
   theme: "light" | "dark";
   onClose: () => void;
 };
@@ -304,7 +305,7 @@ function scheduleSceneRender(
   });
 }
 
-export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, persistentIdentity, theme, onClose }: IsolatedTerrainViewProps) {
+export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, persistentIdentity, modelContextLabel, theme, onClose }: IsolatedTerrainViewProps) {
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
   const [retryVersion, setRetryVersion] = useState(0);
   const [rendererVersion, setRendererVersion] = useState(0);
@@ -1002,6 +1003,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
             <div>
               <p>MODELO DE TERRENO 3D</p>
               <h2 id="isolated-terrain-title">{areaName}</h2>
+              {modelContextLabel && <small className="isolated-terrain-context-label">{modelContextLabel}</small>}
             </div>
           </div>
           <button className="isolated-terrain-close" type="button" aria-label="Cerrar modelo 3D" onClick={onClose}>
