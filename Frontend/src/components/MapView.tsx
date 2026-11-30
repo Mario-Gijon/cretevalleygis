@@ -75,13 +75,13 @@ export type OverlayLayers = Record<GeographicOverlayId, ImageLayer<ImageWMS>>;
 export type VectorBaseMapLayers = Record<OpenFreeMapId, LayerGroup>;
 export type BaseMapLayers = {
   osm: TileLayer<OSM>;
-  satellite: TileLayer<XYZ>;
   qgis: ImageLayer<ImageWMS>;
   vector: VectorBaseMapLayers;
   overlays: OverlayLayers;
   topography: Record<TopographicLayerId, WebGLTileLayer> | null;
   nasaObservation: TileLayer<XYZ>;
   highResolutionImagery: TileLayer<XYZ | TileWMS>;
+  highResolutionImageryPending: TileLayer<XYZ | TileWMS>;
 };
 export type QgisStatus = "idle" | "loading" | "available" | "error";
 type VectorTileListenerCleanup = () => void;
@@ -321,6 +321,7 @@ type MapViewProps = {
   highResolutionImageryVisible: boolean;
   highResolutionImageryOpacity: number;
   highResolutionImagerySource: HighResolutionImagerySourceId | null;
+  highResolutionImageryStatus: HighResolutionImageryStatus;
   overlayVisibility: Record<GeographicOverlayId, boolean>;
   onStatusChange: (status: MapStatus) => void;
   onQgisStatusChange: (status: QgisStatus) => void;
@@ -328,6 +329,7 @@ type MapViewProps = {
   onOverlayAvailabilityChange: (id: GeographicOverlayId, available: boolean) => void;
   onSatelliteImageryStatusChange: (status: SatelliteImageryStatus) => void;
   onHighResolutionImageryStatusChange: (status: HighResolutionImageryStatus) => void;
+  onHighResolutionImageryDisplayedSourceChange: (source: HighResolutionImagerySourceId | null) => void;
   onExplorationTerrainStatusChange: (status: ExplorationTerrainStatus) => void;
   onExplorationElevationScaleChange: (scale: ExplorationElevationScale) => void;
   onMapReady: (map: Map) => (() => void) | void;
@@ -369,6 +371,7 @@ export default function MapView({
   highResolutionImageryVisible,
   highResolutionImageryOpacity,
   highResolutionImagerySource,
+  highResolutionImageryStatus,
   overlayVisibility,
   onStatusChange,
   onQgisStatusChange,
@@ -376,6 +379,7 @@ export default function MapView({
   onOverlayAvailabilityChange,
   onSatelliteImageryStatusChange,
   onHighResolutionImageryStatusChange,
+  onHighResolutionImageryDisplayedSourceChange,
   onExplorationTerrainStatusChange,
   onExplorationElevationScaleChange,
   onMapReady,
@@ -424,13 +428,6 @@ export default function MapView({
     let initialQgisFailureTimer: ReturnType<typeof setTimeout> | undefined;
     const osmSource = new OSM();
     const osmLayer = new TileLayer({ source: osmSource, visible: false });
-    const satelliteSource = new XYZ({
-      url: HIGH_RESOLUTION_IMAGERY.sentinel2024.urlTemplate,
-      maxZoom: HIGH_RESOLUTION_IMAGERY.sentinel2024.maxZoom,
-      crossOrigin: "anonymous",
-      attributions: HIGH_RESOLUTION_IMAGERY.sentinel2024.attribution,
-    });
-    const satelliteLayer = new TileLayer({ source: satelliteSource, visible: false, opacity: 1, zIndex: 0 });
     const nasaObservationSource = new XYZ({
       urls: buildGibsTileUrls(satelliteImagerySourceId, satelliteObservationDate ?? "2000-01-01"),
       maxZoom: NASA_GIBS_PRODUCTS[satelliteImagerySourceId].maxZoom,
@@ -470,6 +467,10 @@ export default function MapView({
         attributions: HIGH_RESOLUTION_IMAGERY.sentinel2024.attribution,
       });
     const highResolutionLayer = new TileLayer({ source: highResolutionSource, visible: false, opacity: highResolutionImageryOpacity / 100, zIndex: 14 });
+    highResolutionLayer.set("imagerySourceId", highResolutionImagerySource);
+    highResolutionLayer.set("imageryLoaded", false);
+    const highResolutionPendingLayer = new TileLayer({ source: highResolutionSource, visible: false, opacity: highResolutionImageryOpacity / 100, zIndex: 14.01 });
+    highResolutionPendingLayer.set("imagerySourceId", null);
     const vectorBaseMapLayers = Object.fromEntries(
       Object.keys(OPEN_FREE_MAP_STYLES).map((id) => [
         id,
@@ -528,9 +529,9 @@ export default function MapView({
         osmLayer,
         qgisLayer,
         ...Object.values(vectorBaseMapLayers),
-        satelliteLayer,
         nasaObservationLayer,
         highResolutionLayer,
+        highResolutionPendingLayer,
         ...(topographyLayers ? Object.values(topographyLayers) : []),
         overlayLayers.boundaries,
         overlayLayers.localities,
@@ -882,13 +883,13 @@ export default function MapView({
     mapRef.current = map;
     baseLayersRef.current = {
       osm: osmLayer,
-      satellite: satelliteLayer,
       qgis: qgisLayer,
       vector: vectorBaseMapLayers,
       overlays: overlayLayers,
       topography: topographyLayers,
       nasaObservation: nasaObservationLayer,
       highResolutionImagery: highResolutionLayer,
+      highResolutionImageryPending: highResolutionPendingLayer,
     };
     setMapGeneration((generation) => generation + 1);
     const updateCenter = () => {
@@ -995,41 +996,141 @@ export default function MapView({
   }, [active, baseLayersRef, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate, onSatelliteImageryStatusChange]);
 
   useEffect(() => {
-    const layer = baseLayersRef.current?.highResolutionImagery;
-    if (!layer) return;
+    const layers = baseLayersRef.current;
+    if (!layers) return;
+    let primary = layers.highResolutionImagery;
+    let pending = layers.highResolutionImageryPending;
+    const opacity = highResolutionImageryOpacity / 100;
+    primary.setOpacity(opacity);
+    pending.setOpacity(opacity);
+    primary.setZIndex(14);
+    pending.setZIndex(14.01);
+
     if (!highResolutionImageryVisible) {
-      layer.setVisible(false);
+      primary.setVisible(false);
+      pending.setVisible(false);
       onHighResolutionImageryStatusChange("disabled");
       return;
     }
     if (!highResolutionImagerySource) {
-      layer.setVisible(false);
+      primary.setVisible(false);
+      pending.setVisible(false);
+      onHighResolutionImageryDisplayedSourceChange(null);
       onHighResolutionImageryStatusChange("no-coverage");
       return;
     }
-    const source = highResolutionImagerySource === "pnoa"
+    if (!active) {
+      primary.setVisible(false);
+      pending.setVisible(false);
+      onHighResolutionImageryStatusChange("disabled");
+      return;
+    }
+
+    const currentSourceId = primary.get("imagerySourceId") as HighResolutionImagerySourceId | null;
+    if (currentSourceId === highResolutionImagerySource) {
+      pending.setVisible(false);
+      primary.setVisible(true);
+      const source = primary.getSource();
+      let loaded = primary.get("imageryLoaded") === true;
+      const onLoad = () => {
+        loaded = true;
+        primary.set("imageryLoaded", true);
+        onHighResolutionImageryDisplayedSourceChange(highResolutionImagerySource);
+        onHighResolutionImageryStatusChange("available");
+      };
+      const onError = () => {
+        if (!loaded) onHighResolutionImageryStatusChange("error");
+      };
+      const keys = [source?.on("tileloadend", onLoad), source?.on("tileloaderror", onError)].filter(Boolean);
+      onHighResolutionImageryDisplayedSourceChange(loaded ? highResolutionImagerySource : null);
+      onHighResolutionImageryStatusChange(loaded ? "available" : "loading");
+      return () => unByKey(keys as never);
+    }
+
+    const candidateSource = highResolutionImagerySource === "pnoa"
       ? new TileWMS({
         url: HIGH_RESOLUTION_IMAGERY.pnoa.url,
         params: { LAYERS: HIGH_RESOLUTION_IMAGERY.pnoa.layer, VERSION: "1.3.0", FORMAT: "image/jpeg", TRANSPARENT: false },
         crossOrigin: "anonymous",
         attributions: HIGH_RESOLUTION_IMAGERY.pnoa.attribution,
       })
-      : new XYZ({ url: HIGH_RESOLUTION_IMAGERY.sentinel2024.urlTemplate, maxZoom: HIGH_RESOLUTION_IMAGERY.sentinel2024.maxZoom, crossOrigin: "anonymous", attributions: HIGH_RESOLUTION_IMAGERY.sentinel2024.attribution });
-    let loaded = false;
-    const handleLoad = () => { loaded = true; if (layer.getSource() === source) onHighResolutionImageryStatusChange("available"); };
-    const handleError = () => { if (layer.getSource() === source && !loaded) onHighResolutionImageryStatusChange("error"); };
-    const keys = [source.on("tileloadend", handleLoad), source.on("tileloaderror", handleError)];
-    layer.setSource(source);
-    layer.setOpacity(highResolutionImageryOpacity / 100);
-    const visible = active;
-    layer.setVisible(visible);
-    onHighResolutionImageryStatusChange(visible ? "loading" : "disabled");
-    return () => unByKey(keys);
-  }, [active, baseLayersRef, highResolutionImageryVisible, highResolutionImageryOpacity, highResolutionImagerySource, onHighResolutionImageryStatusChange]);
+      : new XYZ({
+        url: HIGH_RESOLUTION_IMAGERY.sentinel2024.urlTemplate,
+        maxZoom: HIGH_RESOLUTION_IMAGERY.sentinel2024.maxZoom,
+        crossOrigin: "anonymous",
+        attributions: HIGH_RESOLUTION_IMAGERY.sentinel2024.attribution,
+      });
+    pending.setSource(candidateSource);
+    pending.set("imagerySourceId", highResolutionImagerySource);
+    pending.set("imageryLoaded", false);
+    pending.setOpacity(opacity);
+    pending.setVisible(true);
+    primary.setVisible(primary.get("imageryLoaded") === true);
+    onHighResolutionImageryStatusChange("loading");
 
-  useEffect(() => {
-    baseLayersRef.current?.satellite.setVisible(active && baseMap === "satellite");
-  }, [active, baseLayersRef, baseMap]);
+    let inFlight = 0;
+    let loadedAny = false;
+    let hadError = false;
+    let settleTimer: number | null = null;
+    let failureTimer: number | null = window.setTimeout(() => {
+      failureTimer = null;
+      if (!loadedAny || inFlight > 0) {
+        pending.setVisible(false);
+        primary.setVisible(primary.get("imageryLoaded") === true);
+        onHighResolutionImageryStatusChange("error");
+      }
+    }, 15_000);
+    const clearTimers = () => {
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      if (failureTimer !== null) window.clearTimeout(failureTimer);
+    };
+    const swapIfReady = () => {
+      if (inFlight > 0) return;
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+      settleTimer = window.setTimeout(() => {
+        if (failureTimer !== null) window.clearTimeout(failureTimer);
+        failureTimer = null;
+        if (hadError || !loadedAny || baseLayersRef.current !== layers) {
+          pending.setVisible(false);
+          primary.setVisible(primary.get("imageryLoaded") === true);
+          onHighResolutionImageryStatusChange("error");
+          return;
+        }
+        pending.set("imageryLoaded", true);
+        pending.setVisible(true);
+        primary.setVisible(false);
+        const oldPrimary = primary;
+        layers.highResolutionImagery = pending;
+        layers.highResolutionImageryPending = oldPrimary;
+        onHighResolutionImageryDisplayedSourceChange(highResolutionImagerySource);
+        onHighResolutionImageryStatusChange("available");
+      }, 120);
+    };
+    const onStart = () => {
+      inFlight += 1;
+      if (settleTimer !== null) window.clearTimeout(settleTimer);
+    };
+    const onEnd = () => {
+      loadedAny = true;
+      pending.set("imageryLoaded", true);
+      inFlight = Math.max(0, inFlight - 1);
+      swapIfReady();
+    };
+    const onError = () => {
+      hadError = true;
+      inFlight = Math.max(0, inFlight - 1);
+      swapIfReady();
+    };
+    const keys = [
+      candidateSource.on("tileloadstart", onStart),
+      candidateSource.on("tileloadend", onEnd),
+      candidateSource.on("tileloaderror", onError),
+    ];
+    return () => {
+      clearTimers();
+      unByKey(keys);
+    };
+  }, [active, baseLayersRef, highResolutionImageryVisible, highResolutionImageryOpacity, highResolutionImagerySource, onHighResolutionImageryDisplayedSourceChange, onHighResolutionImageryStatusChange]);
 
   useEffect(() => {
     const layers = baseLayersRef.current;
@@ -1046,6 +1147,7 @@ export default function MapView({
     const indexById = new globalThis.Map(cartographicLayerOrder.map((id, index) => [id, index] as const));
     const order = (id: CartographicLayerId) => 10 + (indexById.get(id) ?? cartographicLayerOrder.length);
     layers.highResolutionImagery.setZIndex(order("high-resolution-imagery"));
+    layers.highResolutionImageryPending.setZIndex(order("high-resolution-imagery") + 0.01);
     layers.nasaObservation.setZIndex(order("nasa-observation"));
     (Object.keys(layers.overlays) as GeographicOverlayId[]).forEach((id) => layers.overlays[id].setZIndex(order(`geographic:${id}`)));
     if (layers.topography) (Object.keys(layers.topography) as TopographicLayerId[]).forEach((id) => layers.topography?.[id].setZIndex(order(`topography:${id}`)));
@@ -1078,7 +1180,6 @@ export default function MapView({
       const styleId: OpenFreeMapId | null = id in OPEN_FREE_MAP_STYLES ? id as OpenFreeMapId : null;
       const useVectorStyle = Boolean(styleId && vectorLoadedRef.current.has(styleId));
       layers.osm.setVisible(id === "osm");
-      layers.satellite.setVisible(active && id === "satellite");
       layers.qgis.setVisible(id === "qgis");
       (Object.keys(layers.vector) as OpenFreeMapId[]).forEach((vectorId) => {
         layers.vector[vectorId].setVisible(vectorId === styleId && useVectorStyle);
@@ -1096,7 +1197,7 @@ export default function MapView({
       mapRef.current?.render();
     };
 
-    if (baseMap === "osm" || baseMap === "qgis" || baseMap === "satellite" || baseMap === "none") {
+    if (baseMap === "osm" || baseMap === "qgis" || baseMap === "none") {
       activate(baseMap);
       return;
     }
@@ -1218,12 +1319,19 @@ export default function MapView({
 
 
   return (
-    <div
-      ref={targetRef}
-      className={`map-canvas${active ? "" : " map-canvas--inactive"}`}
-      role="application"
-      aria-label="Mapa interactivo"
-      tabIndex={0}
-    />
+    <>
+      <div
+        ref={targetRef}
+        className={`map-canvas${active ? "" : " map-canvas--inactive"}`}
+        role="application"
+        aria-label="Mapa interactivo"
+        tabIndex={0}
+      />
+      {active && highResolutionImageryVisible && (highResolutionImageryStatus === "loading" || highResolutionImageryStatus === "error") && (
+        <div className={`map-imagery-status${highResolutionImageryStatus === "error" ? " map-imagery-status--error" : ""}`} role={highResolutionImageryStatus === "error" ? "alert" : "status"}>
+          {highResolutionImageryStatus === "loading" ? "Cargando imágenes; se mantiene visible la fuente anterior…" : "No se pudo cargar la nueva fuente; se conserva la imagen disponible."}
+        </div>
+      )}
+    </>
   );
 }

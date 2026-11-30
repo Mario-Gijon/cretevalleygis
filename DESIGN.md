@@ -65,3 +65,11 @@ El DSS sigue siendo autoridad de autenticación y autorización. GIS solicita el
 ## Imágenes satelitales
 
 La sección de imágenes satelitales agrupa proveedor y selector de producto con un control de opacidad compacto. Mantiene visible la atribución de cada proveedor a través de los controles cartográficos, indica resolución y periodo nominal, y aclara que las composiciones RGB son de consulta visual. El indicador de carga/error es no bloqueante; la cartografía vectorial y las geometrías siguen visibles por encima de la imagen. El mismo control aplica a 2D y al terreno 3D general.
+
+
+## Capas satelitales y texturas 3D
+
+- El panel presenta seis mapas base exclusivos, tarjetas independientes para capas visuales, una sección compacta de información geográfica y una lista de capas activas en acordeones. Los controles de orden siguen por debajo de dibujos y alternativas; los ajustes específicos permanecen junto a su capa.
+- Un único overlay reúne Sentinel-2 Cloudless y PNOA con selección automática o manual. El cambio conserva la imagen previa hasta confirmar teselas nuevas, usa histéresis en el umbral regional y deja visible el crédito del proveedor efectivamente mostrado. El zoom por encima del nivel nativo amplía teselas existentes sin prometer detalle adicional.
+- En el modelo aislado se aplican texturas sobre los triángulos físicos de las dos extensiones existentes. Coordenadas UTM se transforman a Web Mercator y los UV mantienen la alineación con el raster; los huecos, componentes desconectados y NoData siguen las mallas. Las texturas son capas visuales actuales, independientes de geometría, elevación y resultados analíticos.
+- Los requests de textura están acotados por número de teselas y caché, y las peticiones obsoletas se cancelan. Fuentes que requieren credenciales o tienen términos de uso no comprobados siguen fuera del selector.

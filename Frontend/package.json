@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "test:terrain-model": "node scripts/test-terrain-model-mesh.mjs",
+    "test:terrain-coordinate-projection": "node --experimental-strip-types scripts/test-terrain-coordinate-projection.mjs",
     "test:persistence": "node --experimental-strip-types scripts/test-projects-api.mjs",
     "test:projects-api": "node --experimental-strip-types scripts/test-projects-api.mjs",
     "test:persistent-analyses": "node --experimental-strip-types scripts/test-persistent-analyses-api.mjs",

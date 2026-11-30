@@ -128,11 +128,15 @@ export function resolveHighResolutionImagery(
   longitude: number,
   latitude: number,
   zoom: number,
+  currentSource: HighResolutionImagerySourceId | null = null,
 ): HighResolutionImagerySourceId | null {
   const inPnoaCoverage = PNOA_COVERAGE_RINGS.some((ring) => pointInRing(longitude, latitude, ring));
   if (mode === "pnoa") return inPnoaCoverage ? "pnoa" : null;
   if (mode === "sentinel2024") return "sentinel2024";
-  return inPnoaCoverage && zoom >= PNOA_MIN_ZOOM ? "pnoa" : "sentinel2024";
+  // Keep the regional source through a narrow zoom band to prevent source flapping.
+  if (inPnoaCoverage && zoom >= PNOA_MIN_ZOOM) return "pnoa";
+  if (inPnoaCoverage && currentSource === "pnoa" && zoom >= PNOA_MIN_ZOOM - 0.6) return "pnoa";
+  return "sentinel2024";
 }
 
 export type CartographicSourceCategory = "base-map" | "observation" | "overlay" | "analytical" | "energy" | "environmental" | "territorial";

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Box, Eye, EyeOff, Info, LocateFixed, LoaderCircle, RefreshCw, X } from "lucide-react";
 import GeoJSON from "ol/format/GeoJSON.js";
 import { formatArea, formatDistance, getGeometryInfo } from "@/lib/geometry-metrics";
@@ -12,6 +12,7 @@ type Props = {
   onSelect: (id: string) => void; onToggleVisibility: (id: string) => void;
   onFocus: (id: string) => void; onRetry: () => void;
   onOpenModel: (model: { alternativeId: string; name: string; areaM2: number; analysisId: string; origin: "published_analysis" | "current_visualization" }) => void;
+  onRegisterModelNavigation?: (navigate: ((id: string) => void) | null) => void;
 };
 type DetailRecord = Record<string, unknown>;
 type AlternativeDetails = {
@@ -180,7 +181,7 @@ function displayValue(value: number | null, unit: string, status: string) {
 }
 
 export function DssIssueAlternativesPanel(props: Props) {
-  const { issueId, issueName, alternatives, criteria, status, error, selectedId, visibleIds, onSelect, onToggleVisibility, onFocus, onRetry, onOpenModel } = props;
+  const { issueId, issueName, alternatives, criteria, status, error, selectedId, visibleIds, onSelect, onToggleVisibility, onFocus, onRetry, onOpenModel, onRegisterModelNavigation } = props;
   const [detailState, setDetailState] = useState<{ alternativeId: string; status: "loading" } | { alternativeId: string; status: "ready"; data: AlternativeDetails } | { alternativeId: string; status: "error"; message: string } | null>(null);
   const [modelStates, setModelStates] = useState<Record<string, ModelState>>({});
   const detailAbortRef = useRef<AbortController | null>(null);
@@ -205,7 +206,7 @@ export function DssIssueAlternativesPanel(props: Props) {
     }
   };
 
-  const viewModel = async (alternative: DssIssueAlternative) => {
+  const viewModel = useCallback(async (alternative: DssIssueAlternative) => {
     const existing = modelStates[alternative.id];
     if (existing?.status === "ready") {
       onOpenModel({ alternativeId: alternative.id, name: alternative.name, areaM2: alternative.areaM2 ?? 0, analysisId: existing.analysisId, origin: existing.origin });
@@ -247,7 +248,16 @@ export function DssIssueAlternativesPanel(props: Props) {
     } finally {
       if (modelAbortRef.current.get(alternative.id) === controller) modelAbortRef.current.delete(alternative.id);
     }
-  };
+  }, [issueId, modelStates, onOpenModel]);
+  const navigateModel = useCallback((id: string) => {
+    const alternative = alternatives.find((item) => item.id === id
+      && (item.geometry?.type === "Polygon" || item.geometry?.type === "MultiPolygon"));
+    if (alternative) void viewModel(alternative);
+  }, [alternatives, viewModel]);
+  useEffect(() => {
+    onRegisterModelNavigation?.(navigateModel);
+    return () => onRegisterModelNavigation?.(null);
+  }, [navigateModel, onRegisterModelNavigation]);
   return <section className="dss-issue-panel" aria-label="Alternativas del problema">
     <div className="dss-issue-panel__intro">
       <span className="dss-issue-panel__eyebrow">CONSULTA DEL DSS</span>

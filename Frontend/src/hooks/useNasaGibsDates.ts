@@ -51,7 +51,12 @@ export function useNasaGibsDates(productId: NasaGibsProductId, enabled: boolean)
     }
 
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 12_000);
+    let active = true;
+    let timedOut = false;
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 12_000);
     setLoading(true);
     setError(false);
     setDateResult({ productId, dates: safeCachedDates });
@@ -72,15 +77,15 @@ export function useNasaGibsDates(productId: NasaGibsProductId, enabled: boolean)
         setError(false);
       })
       .catch(() => {
-        if (controller.signal.aborted) return;
-        setError(true);
+        if (active && (!controller.signal.aborted || timedOut)) setError(true);
       })
       .finally(() => {
         window.clearTimeout(timeout);
-        if (!controller.signal.aborted) setLoading(false);
+        if (active) setLoading(false);
       });
 
     return () => {
+      active = false;
       window.clearTimeout(timeout);
       controller.abort();
     };

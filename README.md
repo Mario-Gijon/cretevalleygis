@@ -18,7 +18,9 @@ Sustituye los dos valores de ejemplo de `POSTGIS_*_PASSWORD` en `.env` por contr
 
 ## Capas e imágenes satelitales
 
-El panel **Capas** separa mapas base exclusivos de topografía, capas vectoriales e imágenes satelitales. NASA VIIRS y MODIS permiten consultar fechas disponibles por producto y cambiar entre días publicados sin mezclar observaciones ni rellenar huecos. En España, el modo automático selecciona PNOA a escalas cercanas y usa Sentinel-2 Cloudless global como cobertura visual alternativa. Las imágenes RGB son para exploración, no sustituyen bandas originales para análisis. La fuente efectiva, resolución disponible y atribución aparecen en la interfaz.
+El panel **Capas** distingue mapas base, capas visuales, información geográfica y capas activas reordenables. NASA VIIRS y MODIS permiten consultar fechas disponibles por producto y cambiar entre días publicados sin mezclar observaciones ni rellenar huecos. En España, el modo automático selecciona PNOA a escalas cercanas y usa Sentinel-2 Cloudless global como cobertura visual alternativa; durante el cambio conserva la imagen anterior hasta que la nueva está disponible. Las imágenes RGB son para exploración, no sustituyen bandas originales para análisis. La fuente efectiva, fecha, resolución y atribución aparecen en la interfaz.
+
+El visor 3D aislado permite combinar Sentinel-2, PNOA, una fecha NASA explícita y cartografía Natural Earth como texturas georreferenciadas sobre la misma malla Polygon/MultiPolygon recortada. Los controles anterior/siguiente navegan alternativas geográficas del Issue o modelos GIS ya disponibles y preservan la perspectiva. Las texturas son visualización actual; no se archivan como evidencia del Issue ni se usan para análisis. Fuentes que requieren credenciales, cobro o términos de uso todavía no aclarados permanecen desactivadas; consulta [la guía de capas](docs/manual-desarrollo.md#catálogo-de-capas-e-imágenes-satelitales) y [TERCEROS.md](TERCEROS.md).
 
 Consulta [la guía detallada de capas](docs/manual-desarrollo.md#catálogo-de-capas-e-imágenes-satelitales) y [TERCEROS.md](TERCEROS.md) para cobertura, resolución, licencias y limitaciones.
 

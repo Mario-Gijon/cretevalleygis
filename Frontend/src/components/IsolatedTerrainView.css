@@ -40,6 +40,40 @@
   background: var(--surface-raised);
 }
 
+.isolated-terrain-navigation {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.isolated-terrain-navigation button {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.isolated-terrain-navigation button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.isolated-terrain-navigation button:focus-visible,
+.isolated-terrain-texture-options :focus-visible {
+  outline: 2px solid var(--cv-teal);
+  outline-offset: 2px;
+}
+
 .isolated-terrain-title-wrap {
   display: flex;
   min-width: 0;
@@ -91,6 +125,92 @@
   line-height: 1.35;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.isolated-terrain-map-textures {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-raised);
+}
+
+.isolated-terrain-subsection-title {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 1px;
+}
+
+.isolated-terrain-subsection-title strong {
+  color: var(--text);
+  font-size: 11px;
+}
+
+.isolated-terrain-subsection-title small,
+.isolated-terrain-map-textures > small,
+.isolated-terrain-texture-attribution {
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.isolated-terrain-texture-options {
+  display: grid;
+  grid-template-columns: minmax(75px, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 6px 8px;
+  padding: 5px 0 7px 23px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.isolated-terrain-texture-options > select,
+.isolated-terrain-texture-options > input[type="date"] {
+  min-width: 0;
+  height: 29px;
+  padding: 0 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 9px;
+}
+
+.isolated-terrain-texture-options .isolated-terrain-range-row {
+  grid-column: 2;
+}
+
+.isolated-terrain-texture-check {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  gap: 7px;
+  min-height: 22px;
+  color: var(--text);
+}
+
+.isolated-terrain-texture-check input,
+.isolated-terrain-map-textures input[type="checkbox"] {
+  accent-color: var(--cv-blue);
+}
+
+.isolated-terrain-texture-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.4;
+}
+
+.isolated-terrain-texture-status--error { color: #b42318; }
+.isolated-terrain-texture-status--unavailable { color: #9a6700; }
+.app-shell[data-theme="dark"] .isolated-terrain-texture-status--error { color: #ff9a90; }
+.app-shell[data-theme="dark"] .isolated-terrain-texture-status--unavailable { color: #f5ca70; }
+
+.isolated-terrain-texture-attribution {
+  overflow-wrap: anywhere;
 }
 
 .isolated-terrain-close {

@@ -70,6 +70,7 @@ import {
   resolveHighResolutionImagery,
   type CartographicLayerId,
   type HighResolutionImageryMode,
+  type HighResolutionImagerySourceId,
   type HighResolutionImageryStatus,
   type GeographicOverlayId,
   type GeographicOverlayVisibility,
@@ -134,11 +135,43 @@ function initialSatelliteImageryOpacity(): number {
 function initialBaseMap(): BaseMapId {
   try {
     const saved = window.localStorage.getItem("cv-gis-base-map");
-    if (saved === "positron" || saved === "dark" || saved === "liberty" || saved === "osm" || saved === "qgis" || saved === "satellite" || saved === "none") return saved;
+    if (saved === "satellite") {
+      // Migrate the former satellite basemap to the single imagery overlay.
+      window.localStorage.setItem("cv-gis-base-map", "positron");
+      window.localStorage.setItem("cv-gis-high-resolution-visible", "true");
+      return "positron";
+    }
+    if (saved === "positron" || saved === "dark" || saved === "liberty" || saved === "osm" || saved === "qgis" || saved === "none") return saved;
   } catch {
     // Use the default map if local storage is unavailable.
   }
   return "positron";
+}
+
+function initialHighResolutionImageryVisible(): boolean {
+  try {
+    const stored = window.localStorage.getItem("cv-gis-high-resolution-visible");
+    return stored === "true";
+  } catch {
+    return false;
+  }
+}
+
+function initialHighResolutionImageryMode(): HighResolutionImageryMode {
+  try {
+    const stored = window.localStorage.getItem("cv-gis-high-resolution-mode");
+    if (stored === "sentinel2024" || stored === "pnoa" || stored === "automatic") return stored;
+  } catch { /* use the automatic source */ }
+  return "automatic";
+}
+
+function initialHighResolutionImageryOpacity(): number {
+  try {
+    const value = Number(window.localStorage.getItem("cv-gis-high-resolution-opacity"));
+    return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 100;
+  } catch {
+    return 100;
+  }
 }
 
 function initialTopographicVisibility(): TopographicVisibility {
@@ -251,6 +284,7 @@ export default function App() {
   const [panelTab, setPanelTab] = useState<PanelTab>(() => dssIssueId ? "areas" : "layers");
   const [areaPanelView, setAreaPanelView] = useState<AreaPanelView>("list");
   const [dssIssueTerrainTarget, setDssIssueTerrainTarget] = useState<DssIssueTerrainTarget | null>(null);
+  const dssIssueModelNavigatorRef = useRef<((id: string) => void) | null>(null);
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [comparisonHasUnsaved, setComparisonHasUnsaved] = useState(false);
   const [comparisonWriteBusy, setComparisonWriteBusy] = useState(false);
@@ -344,10 +378,12 @@ export default function App() {
     ? nasaDateAvailability.dates.at(-1) ?? null
     : requestedObservationDate;
   const effectiveObservationDateAvailable = Boolean(effectiveObservationDate && nasaDateAvailability.dates.includes(effectiveObservationDate));
-  const [highResolutionImageryVisible, setHighResolutionImageryVisible] = useState(false);
-  const [highResolutionImageryMode, setHighResolutionImageryMode] = useState<HighResolutionImageryMode>("automatic");
-  const [highResolutionImageryOpacity, setHighResolutionImageryOpacity] = useState(100);
+  const [highResolutionImageryVisible, setHighResolutionImageryVisible] = useState(initialHighResolutionImageryVisible);
+  const [highResolutionImageryMode, setHighResolutionImageryMode] = useState<HighResolutionImageryMode>(initialHighResolutionImageryMode);
+  const [highResolutionImageryOpacity, setHighResolutionImageryOpacity] = useState(initialHighResolutionImageryOpacity);
   const [highResolutionImageryStatus, setHighResolutionImageryStatus] = useState<HighResolutionImageryStatus>("disabled");
+  const [highResolutionImageryDisplayedSource, setHighResolutionImageryDisplayedSource] = useState<HighResolutionImagerySourceId | null>(null);
+  const highResolutionSourceMemoryRef = useRef<HighResolutionImagerySourceId | null>(null);
   const [topographicVisibility, setTopographicVisibility] = useState<TopographicVisibility>(initialTopographicVisibility);
   const [topographicOpacities, setTopographicOpacities] = useState<TopographicOpacity>(initialTopographicOpacities);
   const [cartographicLayerOrder, setCartographicLayerOrder] = useState<CartographicLayerId[]>(initialLayerOrder);
@@ -366,8 +402,9 @@ export default function App() {
   });
   const [mapCenter, setMapCenter] = useState<[number, number]>([...CRETE_CENTER]);
   const highResolutionImagerySource = highResolutionImageryVisible
-    ? resolveHighResolutionImagery(highResolutionImageryMode, mapCenter[0], mapCenter[1], mapZoom)
+    ? resolveHighResolutionImagery(highResolutionImageryMode, mapCenter[0], mapCenter[1], mapZoom, highResolutionSourceMemoryRef.current)
     : null;
+  highResolutionSourceMemoryRef.current = highResolutionImagerySource;
   const [viewMode, setViewMode] = useState<ViewMode>("2d");
   const [isolatedTerrainTarget, setIsolatedTerrainTarget] = useState<IsolatedTerrainTarget | null>(null);
   const isolatedTerrainOpenerRef = useRef<HTMLButtonElement | null>(null);
@@ -735,6 +772,17 @@ export default function App() {
   const changeHighResolutionImageryVisible = (visible: boolean) => {
     setHighResolutionImageryVisible(visible);
     setHighResolutionImageryStatus(visible ? "loading" : "disabled");
+    try { window.localStorage.setItem("cv-gis-high-resolution-visible", String(visible)); } catch { /* session preference */ }
+  };
+
+  const changeHighResolutionImageryMode = (mode: HighResolutionImageryMode) => {
+    setHighResolutionImageryMode(mode);
+    try { window.localStorage.setItem("cv-gis-high-resolution-mode", mode); } catch { /* session preference */ }
+  };
+
+  const changeHighResolutionImageryOpacity = (opacity: number) => {
+    setHighResolutionImageryOpacity(opacity);
+    try { window.localStorage.setItem("cv-gis-high-resolution-opacity", String(opacity)); } catch { /* session preference */ }
   };
 
   const changeSatelliteImageryOpacity = (opacity: number) => {
@@ -781,7 +829,11 @@ export default function App() {
     setHighResolutionImageryStatus(status);
   }, []);
 
-  const selectedVectorBaseMap: OpenFreeMapId | null = baseMap === "osm" || baseMap === "qgis" || baseMap === "satellite" || baseMap === "none" ? null : baseMap;
+  const handleHighResolutionImageryDisplayedSourceChange = useCallback((source: HighResolutionImagerySourceId | null) => {
+    setHighResolutionImageryDisplayedSource((current) => current === source ? current : source);
+  }, []);
+
+  const selectedVectorBaseMap: OpenFreeMapId | null = baseMap === "osm" || baseMap === "qgis" || baseMap === "none" ? null : baseMap;
   const selectedVectorStatus = selectedVectorBaseMap ? openFreeMapStatus[selectedVectorBaseMap] : "idle";
 
   const changeViewMode = (nextMode: ViewMode) => {
@@ -897,6 +949,57 @@ export default function App() {
     () => drawingTools.elements.filter((element) => isSurfaceGeometryType(element.geometryType)),
     [drawingTools.elements],
   );
+  const isolatedTerrainNavigationItems = useMemo(() => areaElements.flatMap((area) => {
+    const analysis = terrainAnalysis.analyses[area.id];
+    if (analysis?.state !== "completed" || analysis.geometryRevision !== area.geometryRevision
+      || !analysis.analysisId || analysis.result?.analysis_id !== analysis.analysisId) return [];
+    if (analysis.mode === "temporary") return [{ id: area.id, name: area.name }];
+    const persistence = analysis.persistence;
+    if (analysis.mode !== "persistent" || persistence?.state !== "saved" && persistence?.state !== "recovered"
+      || persistence.modelAvailability !== "available" || !persistence.analysisUuid
+      || !persistence.projectId || !persistence.geometryId) return [];
+    const identity = geometryPersistence.analysisIdentityFor(area.id, projectCatalog.activeProjectId);
+    if (!identity?.eligible || identity.geometryId !== persistence.geometryId
+      || identity.geometryRevision !== area.geometryRevision) return [];
+    return [{ id: area.id, name: area.name }];
+  }), [areaElements, geometryPersistence.analysisIdentityFor, geometryPersistence.identityVersion, projectCatalog.activeProjectId, terrainAnalysis.analyses]);
+  const dssTerrainNavigationItems = issueAlternatives.alternatives
+    .filter((alternative) => alternative.geographic
+      && (alternative.geometry?.type === "Polygon" || alternative.geometry?.type === "MultiPolygon"))
+    .map((alternative) => ({ id: alternative.id, name: alternative.name }));
+  const isolatedTerrainNavigationIndex = isolatedTerrainNavigationItems.findIndex((item) => item.id === isolatedTerrainTarget?.areaId);
+  const dssTerrainNavigationIndex = dssTerrainNavigationItems.findIndex((item) => item.id === dssIssueTerrainTarget?.alternativeId);
+  const isolatedTerrainImagePreferences = useMemo(() => ({
+    imageryVisible: highResolutionImageryVisible,
+    imageryMode: highResolutionImageryMode,
+    nasaVisible: satelliteImageryVisible,
+    nasaProduct: satelliteImagerySourceId,
+    nasaDate: effectiveObservationDate ?? new Date().toISOString().slice(0, 10),
+    cartographyVisible: baseMap === "qgis" || Object.values(overlayVisibility).some(Boolean),
+    geographicVisibility: overlayVisibility,
+    imageryOpacity: highResolutionImageryOpacity,
+    nasaOpacity: satelliteImageryOpacity,
+    cartographyOpacity: 85,
+  }), [baseMap, effectiveObservationDate, highResolutionImageryMode, highResolutionImageryOpacity, highResolutionImageryVisible, overlayVisibility, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible]);
+  const navigateIsolatedTerrain = useCallback((id: string) => {
+    const area = areaElements.find((item) => item.id === id);
+    const analysis = area ? terrainAnalysis.analyses[area.id] : undefined;
+    if (!area || analysis?.state !== "completed" || analysis.geometryRevision !== area.geometryRevision
+      || !analysis.analysisId || analysis.result?.analysis_id !== analysis.analysisId
+      || !isolatedTerrainNavigationItems.some((item) => item.id === id)) return;
+    let persistent: IsolatedTerrainTarget["persistent"];
+    if (analysis.mode === "persistent") {
+      const saved = analysis.persistence;
+      const identity = geometryPersistence.analysisIdentityFor(area.id, projectCatalog.activeProjectId);
+      if (saved?.modelAvailability !== "available" || !saved.analysisUuid || !saved.geometryId || !saved.projectId
+        || !identity?.eligible || identity.geometryId !== saved.geometryId || identity.geometryRevision !== area.geometryRevision) return;
+      persistent = { projectId: saved.projectId, geometryId: saved.geometryId, analysisUuid: saved.analysisUuid };
+    }
+    setIsolatedTerrainTarget({
+      areaId: area.id, geometryRevision: area.geometryRevision, analysisId: analysis.analysisId,
+      ...(persistent ? { persistent } : {}),
+    });
+  }, [areaElements, geometryPersistence.analysisIdentityFor, isolatedTerrainNavigationItems, projectCatalog.activeProjectId, terrainAnalysis.analyses]);
   const objectiveAreaPersistence = useMemo(() => Object.fromEntries(areaElements.map((area) => {
     const identity = geometryPersistence.analysisIdentityFor(area.id, projectCatalog.activeProjectId);
     return [area.id, identity ? {
@@ -1695,11 +1798,12 @@ export default function App() {
             highResolutionVisible={highResolutionImageryVisible}
             highResolutionMode={highResolutionImageryMode}
             highResolutionSource={highResolutionImagerySource}
+            highResolutionDisplayedSource={highResolutionImageryDisplayedSource}
             highResolutionOpacity={highResolutionImageryOpacity}
             highResolutionStatus={highResolutionImageryStatus}
             onHighResolutionVisibleChange={changeHighResolutionImageryVisible}
-            onHighResolutionModeChange={setHighResolutionImageryMode}
-            onHighResolutionOpacityChange={setHighResolutionImageryOpacity}
+            onHighResolutionModeChange={changeHighResolutionImageryMode}
+            onHighResolutionOpacityChange={changeHighResolutionImageryOpacity}
             topographicVisibility={topographicVisibility}
             topographicOpacities={topographicOpacities}
             onTopographicVisibilityChange={changeTopographicVisibility}
@@ -1730,6 +1834,7 @@ export default function App() {
             onFocus={(id) => issueAlternatives.focus(id, mapRef.current)}
             onRetry={() => { void issueAlternatives.load(); }}
             onOpenModel={setDssIssueTerrainTarget}
+            onRegisterModelNavigation={(navigate) => { dssIssueModelNavigatorRef.current = navigate; }}
           />}
           {panelTab === "areas" && !dssIssueId && <ProjectWorkspaceControl
             projects={projectCatalog.projects}
@@ -1992,12 +2097,14 @@ export default function App() {
             highResolutionImageryVisible={highResolutionImageryVisible}
             highResolutionImageryOpacity={highResolutionImageryOpacity}
             highResolutionImagerySource={highResolutionImagerySource}
+            highResolutionImageryStatus={highResolutionImageryStatus}
             onStatusChange={handleMapStatus}
             onQgisStatusChange={handleQgisStatusChange}
             onOpenFreeMapStatusChange={handleOpenFreeMapStatusChange}
             onOverlayAvailabilityChange={handleOverlayAvailabilityChange}
             onSatelliteImageryStatusChange={handleSatelliteImageryStatusChange}
             onHighResolutionImageryStatusChange={handleHighResolutionImageryStatusChange}
+            onHighResolutionImageryDisplayedSourceChange={handleHighResolutionImageryDisplayedSourceChange}
             onExplorationTerrainStatusChange={handleExplorationTerrainStatusChange}
             onExplorationElevationScaleChange={handleExplorationElevationScaleChange}
             onMapReady={handleMapReady}
@@ -2041,7 +2148,6 @@ export default function App() {
                 bearing={terrainCamera?.bearing ?? 0}
                 pitch={terrainCamera?.pitch ?? 58}
                 styleId={terrain3DStyle}
-                satelliteBaseMap={baseMap === "satellite"}
                 cartographicLayerOrder={cartographicLayerOrder}
                 satelliteImageryVisible={satelliteImageryVisible}
                 satelliteImageryOpacity={satelliteImageryOpacity}
@@ -2298,6 +2404,11 @@ export default function App() {
             analysisId={isolatedTerrainTarget.analysisId}
             persistentIdentity={isolatedTerrainTarget.persistent}
             theme={theme}
+            navigationItems={isolatedTerrainNavigationItems}
+            navigationId={isolatedTerrainTarget.areaId}
+            navigationPosition={isolatedTerrainNavigationIndex >= 0 ? { current: isolatedTerrainNavigationIndex + 1, total: isolatedTerrainNavigationItems.length } : null}
+            onNavigate={navigateIsolatedTerrain}
+            imagePreferences={isolatedTerrainImagePreferences}
             onClose={() => setIsolatedTerrainTarget(null)}
           />
         </Suspense>
@@ -2314,6 +2425,11 @@ export default function App() {
             areaAreaM2={dssIssueTerrainTarget.areaM2}
             analysisId={dssIssueTerrainTarget.analysisId}
             theme={theme}
+            navigationItems={dssTerrainNavigationItems}
+            navigationId={dssIssueTerrainTarget.alternativeId}
+            navigationPosition={dssTerrainNavigationIndex >= 0 ? { current: dssTerrainNavigationIndex + 1, total: dssTerrainNavigationItems.length } : null}
+            onNavigate={(id) => dssIssueModelNavigatorRef.current?.(id)}
+            imagePreferences={isolatedTerrainImagePreferences}
             modelContextLabel={dssIssueTerrainTarget.origin === "published_analysis"
               ? "Modelo recuperado del análisis publicado vinculado a esta geometría."
               : "Visualización topográfica actual; no es evidencia histórica del Issue."}

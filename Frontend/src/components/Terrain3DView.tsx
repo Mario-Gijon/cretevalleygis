@@ -38,7 +38,6 @@ type Terrain3DViewProps = {
   bearing: number;
   pitch: number;
   styleId: OpenFreeMapId;
-  satelliteBaseMap: boolean;
   cartographicLayerOrder: CartographicLayerId[];
   satelliteImageryVisible: boolean;
   satelliteImageryOpacity: number;
@@ -72,8 +71,6 @@ const GEOMETRY_POINT_LAYER_ID = "crete-valley-user-points";
 const GEOMETRY_LAYER_IDS = [GEOMETRY_FILL_LAYER_ID, GEOMETRY_OUTLINE_LAYER_ID, GEOMETRY_LINE_LAYER_ID, GEOMETRY_POINT_LAYER_ID];
 const SATELLITE_SOURCE_ID = "crete-valley-nasa-gibs";
 const SATELLITE_LAYER_ID = "crete-valley-nasa-gibs-imagery";
-const SATELLITE_BASE_SOURCE_ID = "crete-valley-satellite-basemap";
-const SATELLITE_BASE_LAYER_ID = "crete-valley-satellite-basemap-layer";
 const HIGH_RES_SOURCE_ID = "crete-valley-high-resolution-imagery";
 const HIGH_RES_LAYER_ID = "crete-valley-high-resolution-layer";
 const MAX_MAP_ZOOM = 18;
@@ -191,7 +188,6 @@ export default function Terrain3DView({
   bearing,
   pitch,
   styleId,
-  satelliteBaseMap,
   cartographicLayerOrder,
   satelliteImageryVisible,
   satelliteImageryOpacity,
@@ -219,7 +215,6 @@ export default function Terrain3DView({
   const exaggerationRef = useRef(exaggeration);
   const themeRef = useRef(theme);
   const currentStyleRef = useRef(styleId);
-  const satelliteBaseMapRef = useRef(satelliteBaseMap);
   const cartographicLayerOrderRef = useRef(cartographicLayerOrder);
   const satelliteImageryVisibleRef = useRef(satelliteImageryVisible);
   const satelliteImageryOpacityRef = useRef(satelliteImageryOpacity);
@@ -245,7 +240,6 @@ export default function Terrain3DView({
   elementsRef.current = elements;
   onSelectElementRef.current = onSelectElement;
   geometryCollectionRef.current = geometryCollection;
-  satelliteBaseMapRef.current = satelliteBaseMap;
   cartographicLayerOrderRef.current = cartographicLayerOrder;
   satelliteImageryVisibleRef.current = satelliteImageryVisible;
   satelliteImageryOpacityRef.current = satelliteImageryOpacity;
@@ -362,7 +356,9 @@ export default function Terrain3DView({
           type: "raster",
           source: SATELLITE_SOURCE_ID,
           minzoom: 0,
-          maxzoom: NASA_GIBS_PRODUCTS[productId].maxZoom,
+          // Keep the layer visible to the map zoom cap; the source itself
+          // supplies and overzooms its last native raster tiles.
+          maxzoom: MAX_MAP_ZOOM,
           paint: { "raster-opacity": satelliteImageryOpacityRef.current / 100 },
         }, beforeId);
       }
@@ -373,33 +369,11 @@ export default function Terrain3DView({
         ? satelliteLoadedOnce ? "available" : "loading"
         : satelliteImageryVisibleRef.current && !date ? "error" : "disabled");
 
-      if (satelliteBaseMapRef.current) {
-        if (!map.getSource(SATELLITE_BASE_SOURCE_ID)) {
-          map.addSource(SATELLITE_BASE_SOURCE_ID, {
-            type: "raster",
-            tiles: [HIGH_RESOLUTION_IMAGERY.sentinel2024.urlTemplate],
-            tileSize: 256,
-            minzoom: 0,
-            maxzoom: HIGH_RESOLUTION_IMAGERY.sentinel2024.maxZoom,
-            attribution: HIGH_RESOLUTION_IMAGERY.sentinel2024.attribution,
-          });
-        }
-        if (!map.getLayer(SATELLITE_BASE_LAYER_ID)) {
-          const firstSymbolLayer = map.getStyle().layers.find((layer) => layer.type === "symbol");
-          const beforeId = map.getLayer(HILLSHADE_LAYER_ID)?.id ?? firstSymbolLayer?.id;
-          map.addLayer({ id: SATELLITE_BASE_LAYER_ID, type: "raster", source: SATELLITE_BASE_SOURCE_ID }, beforeId);
-        }
-      } else {
-        if (map.getLayer(SATELLITE_BASE_LAYER_ID)) map.removeLayer(SATELLITE_BASE_LAYER_ID);
-        if (map.getSource(SATELLITE_BASE_SOURCE_ID)) map.removeSource(SATELLITE_BASE_SOURCE_ID);
-      }
-
       const applyImageryOrder = () => {
         const anchor = map.getLayer(HILLSHADE_LAYER_ID)?.id
           ?? map.getLayer(GEOMETRY_FILL_LAYER_ID)?.id
           ?? map.getStyle().layers.find((layer) => layer.type === "symbol")?.id;
         if (!anchor) return;
-        if (map.getLayer(SATELLITE_BASE_LAYER_ID)) map.moveLayer(SATELLITE_BASE_LAYER_ID, anchor);
         const order = cartographicLayerOrderRef.current;
         const overlays = [
           { id: "nasa-observation" as const, layerId: SATELLITE_LAYER_ID },
@@ -433,7 +407,7 @@ export default function Terrain3DView({
       if (!map.getLayer(HIGH_RES_LAYER_ID)) {
         const firstSymbolLayer = map.getStyle().layers.find((layer) => layer.type === "symbol");
         const beforeId = map.getLayer(HILLSHADE_LAYER_ID)?.id ?? firstSymbolLayer?.id;
-        map.addLayer({ id: HIGH_RES_LAYER_ID, type: "raster", source: HIGH_RES_SOURCE_ID, minzoom: 0, maxzoom: HIGH_RESOLUTION_IMAGERY[highResolutionId].maxZoom, paint: { "raster-opacity": highResolutionOpacityRef.current / 100 } }, beforeId);
+        map.addLayer({ id: HIGH_RES_LAYER_ID, type: "raster", source: HIGH_RES_SOURCE_ID, minzoom: 0, maxzoom: MAX_MAP_ZOOM, paint: { "raster-opacity": highResolutionOpacityRef.current / 100 } }, beforeId);
       }
       map.setLayoutProperty(HIGH_RES_LAYER_ID, "visibility", "visible");
       map.setPaintProperty(HIGH_RES_LAYER_ID, "raster-opacity", highResolutionOpacityRef.current / 100);
@@ -656,7 +630,7 @@ export default function Terrain3DView({
 
   useEffect(() => {
     updateSatelliteImageryRef.current?.();
-  }, [satelliteBaseMap, cartographicLayerOrder, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate, highResolutionImageryVisible, highResolutionImageryOpacity, highResolutionImagerySource]);
+  }, [cartographicLayerOrder, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate, highResolutionImageryVisible, highResolutionImageryOpacity, highResolutionImagerySource]);
 
   useEffect(() => {
     const map = mapRef.current;
