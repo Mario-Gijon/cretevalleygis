@@ -353,7 +353,7 @@ export function ObjectiveAreaComparison({
       const area = areas.find((candidate) => candidate.id === localId);
       const binding = area ? areaPersistence[area.id] : undefined;
       return (binding?.geometryRevision ?? item.geometry_revision) === item.geometry_revision
-        && (!area || (area.geometryRevision === item.geometry_revision && !binding?.geometryChangesPending))
+        && (!area || !binding?.geometryChangesPending)
         && (analysisSelections[item.geometry_id] ?? null) === item.analysis_id;
     })
     && sameValues(saved.selection.criteria, selectedCriterionIds));
