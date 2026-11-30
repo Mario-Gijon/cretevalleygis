@@ -294,6 +294,8 @@ type MapViewProps = {
   elevationProfileMarkerLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   geometryBufferPreviewLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   geometryOperationPreviewLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
+  publishedAlternativesLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
+  issueView: boolean;
   explorationTerrainEnabled: boolean;
   explorationTerrainOpacity: number;
   explorationTerrainTheme: ExplorationTerrainTheme;
@@ -330,6 +332,8 @@ export default function MapView({
   elevationProfileMarkerLayer,
   geometryBufferPreviewLayer,
   geometryOperationPreviewLayer,
+  publishedAlternativesLayer,
+  issueView,
   explorationTerrainEnabled,
   explorationTerrainOpacity,
   explorationTerrainTheme,
@@ -480,6 +484,7 @@ export default function MapView({
         elevationProfileMarkerLayer,
         geometryBufferPreviewLayer,
         geometryOperationPreviewLayer,
+        publishedAlternativesLayer,
       ],
       controls: defaultControls({
         attribution: false,
@@ -893,7 +898,18 @@ export default function MapView({
       updateExplorationRef.current = null;
       scheduleElevationScaleRef.current = null;
     };
-  }, [baseLayersRef, drawingsLayer, mapRef, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, onCenterChange, onMapReady, onOverlayAvailabilityChange, onQgisStatusChange, onStatusChange]);
+  }, [baseLayersRef, drawingsLayer, mapRef, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, onCenterChange, onMapReady, onOverlayAvailabilityChange, onQgisStatusChange, onStatusChange]);
+
+  useEffect(() => {
+    drawingsLayer.setVisible(!issueView);
+    measurementsLayer.setVisible(!issueView);
+    pointInspectorLayer.setVisible(!issueView);
+    placeSearchMarkerLayer.setVisible(!issueView);
+    elevationProfileMarkerLayer.setVisible(!issueView);
+    geometryBufferPreviewLayer.setVisible(!issueView);
+    geometryOperationPreviewLayer.setVisible(!issueView);
+    publishedAlternativesLayer.setVisible(issueView);
+  }, [drawingsLayer, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, issueView]);
 
   useEffect(() => {
     const view = mapRef.current?.getView();

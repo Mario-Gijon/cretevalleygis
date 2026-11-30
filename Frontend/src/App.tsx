@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { fromLonLat, toLonLat, transformExtent } from "ol/proj.js";
 import type OlMap from "ol/Map.js";
+import { unByKey } from "ol/Observable.js";
 import MapView, { type BaseMapLayers, type MapStatus, type QgisStatus } from "@/components/MapView";
 import type { Terrain3DCamera } from "@/components/Terrain3DView";
 import {
@@ -36,6 +37,7 @@ import {
   type TerrainBaseMapId,
 } from "@/lib/base-maps";
 import { DrawnElementsList } from "@/components/DrawnElementsList";
+import { DssIssueAlternativesPanel } from "@/components/DssIssueAlternativesPanel";
 import { GeometryDetails } from "@/components/GeometryDetails";
 import { ProjectWorkspaceControl } from "@/components/ProjectWorkspaceControl";
 import { ProjectManagerDialog } from "@/components/ProjectManagerDialog";
@@ -52,6 +54,7 @@ import { Switch } from "@/components/ui/switch";
 import { useDrawingTools } from "@/hooks/useDrawingTools";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { useGISProjects } from "@/hooks/useGISProjects";
+import { useDssIssueAlternatives } from "@/hooks/useDssIssueAlternatives";
 import { useGeometryPersistence } from "@/hooks/useGeometryPersistence";
 import { useElevationProfiles } from "@/hooks/useElevationProfiles";
 import { useGeometryBuffer } from "@/hooks/useGeometryBuffer";
@@ -190,12 +193,15 @@ function elevationGradient(
 
 export default function App() {
   const { user: sessionUser, dssReturnUrl, logout: logoutDssSession } = useGISSession();
+  const requestedIssueId = new URLSearchParams(window.location.search).get("dss_issue_id")?.trim() ?? "";
+  const dssIssueId = /^[a-f0-9]{24}$/i.test(requestedIssueId) ? requestedIssueId : null;
+  const issueAlternatives = useDssIssueAlternatives(dssIssueId);
   const mapStageRef = useRef<HTMLElement | null>(null);
   const traceMenuRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<OlMap | null>(null);
   const baseLayersRef = useRef<BaseMapLayers | null>(null);
   const drawingTools = useDrawingTools();
-  const projectCatalog = useGISProjects();
+  const projectCatalog = useGISProjects(!dssIssueId);
   const geometryPersistence = useGeometryPersistence(drawingTools.elements);
   const elevationProfiles = useElevationProfiles();
   const geometryBuffer = useGeometryBuffer();
@@ -207,7 +213,7 @@ export default function App() {
   const [panelOpen, setPanelOpen] = useState(
     () => !window.matchMedia("(max-width: 720px)").matches,
   );
-  const [panelTab, setPanelTab] = useState<PanelTab>("layers");
+  const [panelTab, setPanelTab] = useState<PanelTab>(() => dssIssueId ? "areas" : "layers");
   const [areaPanelView, setAreaPanelView] = useState<AreaPanelView>("list");
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [comparisonHasUnsaved, setComparisonHasUnsaved] = useState(false);
@@ -344,6 +350,24 @@ export default function App() {
   const handleMapStatus = useCallback((status: MapStatus) => {
     setMapStatus(status);
   }, []);
+  const issueFitKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!dssIssueId) return;
+    window.name = "crete-valley-gis";
+    if (!mapStatus.ready || issueAlternatives.status !== "ready" || !mapRef.current) return;
+    if (issueFitKeyRef.current === dssIssueId) return;
+    issueAlternatives.fitAll(mapRef.current);
+    issueFitKeyRef.current = dssIssueId;
+  }, [dssIssueId, issueAlternatives.status, issueAlternatives.fitAll, mapStatus.ready]);
+
+  const returnFromIssueView = useCallback(() => {
+    if (window.opener && !window.opener.closed) {
+      window.opener.focus();
+      window.close();
+      return;
+    }
+    if (dssReturnUrl) window.location.assign(dssReturnUrl);
+  }, [dssReturnUrl]);
 
   const handleMapCenterChange = useCallback((
     center: [number, number],
@@ -356,13 +380,23 @@ export default function App() {
   }, []);
 
   const handleMapReady = useCallback((map: OlMap) => {
-    const detachDrawingTools = drawingTools.connectMap(map);
-    const detachPointInspector = pointInspector.connectMap(map);
+    const detachDrawingTools = dssIssueId ? null : drawingTools.connectMap(map);
+    const detachPointInspector = dssIssueId ? null : pointInspector.connectMap(map);
+    const issueClick = dssIssueId ? map.on("singleclick", (event) => {
+      const feature = map.forEachFeatureAtPixel(
+        event.pixel,
+        (candidate, layer) => layer === issueAlternatives.layer ? candidate : undefined,
+        { layerFilter: (layer) => layer === issueAlternatives.layer, hitTolerance: 7 },
+      );
+      const id = feature?.get("alternativeId");
+      if (typeof id === "string") issueAlternatives.select(id);
+    }) : null;
     return () => {
-      detachPointInspector();
-      detachDrawingTools();
+      if (issueClick) unByKey(issueClick);
+      detachPointInspector?.();
+      detachDrawingTools?.();
     };
-  }, [drawingTools.connectMap, pointInspector.connectMap]);
+  }, [dssIssueId, drawingTools.connectMap, issueAlternatives.layer, issueAlternatives.select, pointInspector.connectMap]);
 
   const handleDrawingToolChange = useCallback((tool: Parameters<typeof drawingTools.setActiveTool>[0]) => {
     if (pointInspector.active) pointInspector.setEnabled(false);
@@ -1203,6 +1237,7 @@ export default function App() {
   };
 
   useEffect(() => {
+    if (dssIssueId) return;
     if (projectCatalog.loading || restoreProjectAttemptedRef.current) return;
     if (projectCatalog.error) return;
     restoreProjectAttemptedRef.current = true;
@@ -1214,7 +1249,7 @@ export default function App() {
       return;
     }
     void performProjectSelection(rememberedId, { restore: true });
-  }, [performProjectSelection, projectCatalog.restoreProjectId, projectCatalog.loading, projectCatalog.error, projectCatalog.projects, projectCatalog.setActiveProjectId]);
+  }, [dssIssueId, performProjectSelection, projectCatalog.restoreProjectId, projectCatalog.loading, projectCatalog.error, projectCatalog.projects, projectCatalog.setActiveProjectId]);
 
   useEffect(() => () => projectReadControllerRef.current?.abort(), []);
 
@@ -1443,6 +1478,9 @@ export default function App() {
         <PlaceSearchControl onSelect={navigateToSearchSelection} />
 
         <div className="header-actions flex items-center gap-2">
+          {dssIssueId && <Button variant="ghost" size="small" onClick={returnFromIssueView} aria-label="Volver al DSS">
+            <CornerUpLeft size={15} aria-hidden="true" /> Volver al DSS
+          </Button>}
           <div className="gis-session-context" aria-label={`Sesión DSS: ${sessionUser.email}`}>
             <span className="gis-session-context__identity" title={sessionUser.email}>{sessionUser.email}</span>
             <a className="gis-session-context__return" href={dssReturnUrl}>DSS</a>
@@ -1510,7 +1548,7 @@ export default function App() {
           <div className="panel-heading">
             <div>
               <p className="eyebrow">CONTENIDO DEL MAPA</p>
-              <h1>{panelTab === "areas" ? "Áreas" : "Capas"}</h1>
+              <h1>{panelTab === "areas" ? (dssIssueId ? "Alternativas" : "Áreas") : "Capas"}</h1>
             </div>
             <Button
               variant="ghost"
@@ -1525,7 +1563,7 @@ export default function App() {
           <div className="panel-tabs" role="tablist" aria-label="Contenido del panel">
             {([
               ["layers", "Capas"],
-              ["areas", `Áreas${drawingTools.elements.length ? ` · ${drawingTools.elements.length}` : ""}`],
+              ["areas", dssIssueId ? ("Alternativas" + (issueAlternatives.alternatives.length ? " · " + issueAlternatives.alternatives.length : "")) : ("Áreas" + (drawingTools.elements.length ? " · " + drawingTools.elements.length : ""))],
             ] as const).map(([tab, label]) => (
               <button
                 key={tab}
@@ -1718,7 +1756,20 @@ export default function App() {
             </>
           ))}
 
-          {panelTab === "areas" && <ProjectWorkspaceControl
+          {panelTab === "areas" && dssIssueId && <DssIssueAlternativesPanel
+            issueName={issueAlternatives.context?.issue.name ?? null}
+            alternatives={issueAlternatives.alternatives}
+            criteria={issueAlternatives.criteria}
+            status={issueAlternatives.status}
+            error={issueAlternatives.error}
+            selectedId={issueAlternatives.selectedId}
+            visibleIds={issueAlternatives.visibleIds}
+            onSelect={issueAlternatives.select}
+            onToggleVisibility={issueAlternatives.toggleVisibility}
+            onFocus={(id) => issueAlternatives.focus(id, mapRef.current)}
+            onRetry={() => { void issueAlternatives.load(); }}
+          />}
+          {panelTab === "areas" && !dssIssueId && <ProjectWorkspaceControl
             projects={projectCatalog.projects}
             activeProjectId={projectCatalog.activeProjectId}
             loading={projectCatalog.loading}
@@ -1749,7 +1800,7 @@ export default function App() {
             }}
           />}
 
-          {panelTab === "areas" && (areaPanelView === "list" || !selectedElement ? <>
+          {panelTab === "areas" && !dssIssueId && (areaPanelView === "list" || !selectedElement ? <>
             <DrawnElementsList
               elements={drawingTools.elements}
               selectedIds={drawingTools.selectedIds}
@@ -1962,6 +2013,8 @@ export default function App() {
             elevationProfileMarkerLayer={elevationProfiles.markerLayer}
             geometryBufferPreviewLayer={geometryBuffer.previewLayer}
             geometryOperationPreviewLayer={geometryOperations.previewLayer}
+            publishedAlternativesLayer={issueAlternatives.layer}
+            issueView={Boolean(dssIssueId)}
             explorationTerrainEnabled={explorationTerrainEnabled}
             explorationTerrainOpacity={explorationTerrainOpacity}
             explorationTerrainTheme={explorationTerrainTheme}
@@ -2022,16 +2075,20 @@ export default function App() {
                 onCameraChange={handleTerrainCameraChange}
                 onCameraReaderChange={handleTerrainCameraReaderChange}
                 onLocateElementReaderChange={handleTerrainElementLocatorChange}
-                elements={drawingTools.elements}
-                selectedIds={drawingTools.selectedIds}
-                onSelectElement={selectTerrainElement}
+                elements={dssIssueId ? issueAlternatives.terrainElements : drawingTools.elements}
+                selectedIds={dssIssueId
+                  ? (issueAlternatives.selectedId ? [issueAlternatives.selectedId] : [])
+                  : drawingTools.selectedIds}
+                onSelectElement={dssIssueId
+                  ? (id) => issueAlternatives.select(id)
+                  : selectTerrainElement}
                 onStyleChange={handleTerrainStyleChange}
                 onExaggerationChange={setTerrainExaggeration}
               />
             </Suspense>
           )}
 
-          {viewMode === "2d" && <div className="map-tools-cluster">
+          {viewMode === "2d" && !dssIssueId && <div className="map-tools-cluster">
             <DrawingToolbar
               activeTool={drawingTools.activeTool}
               selectedCount={drawingTools.selectedIds.length}

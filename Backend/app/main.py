@@ -29,6 +29,7 @@ from app.database import DatabaseUnavailable, check_database
 from app.auth import Principal, shared_auth_middleware
 from app.analysis_persistence import router as analysis_persistence_router
 from app.objective_comparisons import router as objective_comparisons_router
+from app.dss_issue_view import router as dss_issue_view_router
 from app.routers.projects import router as projects_router
 
 from terrain_request import (
@@ -533,6 +534,7 @@ def shared_dss_session(request: Request) -> dict[str, Any]:
 app.include_router(projects_router)
 app.include_router(analysis_persistence_router)
 app.include_router(objective_comparisons_router)
+app.include_router(dss_issue_view_router)
 app.add_middleware(ProjectRequestBodyLimit)
 
 

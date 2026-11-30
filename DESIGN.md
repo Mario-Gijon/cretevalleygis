@@ -48,15 +48,12 @@
 - El borrado se presenta como acción destructiva y requiere confirmación clara del nombre. Los proyectos con geometrías persistentes no se pueden eliminar; el activo solo se elimina con el espacio de trabajo vacío y sin trazado ni operación pendiente. Los errores del servidor refrescan el estado, sin simular éxito ni alterar otro proyecto abierto.
 - **Ver todas las geometrías** encuadra el conjunto abierto en 2D o 3D sin persistir la cámara. El 3D conserva su rumbo e inclinación; las extensiones globales, que cruzan el antimeridiano o que exceden Web Mercator se explican y no reciben un encuadre engañoso.
 - El diálogo de cambio de proyecto identifica el destino de guardado: cambios del proyecto actual, geometrías temporales en el proyecto de destino o copia temporal desvinculada. Descartar afecta al contenido local y no elimina las geometrías persistidas del servidor.
-- Los estados de persistencia son etiquetas textuales discretas junto a cada elemento. El conflicto `412` permite escoger la versión remota o volver a aplicar explícitamente cambios locales. Las escrituras de geometría y comparación son operaciones separadas y no se presentan como una transacción atómica. Las eliminaciones esperan confirmación del servidor antes de retirar la geometría del mapa. Las publicaciones GIS son inmutables, pero no incluyen autenticación ni autorización por proyecto y todavía no se transfieren al DSS.
+- Los estados de persistencia son etiquetas textuales discretas junto a cada elemento. El conflicto `412` permite escoger la versión remota o volver a aplicar explícitamente cambios locales. Las escrituras de geometría y comparación son operaciones separadas y no se presentan como una transacción atómica. Las eliminaciones esperan confirmación del servidor antes de retirar la geometría del mapa. Las publicaciones GIS son inmutables; el DSS limita su consulta a las referencias importadas en cada Issue y comprueba el acceso antes de entregarlas a GIS.
 
-# Dirección de integración GIS–DSS
+# Consulta GIS de Issues
 
-El DSS será la aplicación principal de toma de decisiones. Esta dirección se limita a la planificación; el hito actual no implementa redirecciones, autenticación compartida ni intercambio de datos entre aplicaciones.
+El acceso se inicia desde el DSS y abre una ventana nombrada para conservar el Issue y la evaluación. La vista usa las instantáneas congeladas vinculadas por IDs de alternativa y UUIDs de publicación/geometría. Su pestaña **Alternativas** presenta geometrías y matriz de criterios en modo de solo lectura; la pestaña **Capas** conserva la cartografía. Los controles de edición y el catálogo de proyectos no se cargan dentro de esta vista.
 
-- En el asistente **Create Issue**, el paso **Alternatives** ofrecerá acceso al GIS. El borrador del DSS se conservará mientras el usuario trabaja en el GIS.
-- El GIS devolverá alternativas geográficas, criterios objetivos y referencias a los resultados publicados.
-- El DSS seguirá siendo responsable de expertos, dominios de expresión, preferencias, ponderaciones y modelos de decisión.
-- **Experts** y **Finished Issues** tendrán un único botón que abrirá conjuntamente todas las alternativas que correspondan.
-- No se duplicarán los sistemas de autenticación. Los detalles de identidad y permisos se definirán al implementar la integración.
-- Los límites de transferencia dependerán de las necesidades reales de los modelos del DSS, no de máximos arbitrarios del GIS.
+Las alternativas geográficas se diferencian con una paleta compacta, miniaturas de sus geometrías y acciones visibles para mostrar, seleccionar y localizar. Las alternativas manuales se indican como tales sin asignarles coordenadas. El aviso distingue los datos históricos publicados del mapa base y el terreno 3D actuales. Los estados de carga, sesión caducada, falta de permiso, publicación no disponible y servicio inalcanzable se muestran en el panel, con reintento cuando procede.
+
+El DSS sigue siendo autoridad de autenticación y autorización. GIS solicita el contexto por backend-to-backend con el token interno existente y la identidad derivada de la cookie DSS validada; la autorización se vuelve a comprobar para cada Issue. Nunca se confía en un rol, propietario o ID de usuario enviado por el navegador.

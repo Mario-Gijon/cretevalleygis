@@ -647,7 +647,7 @@ Los cambios de selección y criterio se protegen al cambiar de proyecto. **Guard
 
 `POST /api/projects/{project_id}/objective-comparison/publications` crea una publicación únicamente desde el borrador guardado más reciente y exige su ETag en `If-Match`. Devuelve `412` si la comparación cambió y `428` si falta la precondición. `GET /api/projects/{project_id}/objective-comparison/publications` devuelve un listado paginado; `GET /api/objective-comparison-publications/{publication_id}` recupera la instantánea por UUID sin consultar el proyecto de origen.
 
-La migración `0004_obj_compare_pubs` crea una tabla JSONB append-only sin FK a datos editables. Cada publicación contiene proyecto/comparación/versionado de origen, fecha, orden, geometrías GeoJSON completas, criterios con nombre, definición y unidad, celdas con valores, estado, nulls y procedencia, y los resultados JSON de análisis persistentes disponibles. Resultados ausentes y celdas parciales se identifican sin convertir `null` en cero. La fecha y versión de origen, más la versión del esquema de publicación, proporcionan el contexto necesario sin añadir contadores de versión redundantes. El rol de aplicación puede consultar e insertar; no puede actualizar ni borrar, y la API no tiene rutas de edición/eliminación. Los límites de transporte y snapshot siguen activos. No se archivan GeoTIFF, cuadrículas 3D ni imágenes. Las publicaciones todavía no se transfieren al DSS.
+La migración `0004_obj_compare_pubs` crea una tabla JSONB append-only sin FK a datos editables. Cada publicación contiene proyecto/comparación/versionado de origen, fecha, orden, geometrías GeoJSON completas, criterios con nombre, definición y unidad, celdas con valores, estado, nulls y procedencia, y los resultados JSON de análisis persistentes disponibles. Resultados ausentes y celdas parciales se identifican sin convertir `null` en cero. La fecha y versión de origen, más la versión del esquema de publicación, proporcionan el contexto necesario sin añadir contadores de versión redundantes. El rol de aplicación puede consultar e insertar; no puede actualizar ni borrar, y la API no tiene rutas de edición/eliminación. Los límites de transporte y snapshot siguen activos. No se archivan GeoTIFF, cuadrículas 3D ni imágenes. El DSS consulta únicamente las alternativas importadas mediante el puente autenticado de Issues; las publicaciones originales permanecen inmutables.
 
 ### Modelo aislado de terreno 3D
 
@@ -721,15 +721,10 @@ En la lista **Áreas**, **Operaciones geométricas** abre un panel no modal que 
 
 El análisis existente envía el `MultiPolygon` completo a `POST /api/analysis/jobs`. GDAL rasteriza la geometría completa con inclusión por centro de píxel; las zonas vacías entre componentes no participan en las estadísticas. La extensión conjunta sigue sujeta a los límites actuales de teselas y píxeles; si los componentes están demasiado separados, el backend rechaza la solicitud en vez de analizarlos como una superficie continua.
 
-## Dirección de integración GIS–DSS
+## Consulta GIS desde un Issue del DSS
 
-El DSS será la aplicación principal de toma de decisiones. Este apartado describe la dirección acordada; la integración todavía no está implementada.
+Los Issues con alternativas geográficas muestran **View alternatives in GIS** en sus detalles activos, la evaluación y los detalles finalizados. GIS recibe únicamente el identificador del Issue en el parámetro dss_issue_id; la sesión se mantiene mediante la cookie HttpOnly del DSS y el backend valida acceso al Issue en cada consulta. El navegador no recibe JWT ni el token interno.
 
-- En el asistente **Create Issue**, el paso **Alternatives** permitirá abrir el GIS. El borrador actual del DSS se conservará mientras se trabaja en el GIS.
-- El GIS devolverá alternativas geográficas, criterios objetivos y referencias a resultados publicados.
-- El DSS conservará la responsabilidad sobre expertos, dominios de expresión, preferencias, ponderaciones y modelos de decisión.
-- **Experts** y **Finished Issues** tendrán un único botón para abrir conjuntamente todas las alternativas que correspondan.
-- No se duplicarán los sistemas de autenticación. No se fijan todavía tokens, permisos ni rutas de retorno.
-- Los límites de transferencia se determinarán a partir de las necesidades reales de los modelos del DSS, no de máximos arbitrarios del GIS.
+El endpoint GIS /api/dss/issues/{issue_id}/alternatives solicita al DSS el conjunto autorizado de referencias y recupera las geometrías de las publicaciones inmutables enlazadas por UUID de publicación y UUID de geometría. Solo devuelve las geometrías concretamente importadas al Issue, junto a sus valores objetivos congelados. En la pestaña **Alternativas** se pueden seleccionar, encuadrar y ocultar las geometrías; el mapa y el visor 3D permanecen en modo de solo lectura. Las alternativas manuales aparecen sin ubicación.
 
-Las publicaciones inmutables actuales son una base GIS de consulta. No incluyen redirecciones desde el DSS, autenticación compartida ni transferencia cruzada.
+El mapa base y el terreno 3D son actuales; no se archivan modelos históricos de elevación. Al volver se conserva la ventana DSS con el borrador de evaluación abierto. Este puente depende de la red privada local entre los backends y no está preparado para exposición pública.

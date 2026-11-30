@@ -12,7 +12,7 @@ import {
 
 const ACTIVE_PROJECT_KEY = "crete-valley-gis.active-project";
 
-export function useGISProjects() {
+export function useGISProjects(enabled = true) {
   const [projects, setProjects] = useState<GISProject[]>([]);
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
@@ -59,6 +59,16 @@ export function useGISProjects() {
   }, []);
 
   useEffect(() => {
+    if (!enabled) {
+      catalogGenerationRef.current += 1;
+      catalogRequestRef.current?.abort();
+      catalogRequestRef.current = null;
+      setProjects([]);
+      setLoading(false);
+      setError(null);
+      setRestoreProjectId(null);
+      return;
+    }
     let selected = "";
     try { selected = localStorage.getItem(ACTIVE_PROJECT_KEY) ?? ""; } catch { /* Storage can be disabled. */ }
     setRestoreProjectId(selected || null);
@@ -67,7 +77,7 @@ export function useGISProjects() {
       catalogGenerationRef.current += 1;
       catalogRequestRef.current?.abort();
     };
-  }, [refresh]);
+  }, [enabled, refresh]);
 
   const setActiveProjectId = useCallback((id: string | null) => {
     const matchingUncertainProjects = uncertainCreateRef.current

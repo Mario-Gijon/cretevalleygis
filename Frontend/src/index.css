@@ -5512,3 +5512,33 @@ button {
 .gis-session-context__logout { border: 0; padding: 4px 6px; color: var(--muted); background: transparent; cursor: pointer; }
 .gis-session-context__logout:hover { color: var(--text); }
 @media (max-width: 760px) { .gis-session-context__identity { max-width: 108px; } .gis-auth-card { padding: 22px; } }
+
+.dss-issue-panel { display: grid; gap: 12px; padding-bottom: 18px; color: var(--text); }
+.dss-issue-panel__intro { display: grid; gap: 4px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+.dss-issue-panel__intro strong { font-size: 14px; line-height: 1.35; }
+.dss-issue-panel__intro > span:last-child, .dss-issue-panel__note, .dss-issue-panel__empty { color: var(--muted); font-size: 11px; line-height: 1.5; }
+.dss-issue-panel__eyebrow, .dss-issue-panel__subheading { color: var(--muted); font-size: 9px; font-weight: 800; letter-spacing: .08em; }
+.dss-issue-panel__subheading { display: flex; justify-content: space-between; align-items: center; padding: 0 2px; }
+.dss-issue-panel__subheading span { padding: 2px 7px; border-radius: 999px; background: var(--surface); color: var(--muted); }
+.dss-issue-alternative-list { display: grid; gap: 6px; }
+.dss-issue-alternative { display: grid; grid-template-columns: 44px minmax(0,1fr) 28px 28px; gap: 7px; align-items: center; padding: 7px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.dss-issue-alternative--selected { border-color: var(--cv-blue); box-shadow: 0 0 0 1px color-mix(in srgb, var(--cv-blue) 18%, transparent); }
+.dss-issue-alternative--manual { grid-template-columns: 44px minmax(0,1fr); }
+.dss-geometry-thumb { display: block; width: 44px; height: 34px; border-radius: 6px; background: color-mix(in srgb, var(--cv-blue) 5%, var(--surface)); }
+.dss-geometry-thumb--manual { display: grid; place-items: center; color: var(--muted); font-size: 15px; }
+.dss-issue-alternative__select { display: grid; gap: 3px; min-width: 0; padding: 1px 0; border: 0; background: none; text-align: left; color: inherit; cursor: pointer; }
+.dss-issue-alternative__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 700; }
+.dss-issue-alternative__select small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 9px; }
+.dss-issue-icon-button, .dss-issue-panel__state button { display: grid; width: 28px; height: 28px; place-items: center; border: 1px solid var(--border); border-radius: 7px; background: transparent; color: var(--muted); cursor: pointer; }
+.dss-issue-icon-button:hover, .dss-issue-panel__state button:hover { color: var(--cv-blue); border-color: var(--cv-blue); }
+.dss-issue-matrix-wrap { overflow: auto; max-width: 100%; border: 1px solid var(--border); border-radius: 10px; }
+.dss-issue-matrix { width: 100%; border-collapse: collapse; font-size: 10px; }
+.dss-issue-matrix th, .dss-issue-matrix td { min-width: 72px; padding: 8px 7px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+.dss-issue-matrix thead th { position: sticky; top: 0; background: var(--surface); font-weight: 750; }
+.dss-issue-matrix tbody th { font-weight: 650; }
+.dss-issue-matrix tbody th small { display: block; margin-top: 2px; color: var(--muted); font-size: 9px; font-weight: 400; }
+.dss-issue-matrix tbody tr:last-child th, .dss-issue-matrix tbody tr:last-child td { border-bottom: 0; }
+.dss-issue-panel__note { margin: 0; padding: 9px 10px; border-left: 2px solid var(--cv-blue); background: color-mix(in srgb, var(--cv-blue) 5%, transparent); }
+.dss-issue-panel__state { display: flex; align-items: center; gap: 8px; padding: 12px; color: var(--muted); font-size: 11px; }
+.dss-issue-panel__state--error { align-items: flex-start; color: var(--danger, #b42318); border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.dss-issue-panel__state--error span { flex: 1; line-height: 1.45; }
