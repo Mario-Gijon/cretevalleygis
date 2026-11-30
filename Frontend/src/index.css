@@ -4092,6 +4092,16 @@ button {
   --preview-road-secondary: #88a67d;
 }
 
+.base-map-preview--satellite {
+  --preview-background: #526f60;
+  --preview-road: #8e9b77;
+  --preview-road-secondary: #354f4c;
+}
+
+.base-map-preview--none {
+  background: repeating-linear-gradient(135deg, var(--surface-soft) 0 5px, var(--border) 5px 6px);
+}
+
 .base-map-preview--terrain-elevation {
   background:
     repeating-radial-gradient(ellipse at 48% 55%, transparent 0 5px, rgb(255 255 255 / 52%) 5.5px 6.5px),
@@ -4998,7 +5008,7 @@ button {
 .ol-attribution {
   right: 10px !important;
   bottom: 8px !important;
-  max-width: calc(100% - 24px);
+  max-width: min(520px, calc(100% - 24px));
   border: 1px solid rgb(220 228 235 / 90%) !important;
   border-radius: 7px !important;
   background: var(--surface-raised) !important;
@@ -5033,6 +5043,7 @@ button {
 }
 
 .ol-attribution ul {
+  min-width: 0;
   padding: 3px 7px !important;
 }
 
@@ -5056,6 +5067,10 @@ button {
 }
 
 @media (max-width: 720px) {
+  .ol-attribution {
+    bottom: 52px !important;
+  }
+
   .app-shell {
     grid-template-rows: 56px minmax(0, 1fr);
   }
@@ -5578,3 +5593,14 @@ button {
   .dss-alternative-detail-content { padding: 10px; }
   .dss-alternative-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+.nasa-date-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.nasa-date-controls button { min-height: 28px; padding-inline: 7px; font-size: 9px; }
+.map-source-attribution { color: var(--muted); font-size: 9px; line-height: 1.35; }
+.active-layer-order { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.active-layer-list { display: grid; gap: 3px; }
+.active-layer-row { display: flex; min-width: 0; min-height: 31px; align-items: center; gap: 5px; padding: 2px 4px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-raised); color: var(--muted); font-size: 10px; cursor: grab; }
+.active-layer-row:active { cursor: grabbing; }
+.active-layer-row > span { flex: 1 1 auto; min-width: 0; }
+.active-layer-actions { display: flex; flex: 0 0 auto; }
+.active-layer-actions button { width: 23px; height: 23px; padding: 0; }

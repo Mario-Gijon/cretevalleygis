@@ -16,6 +16,12 @@ cp .env.example .env
 
 Sustituye los dos valores de ejemplo de `POSTGIS_*_PASSWORD` en `.env` por contraseñas aleatorias distintas. Después ejecuta `docker compose up --build -d`. El mapa está en [localhost:5177](http://localhost:5177) y la [demo de QWC2](http://localhost:5176/?t=qwc_demo) en el puerto 5176.
 
+## Capas e imágenes satelitales
+
+El panel **Capas** separa mapas base exclusivos de topografía, capas vectoriales e imágenes satelitales. NASA VIIRS y MODIS permiten consultar fechas disponibles por producto y cambiar entre días publicados sin mezclar observaciones ni rellenar huecos. En España, el modo automático selecciona PNOA a escalas cercanas y usa Sentinel-2 Cloudless global como cobertura visual alternativa. Las imágenes RGB son para exploración, no sustituyen bandas originales para análisis. La fuente efectiva, resolución disponible y atribución aparecen en la interfaz.
+
+Consulta [la guía detallada de capas](docs/manual-desarrollo.md#catálogo-de-capas-e-imágenes-satelitales) y [TERCEROS.md](TERCEROS.md) para cobertura, resolución, licencias y limitaciones.
+
 ## Guías
 
 - [Entorno local e integración con DSS](docs/manual-desarrollo.md#entorno-local-habitual-dssgis)

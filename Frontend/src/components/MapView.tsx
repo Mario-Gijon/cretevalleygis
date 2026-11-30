@@ -20,12 +20,12 @@ import type VectorLayer from "ol/layer/Vector.js";
 import type Geometry from "ol/geom/Geometry.js";
 import TileLayer from "ol/layer/Tile.js";
 import ImageLayer from "ol/layer/Image.js";
+import TileWMS from "ol/source/TileWMS.js";
 import type VectorSource from "ol/source/Vector.js";
 import View from "ol/View.js";
 import {
   OPEN_FREE_MAP_ATTRIBUTION_HTML,
   OPEN_FREE_MAP_STYLES,
-  isTerrainBaseMap,
   type BaseMapId,
   type OpenFreeMapId,
   type OpenFreeMapStatus,
@@ -33,12 +33,15 @@ import {
 import {
   BASE_MAP_WMS_LAYERS,
   GEOGRAPHIC_OVERLAYS,
-  SATELLITE_IMAGERY_SOURCES,
-  satelliteImageryTileUrl,
-  type SatelliteImagerySourceId,
+  HIGH_RESOLUTION_IMAGERY,
+  type CartographicLayerId,
+  type HighResolutionImagerySourceId,
+  type HighResolutionImageryStatus,
   type SatelliteImageryStatus,
   type GeographicOverlayId,
 } from "@/lib/cartographic-layers";
+import { buildGibsTileUrls, NASA_GIBS_PRODUCTS, type NasaGibsProductId } from "@/lib/nasa-gibs";
+import { TOPOGRAPHIC_LAYERS, type TopographicLayerId, type TopographicOpacity, type TopographicVisibility } from "@/lib/topographic-layers";
 import { CRETE_CENTER } from "@/lib/map-config";
 import {
   ABSOLUTE_ELEVATION_MAX_M,
@@ -56,7 +59,6 @@ import {
   terrainPixelGroundDistanceMeters,
   type ExplorationElevationMode,
   type ExplorationElevationScale,
-  type ExplorationTerrainTheme,
   type ExplorationTerrainStatus,
 } from "@/lib/exploration-terrain";
 import { getSharedTerrariumDataTileSource, TERRARIUM_DATA_GUTTER } from "@/lib/terrarium-data-tile";
@@ -77,7 +79,9 @@ export type BaseMapLayers = {
   qgis: ImageLayer<ImageWMS>;
   vector: VectorBaseMapLayers;
   overlays: OverlayLayers;
-  explorationTerrain: WebGLTileLayer | null;
+  topography: Record<TopographicLayerId, WebGLTileLayer> | null;
+  nasaObservation: TileLayer<XYZ>;
+  highResolutionImagery: TileLayer<XYZ | TileWMS>;
 };
 export type QgisStatus = "idle" | "loading" | "available" | "error";
 type VectorTileListenerCleanup = () => void;
@@ -104,7 +108,7 @@ function interpolateChannel(input: unknown[], stops: Array<{ value: number; colo
   ];
 }
 
-function createShadedReliefStyle() {
+function createShadedReliefStyle(theme: TopographicLayerId) {
   const elevation = (xOffset: number, yOffset: number) => ["band", 1, xOffset, yOffset];
   const pixelDistance = ["*", 2, ["var", "groundResolution"]];
   const z0x = ["*", ["var", "verticalExaggeration"], elevation(-1, 0)];
@@ -234,12 +238,12 @@ function createShadedReliefStyle() {
   return {
     variables: {
       groundResolution: 1,
-      showHillshade: 1,
-      showElevation: 1,
-      showSlope: 0,
-      showAspect: 0,
-      hillshadeOpacity: EXPLORATION_TERRAIN.defaultHillshadeOpacity / 100,
-      themeOpacity: EXPLORATION_TERRAIN.defaultElevationOpacity / 100,
+      showHillshade: theme === "hillshade" ? 1 : 0,
+      showElevation: theme === "elevation" ? 1 : 0,
+      showSlope: theme === "slope" ? 1 : 0,
+      showAspect: theme === "aspect" ? 1 : 0,
+      hillshadeOpacity: 1,
+      themeOpacity: 1,
       adaptiveScale: 0,
       adaptiveMin: 0,
       adaptiveMax: EXPLORATION_TERRAIN.minimumDisplayRangeM,
@@ -303,21 +307,27 @@ type MapViewProps = {
   geometryOperationPreviewLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   publishedAlternativesLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   issueView: boolean;
-  explorationTerrainEnabled: boolean;
-  explorationTerrainOpacity: number;
-  explorationTerrainTheme: ExplorationTerrainTheme;
-  explorationThemeOpacity: number;
   explorationElevationMode: ExplorationElevationMode;
   explorationElevationScale: ExplorationElevationScale;
   explorationElevationScaleRefresh: number;
+  topographicVisibility: TopographicVisibility;
+  topographicOpacities: TopographicOpacity;
+  cartographicLayerOrder: CartographicLayerId[];
+  overlayOpacities: Record<GeographicOverlayId, number>;
   satelliteImageryVisible: boolean;
   satelliteImageryOpacity: number;
-  satelliteImagerySourceId: SatelliteImagerySourceId;
+  satelliteImagerySourceId: NasaGibsProductId;
+  satelliteObservationDate: string | null;
+  highResolutionImageryVisible: boolean;
+  highResolutionImageryOpacity: number;
+  highResolutionImagerySource: HighResolutionImagerySourceId | null;
+  overlayVisibility: Record<GeographicOverlayId, boolean>;
   onStatusChange: (status: MapStatus) => void;
   onQgisStatusChange: (status: QgisStatus) => void;
   onOpenFreeMapStatusChange: (id: OpenFreeMapId, status: OpenFreeMapStatus) => void;
   onOverlayAvailabilityChange: (id: GeographicOverlayId, available: boolean) => void;
   onSatelliteImageryStatusChange: (status: SatelliteImageryStatus) => void;
+  onHighResolutionImageryStatusChange: (status: HighResolutionImageryStatus) => void;
   onExplorationTerrainStatusChange: (status: ExplorationTerrainStatus) => void;
   onExplorationElevationScaleChange: (scale: ExplorationElevationScale) => void;
   onMapReady: (map: Map) => (() => void) | void;
@@ -345,21 +355,27 @@ export default function MapView({
   geometryOperationPreviewLayer,
   publishedAlternativesLayer,
   issueView,
-  explorationTerrainEnabled,
-  explorationTerrainOpacity,
-  explorationTerrainTheme,
-  explorationThemeOpacity,
   explorationElevationMode,
   explorationElevationScale,
   explorationElevationScaleRefresh,
+  topographicVisibility,
+  topographicOpacities,
+  cartographicLayerOrder,
+  overlayOpacities,
   satelliteImageryVisible,
   satelliteImageryOpacity,
   satelliteImagerySourceId,
+  satelliteObservationDate,
+  highResolutionImageryVisible,
+  highResolutionImageryOpacity,
+  highResolutionImagerySource,
+  overlayVisibility,
   onStatusChange,
   onQgisStatusChange,
   onOpenFreeMapStatusChange,
   onOverlayAvailabilityChange,
   onSatelliteImageryStatusChange,
+  onHighResolutionImageryStatusChange,
   onExplorationTerrainStatusChange,
   onExplorationElevationScaleChange,
   onMapReady,
@@ -372,17 +388,12 @@ export default function MapView({
   const vectorPromisesRef = useRef(new globalThis.Map<OpenFreeMapId, Promise<void>>());
   const vectorTileListenersRef = useRef(new globalThis.Map<OpenFreeMapId, VectorTileListenerCleanup[]>());
   const explorationStatusRef = useRef(onExplorationTerrainStatusChange);
-  const explorationTerrainRef = useRef<WebGLTileLayer | null>(null);
-  const explorationEnabledRef = useRef(explorationTerrainEnabled);
-  const explorationOpacityRef = useRef(explorationTerrainOpacity);
-  const explorationTerrainThemeRef = useRef(explorationTerrainTheme);
-  const explorationThemeOpacityRef = useRef(explorationThemeOpacity);
+  const topographyLayersRef = useRef<Record<TopographicLayerId, WebGLTileLayer> | null>(null);
+  const topographicVisibilityRef = useRef(topographicVisibility);
+  const topographicOpacitiesRef = useRef(topographicOpacities);
   const explorationElevationModeRef = useRef(explorationElevationMode);
   const explorationElevationScaleRef = useRef(explorationElevationScale);
   const explorationScaleChangeRef = useRef(onExplorationElevationScaleChange);
-  const satelliteStatusChangeRef = useRef(onSatelliteImageryStatusChange);
-  const satelliteImagerySourceRef = useRef(satelliteImagerySourceId);
-  const satelliteLoadedProductRef = useRef<SatelliteImagerySourceId | null>(null);
   const mapZoomRef = useRef<number | null>(null);
   const updateExplorationRef = useRef<((zoom: number, latitude: number, resolution: number) => void) | null>(null);
   const scheduleElevationScaleRef = useRef<(() => void) | null>(null);
@@ -396,12 +407,8 @@ export default function MapView({
   baseMapRef.current = baseMap;
   explorationStatusRef.current = onExplorationTerrainStatusChange;
   explorationScaleChangeRef.current = onExplorationElevationScaleChange;
-  satelliteStatusChangeRef.current = onSatelliteImageryStatusChange;
-  satelliteImagerySourceRef.current = satelliteImagerySourceId;
-  explorationEnabledRef.current = explorationTerrainEnabled;
-  explorationOpacityRef.current = explorationTerrainOpacity;
-  explorationTerrainThemeRef.current = explorationTerrainTheme;
-  explorationThemeOpacityRef.current = explorationThemeOpacity;
+  topographicVisibilityRef.current = topographicVisibility;
+  topographicOpacitiesRef.current = topographicOpacities;
   explorationElevationModeRef.current = explorationElevationMode;
   explorationElevationScaleRef.current = explorationElevationScale;
 
@@ -418,12 +425,19 @@ export default function MapView({
     const osmSource = new OSM();
     const osmLayer = new TileLayer({ source: osmSource, visible: false });
     const satelliteSource = new XYZ({
-      url: satelliteImageryTileUrl(satelliteImagerySourceId),
-      maxZoom: SATELLITE_IMAGERY_SOURCES[satelliteImagerySourceId].maxZoom,
+      url: HIGH_RESOLUTION_IMAGERY.sentinel2024.urlTemplate,
+      maxZoom: HIGH_RESOLUTION_IMAGERY.sentinel2024.maxZoom,
       crossOrigin: "anonymous",
-      attributions: SATELLITE_IMAGERY_SOURCES[satelliteImagerySourceId].attribution,
+      attributions: HIGH_RESOLUTION_IMAGERY.sentinel2024.attribution,
     });
-    const satelliteLayer = new TileLayer({ source: satelliteSource, visible: false, opacity: 0.9, zIndex: 4 });
+    const satelliteLayer = new TileLayer({ source: satelliteSource, visible: false, opacity: 1, zIndex: 0 });
+    const nasaObservationSource = new XYZ({
+      urls: buildGibsTileUrls(satelliteImagerySourceId, satelliteObservationDate ?? "2000-01-01"),
+      maxZoom: NASA_GIBS_PRODUCTS[satelliteImagerySourceId].maxZoom,
+      crossOrigin: "anonymous",
+      attributions: '<a href="https://earthdata.nasa.gov/gibs" target="_blank" rel="noreferrer">NASA GIBS · ESDIS</a>',
+    });
+    const nasaObservationLayer = new TileLayer({ source: nasaObservationSource, visible: false, opacity: satelliteImageryOpacity / 100, zIndex: 15 });
     const naturalEarthAttribution = '<a href="https://www.naturalearthdata.com/" target="_blank" rel="noreferrer">Made with Natural Earth</a>';
     const qgisSource = new ImageWMS({
       url: "/qgis/ogc/world",
@@ -441,6 +455,21 @@ export default function MapView({
       attributions: naturalEarthAttribution,
     });
     const qgisLayer = new ImageLayer({ source: qgisSource, visible: false });
+    const highResolutionSource = highResolutionImagerySource === "pnoa"
+      ? new TileWMS({
+        url: HIGH_RESOLUTION_IMAGERY.pnoa.url,
+        hidpi: true,
+        interpolate: true,
+        params: { LAYERS: HIGH_RESOLUTION_IMAGERY.pnoa.layer, VERSION: "1.3.0", FORMAT: "image/jpeg", TRANSPARENT: false },
+        attributions: HIGH_RESOLUTION_IMAGERY.pnoa.attribution,
+      })
+      : new XYZ({
+        url: HIGH_RESOLUTION_IMAGERY.sentinel2024.urlTemplate,
+        maxZoom: HIGH_RESOLUTION_IMAGERY.sentinel2024.maxZoom,
+        crossOrigin: "anonymous",
+        attributions: HIGH_RESOLUTION_IMAGERY.sentinel2024.attribution,
+      });
+    const highResolutionLayer = new TileLayer({ source: highResolutionSource, visible: false, opacity: highResolutionImageryOpacity / 100, zIndex: 14 });
     const vectorBaseMapLayers = Object.fromEntries(
       Object.keys(OPEN_FREE_MAP_STYLES).map((id) => [
         id,
@@ -469,7 +498,7 @@ export default function MapView({
     const overlayLayers = Object.fromEntries(
       Object.entries(overlaySources).map(([id, source]) => [
         id,
-        new ImageLayer({ source, visible: ["boundaries", "localities"].includes(id), zIndex: 6 }),
+        new ImageLayer({ source, visible: ["boundaries", "localities"].includes(id), opacity: overlayOpacities[id as GeographicOverlayId] / 100, zIndex: 20 }),
       ]),
     ) as OverlayLayers;
     const webglAvailable = supportsWebGL();
@@ -478,20 +507,20 @@ export default function MapView({
     explorationSource?.setAttributions(
       '<a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noreferrer">Mapzen Terrain Tiles · fuentes y atribución</a>',
     );
-    const explorationLayer = explorationSource
-      ? new WebGLTileLayer({
+    const topographyLayers = explorationSource
+      ? Object.fromEntries((Object.keys(TOPOGRAPHIC_LAYERS) as TopographicLayerId[]).map((id) => [id, new WebGLTileLayer({
         source: explorationSource,
-        style: createShadedReliefStyle(),
-        visible: false,
-        opacity: 1,
+        style: createShadedReliefStyle(id),
+        visible: topographicVisibility[id],
+        opacity: topographicOpacities[id] / 100,
         minZoom: EXPLORATION_TERRAIN.mapMinimumZoom - 0.001,
         cacheSize: EXPLORATION_TERRAIN.cacheSize,
         preload: 0,
-        zIndex: 3,
-      })
+        zIndex: 10,
+      })])) as Record<TopographicLayerId, WebGLTileLayer>
       : null;
-    explorationTerrainRef.current = explorationLayer;
-    if (!explorationLayer) explorationStatusRef.current("unavailable");
+    topographyLayersRef.current = topographyLayers;
+    if (!topographyLayers) explorationStatusRef.current("unavailable");
     const map = new OlMap({
       target: targetRef.current,
       pixelRatio: window.devicePixelRatio || 1,
@@ -499,8 +528,10 @@ export default function MapView({
         osmLayer,
         qgisLayer,
         ...Object.values(vectorBaseMapLayers),
-        ...(explorationLayer ? [explorationLayer] : []),
         satelliteLayer,
+        nasaObservationLayer,
+        highResolutionLayer,
+        ...(topographyLayers ? Object.values(topographyLayers) : []),
         overlayLayers.boundaries,
         overlayLayers.localities,
         overlayLayers.rivers,
@@ -587,25 +618,21 @@ export default function MapView({
     let adaptiveCalculationPending = false;
     let adaptiveCalculationDeadline = 0;
     const updateExplorationStyle = (resolution: number, latitude: number, zoom: number) => {
-      const layer = explorationTerrainRef.current;
-      if (!layer) return;
+      const layers = topographyLayersRef.current;
+      if (!layers) return;
       const scale = explorationElevationScaleRef.current;
       const tileGrid = explorationSource?.getTileGridForProjection(map.getView().getProjection());
       const tileZoom = tileGrid?.getZForResolution(resolution) ?? zoom;
       const sourceZoom = effectiveTerrainSourceZoom(tileZoom, EXPLORATION_TERRAIN.maxDataZoom);
       const sourceResolution = tileGrid?.getResolution(sourceZoom) ?? resolution;
-      const theme = explorationTerrainThemeRef.current;
-      layer.updateStyleVariables({
-        groundResolution: terrainPixelGroundDistanceMeters(sourceResolution, latitude),
-        showHillshade: explorationEnabledRef.current ? 1 : 0,
-        showElevation: theme === "elevation" ? 1 : 0,
-        showSlope: theme === "slope" ? 1 : 0,
-        showAspect: theme === "aspect" ? 1 : 0,
-        hillshadeOpacity: explorationOpacityRef.current / 100,
-        themeOpacity: explorationThemeOpacityRef.current / 100,
-        adaptiveScale: scale.effectiveMode === "adaptive" ? 1 : 0,
-        adaptiveMin: scale.minM,
-        adaptiveMax: Math.max(scale.maxM, scale.minM + EXPLORATION_TERRAIN.minimumDisplayRangeM),
+      (Object.keys(layers) as TopographicLayerId[]).forEach((id) => {
+        layers[id].updateStyleVariables({
+          groundResolution: terrainPixelGroundDistanceMeters(sourceResolution, latitude),
+          adaptiveScale: scale.effectiveMode === "adaptive" ? 1 : 0,
+          adaptiveMin: scale.minM,
+          adaptiveMax: Math.max(scale.maxM, scale.minM + EXPLORATION_TERRAIN.minimumDisplayRangeM),
+        });
+        layers[id].setOpacity(topographicOpacitiesRef.current[id] / 100);
       });
     };
     const publishElevationScale = (scale: ExplorationElevationScale) => {
@@ -709,24 +736,18 @@ export default function MapView({
     requestElevationScaleUpdate();
 
     const updateExplorationVisibility = (zoom: number, latitude: number, resolution: number) => {
-      const layer = explorationTerrainRef.current;
-      const hasWebGL = layer !== null;
-      const isTerrainBasemap = activeBaseMapRef.current !== null && isTerrainBaseMap(activeBaseMapRef.current);
-      const hillshadeEnabled = explorationEnabledRef.current;
-      const thematicEnabled = explorationTerrainThemeRef.current !== "none";
-      const visible = Boolean(
-        layer
-        && isTerrainBasemap
-        && (hillshadeEnabled || thematicEnabled)
-        && zoom >= EXPLORATION_TERRAIN.mapMinimumZoom,
-      );
-      if (layer) {
-        layer.setVisible(visible);
+      const layers = topographyLayersRef.current;
+      const hasWebGL = layers !== null;
+      const anyEnabled = Object.values(topographicVisibilityRef.current).some(Boolean);
+      if (layers) {
+        (Object.keys(layers) as TopographicLayerId[]).forEach((id) => {
+          layers[id].setVisible(Boolean(active && topographicVisibilityRef.current[id] && zoom >= EXPLORATION_TERRAIN.mapMinimumZoom));
+          layers[id].setOpacity(topographicOpacitiesRef.current[id] / 100);
+        });
         updateExplorationStyle(resolution, latitude, zoom);
       }
       if (!hasWebGL) explorationStatusRef.current?.("unavailable");
-      else if (!isTerrainBasemap) explorationStatusRef.current?.("disabled");
-      else if (!hillshadeEnabled && !thematicEnabled) explorationStatusRef.current?.("disabled");
+      else if (!anyEnabled) explorationStatusRef.current?.("disabled");
       else publishExplorationAvailability(zoom);
     };
     updateExplorationRef.current = updateExplorationVisibility;
@@ -740,7 +761,7 @@ export default function MapView({
         failed: false,
       });
       trimMapEntries(explorationTileStates, 128);
-      if (explorationLayer?.getVisible()) publishExplorationAvailability(mapZoomRef.current ?? 0);
+      if (Object.values(topographyLayersRef.current ?? {}).some((layer) => layer.getVisible())) publishExplorationAvailability(mapZoomRef.current ?? 0);
     };
     const explorationTileLoaded = (event: TileSourceEvent) => {
       const coordinate = (event.tile as DataTile).getTileCoord();
@@ -754,7 +775,7 @@ export default function MapView({
         failed: stats.failedRequests,
       });
       trimMapEntries(explorationTileStates, 128);
-      if (explorationLayer?.getVisible()) publishExplorationAvailability(mapZoomRef.current ?? 0);
+      if (Object.values(topographyLayersRef.current ?? {}).some((layer) => layer.getVisible())) publishExplorationAvailability(mapZoomRef.current ?? 0);
     };
     const explorationTileFailed = (event: TileSourceEvent) => {
       const coordinate = (event.tile as DataTile).getTileCoord();
@@ -765,7 +786,7 @@ export default function MapView({
         failed: true,
       });
       trimMapEntries(explorationTileStates, 128);
-      if (explorationLayer?.getVisible()) publishExplorationAvailability(mapZoomRef.current ?? 0);
+      if (Object.values(topographyLayersRef.current ?? {}).some((layer) => layer.getVisible())) publishExplorationAvailability(mapZoomRef.current ?? 0);
     };
     explorationSource?.on("tileloadstart", explorationTileStarted);
     explorationSource?.on("tileloadend", explorationTileLoaded);
@@ -865,7 +886,9 @@ export default function MapView({
       qgis: qgisLayer,
       vector: vectorBaseMapLayers,
       overlays: overlayLayers,
-      explorationTerrain: explorationLayer,
+      topography: topographyLayers,
+      nasaObservation: nasaObservationLayer,
+      highResolutionImagery: highResolutionLayer,
     };
     setMapGeneration((generation) => generation + 1);
     const updateCenter = () => {
@@ -923,7 +946,7 @@ export default function MapView({
       map.setTarget(undefined);
       mapRef.current = null;
       baseLayersRef.current = null;
-      explorationTerrainRef.current = null;
+      topographyLayersRef.current = null;
       updateExplorationRef.current = null;
       scheduleElevationScaleRef.current = null;
     };
@@ -941,48 +964,94 @@ export default function MapView({
   }, [drawingsLayer, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, issueView]);
 
   useEffect(() => {
-    const layer = baseLayersRef.current?.satellite;
+    const layer = baseLayersRef.current?.nasaObservation;
     if (!layer) return;
     const sourceId = satelliteImagerySourceId;
     const source = new XYZ({
-      url: satelliteImageryTileUrl(sourceId),
-      maxZoom: SATELLITE_IMAGERY_SOURCES[sourceId].maxZoom,
+      urls: buildGibsTileUrls(sourceId, satelliteObservationDate ?? "2000-01-01"),
+      maxZoom: NASA_GIBS_PRODUCTS[sourceId].maxZoom,
       crossOrigin: "anonymous",
-      attributions: SATELLITE_IMAGERY_SOURCES[sourceId].attribution,
+      attributions: '<a href="https://earthdata.nasa.gov/gibs" target="_blank" rel="noreferrer">NASA GIBS · ESDIS</a>',
     });
+    let loaded = false;
     const handleTileLoadStart = () => {
-      if (layer.getSource() === source && satelliteImagerySourceRef.current === sourceId && layer.getVisible()) {
-        satelliteStatusChangeRef.current(satelliteLoadedProductRef.current === sourceId ? "available" : "loading");
-      }
+      if (layer.getSource() === source && layer.getVisible()) onSatelliteImageryStatusChange(loaded ? "available" : "loading");
     };
     const handleTileLoad = () => {
-      if (layer.getSource() !== source || satelliteImagerySourceRef.current !== sourceId) return;
-      satelliteLoadedProductRef.current = sourceId;
-      satelliteStatusChangeRef.current("available");
+      if (layer.getSource() !== source) return;
+      loaded = true;
+      onSatelliteImageryStatusChange("available");
     };
     const handleTileError = () => {
-      if (layer.getSource() !== source || satelliteImagerySourceRef.current !== sourceId || !layer.getVisible()) return;
-      satelliteStatusChangeRef.current(satelliteLoadedProductRef.current === sourceId ? "available" : "error");
+      if (layer.getSource() === source && layer.getVisible() && !loaded) onSatelliteImageryStatusChange("error");
     };
-    const sourceKeys = [
-      source.on("tileloadstart", handleTileLoadStart),
-      source.on("tileloadend", handleTileLoad),
-      source.on("tileloaderror", handleTileError),
-    ];
+    const sourceKeys = [source.on("tileloadstart", handleTileLoadStart), source.on("tileloadend", handleTileLoad), source.on("tileloaderror", handleTileError)];
     layer.setSource(source);
+    const visible = active && satelliteImageryVisible && Boolean(satelliteObservationDate);
+    layer.setOpacity(satelliteImageryOpacity / 100);
+    layer.setVisible(visible);
+    onSatelliteImageryStatusChange(visible ? "loading" : satelliteImageryVisible && !satelliteObservationDate ? "error" : "disabled");
     return () => unByKey(sourceKeys);
-  }, [baseLayersRef, satelliteImagerySourceId]);
+  }, [active, baseLayersRef, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate, onSatelliteImageryStatusChange]);
 
   useEffect(() => {
-    const layer = baseLayersRef.current?.satellite;
+    const layer = baseLayersRef.current?.highResolutionImagery;
     if (!layer) return;
-    layer.setOpacity(satelliteImageryOpacity / 100);
-    const visible = active && satelliteImageryVisible;
+    if (!highResolutionImageryVisible) {
+      layer.setVisible(false);
+      onHighResolutionImageryStatusChange("disabled");
+      return;
+    }
+    if (!highResolutionImagerySource) {
+      layer.setVisible(false);
+      onHighResolutionImageryStatusChange("no-coverage");
+      return;
+    }
+    const source = highResolutionImagerySource === "pnoa"
+      ? new TileWMS({
+        url: HIGH_RESOLUTION_IMAGERY.pnoa.url,
+        params: { LAYERS: HIGH_RESOLUTION_IMAGERY.pnoa.layer, VERSION: "1.3.0", FORMAT: "image/jpeg", TRANSPARENT: false },
+        crossOrigin: "anonymous",
+        attributions: HIGH_RESOLUTION_IMAGERY.pnoa.attribution,
+      })
+      : new XYZ({ url: HIGH_RESOLUTION_IMAGERY.sentinel2024.urlTemplate, maxZoom: HIGH_RESOLUTION_IMAGERY.sentinel2024.maxZoom, crossOrigin: "anonymous", attributions: HIGH_RESOLUTION_IMAGERY.sentinel2024.attribution });
+    let loaded = false;
+    const handleLoad = () => { loaded = true; if (layer.getSource() === source) onHighResolutionImageryStatusChange("available"); };
+    const handleError = () => { if (layer.getSource() === source && !loaded) onHighResolutionImageryStatusChange("error"); };
+    const keys = [source.on("tileloadend", handleLoad), source.on("tileloaderror", handleError)];
+    layer.setSource(source);
+    layer.setOpacity(highResolutionImageryOpacity / 100);
+    const visible = active;
     layer.setVisible(visible);
-    onSatelliteImageryStatusChange(visible
-      ? satelliteLoadedProductRef.current === satelliteImagerySourceId ? "available" : "loading"
-      : "disabled");
-  }, [active, baseLayersRef, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, onSatelliteImageryStatusChange]);
+    onHighResolutionImageryStatusChange(visible ? "loading" : "disabled");
+    return () => unByKey(keys);
+  }, [active, baseLayersRef, highResolutionImageryVisible, highResolutionImageryOpacity, highResolutionImagerySource, onHighResolutionImageryStatusChange]);
+
+  useEffect(() => {
+    baseLayersRef.current?.satellite.setVisible(active && baseMap === "satellite");
+  }, [active, baseLayersRef, baseMap]);
+
+  useEffect(() => {
+    const layers = baseLayersRef.current;
+    if (!layers) return;
+    (Object.keys(overlayVisibility) as GeographicOverlayId[]).forEach((id) => {
+      layers.overlays[id].setOpacity(overlayOpacities[id] / 100);
+      layers.overlays[id].setVisible(active && overlayVisibility[id]);
+    });
+  }, [active, baseLayersRef, overlayOpacities, overlayVisibility]);
+
+  useEffect(() => {
+    const layers = baseLayersRef.current;
+    if (!layers) return;
+    const indexById = new globalThis.Map(cartographicLayerOrder.map((id, index) => [id, index] as const));
+    const order = (id: CartographicLayerId) => 10 + (indexById.get(id) ?? cartographicLayerOrder.length);
+    layers.highResolutionImagery.setZIndex(order("high-resolution-imagery"));
+    layers.nasaObservation.setZIndex(order("nasa-observation"));
+    (Object.keys(layers.overlays) as GeographicOverlayId[]).forEach((id) => layers.overlays[id].setZIndex(order(`geographic:${id}`)));
+    if (layers.topography) (Object.keys(layers.topography) as TopographicLayerId[]).forEach((id) => layers.topography?.[id].setZIndex(order(`topography:${id}`)));
+    // Drawings and interaction overlays always stay above cartographic layers.
+    [drawingsLayer, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer].forEach((layer, index) => layer.setZIndex(100 + index));
+  }, [baseLayersRef, cartographicLayerOrder, drawingsLayer, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer]);
 
   useEffect(() => {
     const view = mapRef.current?.getView();
@@ -995,7 +1064,7 @@ export default function MapView({
       view.getResolution() ?? 1,
     );
     mapRef.current?.render();
-  }, [explorationTerrainEnabled, explorationTerrainOpacity, explorationTerrainTheme, explorationThemeOpacity, explorationElevationMode, mapGeneration]);
+  }, [active, topographicVisibility, topographicOpacities, explorationElevationMode, mapGeneration]);
 
   useEffect(() => {
     scheduleElevationScaleRef.current?.();
@@ -1005,16 +1074,14 @@ export default function MapView({
     const layers = baseLayersRef.current;
     if (!layers) return;
 
-    const activate = (id: BaseMapId, forceOsmUnderlay = false) => {
-      const isTerrain = isTerrainBaseMap(id);
-      const styleId: OpenFreeMapId | null = isTerrain
-        ? "positron"
-        : id === "osm" || id === "qgis" ? null : id;
-      const useVectorUnderlay = Boolean(styleId && vectorLoadedRef.current.has(styleId) && !forceOsmUnderlay);
-      layers.osm.setVisible(id === "osm" || (isTerrain && !useVectorUnderlay));
+    const activate = (id: BaseMapId) => {
+      const styleId: OpenFreeMapId | null = id in OPEN_FREE_MAP_STYLES ? id as OpenFreeMapId : null;
+      const useVectorStyle = Boolean(styleId && vectorLoadedRef.current.has(styleId));
+      layers.osm.setVisible(id === "osm");
+      layers.satellite.setVisible(active && id === "satellite");
       layers.qgis.setVisible(id === "qgis");
       (Object.keys(layers.vector) as OpenFreeMapId[]).forEach((vectorId) => {
-        layers.vector[vectorId].setVisible(vectorId === styleId && useVectorUnderlay);
+        layers.vector[vectorId].setVisible(vectorId === styleId && useVectorStyle);
       });
       activeBaseMapRef.current = id;
       const view = mapRef.current?.getView();
@@ -1029,29 +1096,13 @@ export default function MapView({
       mapRef.current?.render();
     };
 
-    if (!isTerrainBaseMap(baseMap)) {
-      activeBaseMapRef.current = baseMap;
-      layers.explorationTerrain?.setVisible(false);
-      const view = mapRef.current?.getView();
-      const center = view?.getCenter();
-      if (view) {
-        updateExplorationRef.current?.(
-          view.getZoom() ?? 0,
-          center ? toLonLat(center)[1] : 0,
-          view.getResolution() ?? 1,
-        );
-      }
-      mapRef.current?.render();
-    }
-
-    if (baseMap === "osm" || baseMap === "qgis") {
+    if (baseMap === "osm" || baseMap === "qgis" || baseMap === "satellite" || baseMap === "none") {
       activate(baseMap);
       return;
     }
 
-    const styleId: OpenFreeMapId = isTerrainBaseMap(baseMap) ? "positron" : baseMap;
+    const styleId = baseMap as OpenFreeMapId;
     const group = layers.vector[styleId];
-    if (isTerrainBaseMap(baseMap)) activate(baseMap);
     if (vectorLoadedRef.current.has(styleId)) {
       activate(baseMap);
       onOpenFreeMapStatusChange(styleId, "available");
@@ -1087,11 +1138,10 @@ export default function MapView({
             failedTiles = 0;
             if (errorTimer) clearTimeout(errorTimer);
             errorTimer = undefined;
-            const isActiveBackground = activeBaseMapRef.current === styleId
-              || (styleId === "positron" && activeBaseMapRef.current !== null && isTerrainBaseMap(activeBaseMapRef.current));
+            const isActiveBackground = activeBaseMapRef.current === styleId;
             if (isActiveBackground) {
               onOpenFreeMapStatusChange(styleId, "available");
-              if (activeBaseMapRef.current !== null && isTerrainBaseMap(activeBaseMapRef.current)) activate(activeBaseMapRef.current);
+              activate(styleId);
             }
           };
           const onError = () => {
@@ -1099,11 +1149,10 @@ export default function MapView({
             if (errorTimer) return;
             errorTimer = setTimeout(() => {
               errorTimer = undefined;
-              const isActiveBackground = activeBaseMapRef.current === styleId
-                || (styleId === "positron" && activeBaseMapRef.current !== null && isTerrainBaseMap(activeBaseMapRef.current));
+              const isActiveBackground = activeBaseMapRef.current === styleId;
               if (failedTiles > 0 && isActiveBackground) {
                 onOpenFreeMapStatusChange(styleId, "error");
-                if (activeBaseMapRef.current !== null && isTerrainBaseMap(activeBaseMapRef.current)) activate(activeBaseMapRef.current, true);
+                activate("osm");
               }
             }, 2500);
           };
@@ -1132,11 +1181,11 @@ export default function MapView({
         vectorPromisesRef.current.delete(styleId);
         if (!disposedRef.current) {
           onOpenFreeMapStatusChange(styleId, "error");
-          if (isTerrainBaseMap(baseMapRef.current)) activate(baseMapRef.current, true);
+          if (baseMapRef.current === styleId) activate("osm");
         }
       });
     vectorPromisesRef.current.set(styleId, loadPromise);
-  }, [baseLayersRef, baseMap, mapGeneration, mapRef, onOpenFreeMapStatusChange]);
+  }, [active, baseLayersRef, baseMap, mapGeneration, mapRef, onOpenFreeMapStatusChange]);
 
 
   useEffect(() => {

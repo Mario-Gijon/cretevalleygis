@@ -19,6 +19,16 @@ export default defineConfig({
     port: 5177,
     strictPort: true,
     proxy: {
+      "/gibs-metadata": {
+        target: "https://gibs.earthdata.nasa.gov",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/gibs-metadata/, "/wmts/epsg3857/best/wmts.cgi"),
+      },
+      "/pnoa": {
+        target: "https://www.ign.es",
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/pnoa/, ""),
+      },
       "/qgis": {
         target: process.env.QGIS_SERVER_PROXY_TARGET ?? "http://127.0.0.1:8085",
         changeOrigin: true,

@@ -3,39 +3,30 @@ import type { MouseEvent as ReactMouseEvent } from "react";
 import {
   Check,
   CornerUpLeft,
-  Droplets,
   Layers,
-  MapPinned,
   LoaderCircle,
   Map,
   MapPin,
   Minus,
   Moon,
   Mountain,
-  ScanLine,
-  Satellite,
   PanelLeftClose,
   Plus,
   Play,
-  RefreshCw,
   Sun,
-  Waves,
   X,
 } from "lucide-react";
 import { fromLonLat, toLonLat, transformExtent } from "ol/proj.js";
 import type OlMap from "ol/Map.js";
 import { unByKey } from "ol/Observable.js";
 import MapView, { type BaseMapLayers, type MapStatus, type QgisStatus } from "@/components/MapView";
+import { CartographicLayerPanel } from "@/components/CartographicLayerPanel";
 import type { Terrain3DCamera } from "@/components/Terrain3DView";
 import {
   OPEN_FREE_MAP_STYLES,
-  TERRAIN_BASE_MAPS,
-  isTerrainBaseMap,
-  terrainThemeForBaseMap,
   type BaseMapId,
   type OpenFreeMapId,
   type OpenFreeMapStatus,
-  type TerrainBaseMapId,
 } from "@/lib/base-maps";
 import { DrawnElementsList } from "@/components/DrawnElementsList";
 import { DssIssueAlternativesPanel } from "@/components/DssIssueAlternativesPanel";
@@ -51,7 +42,6 @@ import { DrawingToolbar } from "@/components/DrawingToolbar";
 import { PointInspectorControl } from "@/components/PointInspectorControl";
 import { PlaceSearchControl } from "@/components/PlaceSearchControl";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
 import { useDrawingTools } from "@/hooks/useDrawingTools";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { useGISProjects } from "@/hooks/useGISProjects";
@@ -77,37 +67,38 @@ import { getPersistentAnalysis, getPersistentModelAvailability, listPersistentAn
 import type { GeoJSONDrawingGeometry } from "@/lib/geometry-types";
 import {
   DEFAULT_OVERLAY_VISIBILITY,
-  GEOGRAPHIC_OVERLAYS,
-  SATELLITE_IMAGERY_SOURCES,
+  resolveHighResolutionImagery,
+  type CartographicLayerId,
+  type HighResolutionImageryMode,
+  type HighResolutionImageryStatus,
   type GeographicOverlayId,
   type GeographicOverlayVisibility,
   type SatelliteImagerySourceId,
   type SatelliteImageryStatus,
 } from "@/lib/cartographic-layers";
+import { useNasaGibsDates } from "@/hooks/useNasaGibsDates";
+import type { NasaGibsProductId } from "@/lib/nasa-gibs";
+import {
+  DEFAULT_TOPOGRAPHIC_OPACITY,
+  DEFAULT_TOPOGRAPHIC_VISIBILITY,
+  type TopographicLayerId,
+  type TopographicOpacity,
+  type TopographicVisibility,
+} from "@/lib/topographic-layers";
 import {
   EXPLORATION_TERRAIN,
-  ABSOLUTE_ELEVATION_MAX_M,
-  ABSOLUTE_ELEVATION_MIN_M,
-  ABSOLUTE_ELEVATION_STOPS,
-  ADAPTIVE_LAND_STOPS,
-  OCEAN_ELEVATION_STOPS,
   absoluteElevationScale,
   initialExplorationThemeOpacities,
   initialExplorationElevationMode,
   initialExplorationHillshadeEnabled,
-  ASPECT_CLASSES,
-  ASPECT_FLAT_COLOR,
-  SLOPE_CLASSES,
   type ExplorationElevationMode,
   type ExplorationElevationScale,
-  type ExplorationTerrainTheme,
   type ExplorationTerrainStatus,
 } from "@/lib/exploration-terrain";
 
 type ThemeMode = "light" | "dark";
 type PanelTab = "layers" | "areas";
 type AreaPanelView = "list" | "detail";
-type TerrainTheme = "elevation" | "slope" | "aspect";
 type ViewMode = "2d" | "3d";
 type IsolatedTerrainTarget = { areaId: string; geometryRevision: number; analysisId: string; persistent?: { projectId: string; geometryId: string; analysisUuid: string } };
 type DssIssueTerrainTarget = { alternativeId: string; name: string; areaM2: number; analysisId: string; origin: "published_analysis" | "current_visualization" };
@@ -123,7 +114,7 @@ function initialTheme(): ThemeMode {
   }
 }
 
-function initialSatelliteImagerySource(): SatelliteImagerySourceId {
+function initialSatelliteImagerySource(): NasaGibsProductId {
   try {
     return window.localStorage.getItem("cv-gis-satellite-source") === "modis" ? "modis" : "viirs";
   } catch {
@@ -142,17 +133,75 @@ function initialSatelliteImageryOpacity(): number {
 
 function initialBaseMap(): BaseMapId {
   try {
-    const previousTheme = window.localStorage.getItem(EXPLORATION_TERRAIN.themeStorageKey);
-    if (previousTheme === "elevation" || previousTheme === "slope" || previousTheme === "aspect") {
-      return `terrain-${previousTheme}` as TerrainBaseMapId;
-    }
-    if (previousTheme === null && window.localStorage.getItem(EXPLORATION_TERRAIN.elevationStorageKey) === "true") {
-      return "terrain-elevation";
-    }
+    const saved = window.localStorage.getItem("cv-gis-base-map");
+    if (saved === "positron" || saved === "dark" || saved === "liberty" || saved === "osm" || saved === "qgis" || saved === "satellite" || saved === "none") return saved;
   } catch {
     // Use the default map if local storage is unavailable.
   }
   return "positron";
+}
+
+function initialTopographicVisibility(): TopographicVisibility {
+  try {
+    const saved = window.localStorage.getItem("cv-gis-topographic-visibility");
+    if (saved) {
+      const parsed = JSON.parse(saved) as Partial<TopographicVisibility>;
+      return {
+        hillshade: typeof parsed.hillshade === "boolean" ? parsed.hillshade : false,
+        elevation: typeof parsed.elevation === "boolean" ? parsed.elevation : false,
+        slope: typeof parsed.slope === "boolean" ? parsed.slope : false,
+        aspect: typeof parsed.aspect === "boolean" ? parsed.aspect : false,
+      };
+    }
+    // Migrate the last topographic basemap/representation chosen before 04B.1.
+    const legacyTheme = window.localStorage.getItem(EXPLORATION_TERRAIN.themeStorageKey);
+    const migrated = { ...DEFAULT_TOPOGRAPHIC_VISIBILITY };
+    if (legacyTheme === "elevation" || legacyTheme === "slope" || legacyTheme === "aspect") {
+      migrated[legacyTheme] = true;
+      migrated.hillshade = initialExplorationHillshadeEnabled();
+    } else if (window.localStorage.getItem(EXPLORATION_TERRAIN.elevationStorageKey) === "true") {
+      migrated.elevation = true;
+      migrated.hillshade = initialExplorationHillshadeEnabled();
+    }
+    return migrated;
+  } catch {
+    return { ...DEFAULT_TOPOGRAPHIC_VISIBILITY };
+  }
+}
+
+function initialTopographicOpacities(): TopographicOpacity {
+  const legacy = initialExplorationThemeOpacities();
+  try {
+    const saved = window.localStorage.getItem("cv-gis-topographic-opacities");
+    if (saved) {
+      const parsed = JSON.parse(saved) as Partial<TopographicOpacity>;
+      return Object.fromEntries(Object.entries(DEFAULT_TOPOGRAPHIC_OPACITY).map(([id, fallback]) => {
+        const value = parsed[id as TopographicLayerId];
+        return [id, typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : fallback];
+      })) as TopographicOpacity;
+    }
+  } catch {
+    // Fall back to the saved per-theme preferences from the previous panel.
+  }
+  return { ...DEFAULT_TOPOGRAPHIC_OPACITY, ...legacy };
+}
+
+function initialLayerOrder(): CartographicLayerId[] {
+  const fallback: CartographicLayerId[] = [
+    "high-resolution-imagery", "nasa-observation",
+    "topography:elevation", "topography:slope", "topography:aspect", "topography:hillshade",
+    "geographic:boundaries", "geographic:localities", "geographic:rivers", "geographic:lakes",
+  ];
+  try {
+    const saved = JSON.parse(window.localStorage.getItem("cv-gis-cartographic-layer-order") ?? "null") as unknown;
+    if (Array.isArray(saved)) {
+      const valid = saved.filter((id): id is CartographicLayerId => fallback.includes(id as CartographicLayerId));
+      return [...new Set([...valid, ...fallback])];
+    }
+  } catch {
+    // Use the stable default stack if storage is unavailable.
+  }
+  return fallback;
 }
 
 function initialTerrain3DStyle(): OpenFreeMapId {
@@ -172,45 +221,6 @@ function hasSavedTerrain3DStyle(): boolean {
   } catch {
     return false;
   }
-}
-
-const BASE_MAP_OPTIONS: Array<{ id: BaseMapId; title: string; description: string }> = [
-  { id: "positron", title: "Minimalista", description: "Fondo claro y limpio" },
-  { id: "dark", title: "Oscuro", description: "Contraste nocturno" },
-  { id: "liberty", title: "Detallado", description: "Calles y lugares" },
-  { id: "osm", title: "OpenStreetMap", description: "Calles y lugares" },
-  { id: "qgis", title: "Crete Valley GIS", description: "Cartografía propia · Natural Earth" },
-];
-
-const TERRAIN_MAP_OPTIONS: Array<{ id: TerrainBaseMapId; title: string; description: string }> = [
-  { id: "terrain-elevation", title: "Elevación", description: "Altitud del terreno" },
-  { id: "terrain-slope", title: "Pendientes", description: "Inclinación del terreno" },
-  { id: "terrain-aspect", title: "Orientación de laderas", description: "Orientación de laderas" },
-];
-
-function explorationTerrainStatusMessage(status: ExplorationTerrainStatus, zoom: number): string {
-  const generalized = zoom < EXPLORATION_TERRAIN.generalizedZoomThreshold;
-  if (status === "disabled") return "Representación desactivada.";
-  if (status === "scale") return "Representación no disponible a esta escala.";
-  if (status === "loading") return generalized ? "Cargando · vista generalizada…" : "Cargando representación…";
-  if (status === "active") return generalized ? "Activa · vista generalizada." : "Representación activa.";
-  if (status === "overzoom") return "Activa · detalle máximo disponible.";
-  if (status === "partial") return "Cobertura parcial · resolución reducida.";
-  if (status === "no-coverage") return "Sin datos de elevación en esta vista.";
-  if (status === "unavailable") return "El relieve no está disponible en este navegador.";
-  if (status === "error") return "No se pudo cargar el relieve en esta vista.";
-  return generalized ? "Datos generalizados a esta escala." : "Representación disponible.";
-}
-
-function elevationGradient(
-  stops: ReadonlyArray<{ valueM: number; color: string }>,
-  minimumM: number,
-  maximumM: number,
-): string {
-  const range = maximumM - minimumM;
-  return `linear-gradient(90deg, ${stops.map((stop) => (
-    `${stop.color} ${(((stop.valueM - minimumM) / range) * 100).toFixed(2)}%`
-  )).join(", ")})`;
 }
 
 export default function App() {
@@ -313,6 +323,9 @@ export default function App() {
   });
   const [baseMapNotice, setBaseMapNotice] = useState<string | null>(null);
   const [overlayVisibility, setOverlayVisibility] = useState<GeographicOverlayVisibility>(DEFAULT_OVERLAY_VISIBILITY);
+  const [overlayOpacities, setOverlayOpacities] = useState<Record<GeographicOverlayId, number>>({
+    boundaries: 100, localities: 100, rivers: 100, lakes: 100,
+  });
   const [overlayAvailability, setOverlayAvailability] = useState<Record<GeographicOverlayId, boolean>>({
     boundaries: true,
     localities: true,
@@ -323,10 +336,22 @@ export default function App() {
   const [satelliteImagerySourceId, setSatelliteImagerySourceId] = useState(initialSatelliteImagerySource);
   const [satelliteImageryOpacity, setSatelliteImageryOpacity] = useState(initialSatelliteImageryOpacity);
   const [satelliteImageryStatus, setSatelliteImageryStatus] = useState<SatelliteImageryStatus>("disabled");
-  const [explorationTerrainEnabled, setExplorationTerrainEnabled] = useState(initialExplorationHillshadeEnabled);
+  const [satelliteObservationDates, setSatelliteObservationDates] = useState<Record<NasaGibsProductId, string | "latest">>({ viirs: "latest", modis: "latest" });
+  const [satelliteObservationDateError, setSatelliteObservationDateError] = useState<string | null>(null);
+  const nasaDateAvailability = useNasaGibsDates(satelliteImagerySourceId, satelliteImageryVisible);
+  const requestedObservationDate = satelliteObservationDates[satelliteImagerySourceId];
+  const effectiveObservationDate = requestedObservationDate === "latest"
+    ? nasaDateAvailability.dates.at(-1) ?? null
+    : requestedObservationDate;
+  const effectiveObservationDateAvailable = Boolean(effectiveObservationDate && nasaDateAvailability.dates.includes(effectiveObservationDate));
+  const [highResolutionImageryVisible, setHighResolutionImageryVisible] = useState(false);
+  const [highResolutionImageryMode, setHighResolutionImageryMode] = useState<HighResolutionImageryMode>("automatic");
+  const [highResolutionImageryOpacity, setHighResolutionImageryOpacity] = useState(100);
+  const [highResolutionImageryStatus, setHighResolutionImageryStatus] = useState<HighResolutionImageryStatus>("disabled");
+  const [topographicVisibility, setTopographicVisibility] = useState<TopographicVisibility>(initialTopographicVisibility);
+  const [topographicOpacities, setTopographicOpacities] = useState<TopographicOpacity>(initialTopographicOpacities);
+  const [cartographicLayerOrder, setCartographicLayerOrder] = useState<CartographicLayerId[]>(initialLayerOrder);
   const [explorationElevationMode, setExplorationElevationMode] = useState<ExplorationElevationMode>(initialExplorationElevationMode);
-  const [explorationTerrainOpacity, setExplorationTerrainOpacity] = useState<number>(EXPLORATION_TERRAIN.defaultHillshadeOpacity);
-  const [explorationThemeOpacities, setExplorationThemeOpacities] = useState(initialExplorationThemeOpacities);
   const [explorationElevationScale, setExplorationElevationScale] = useState<ExplorationElevationScale>(
     () => absoluteElevationScale(initialExplorationElevationMode()),
   );
@@ -340,6 +365,9 @@ export default function App() {
     error: false,
   });
   const [mapCenter, setMapCenter] = useState<[number, number]>([...CRETE_CENTER]);
+  const highResolutionImagerySource = highResolutionImageryVisible
+    ? resolveHighResolutionImagery(highResolutionImageryMode, mapCenter[0], mapCenter[1], mapZoom)
+    : null;
   const [viewMode, setViewMode] = useState<ViewMode>("2d");
   const [isolatedTerrainTarget, setIsolatedTerrainTarget] = useState<IsolatedTerrainTarget | null>(null);
   const isolatedTerrainOpenerRef = useRef<HTMLButtonElement | null>(null);
@@ -589,16 +617,13 @@ export default function App() {
 
   const handleOpenFreeMapStatusChange = useCallback((id: OpenFreeMapId, status: OpenFreeMapStatus) => {
     setOpenFreeMapStatus((current) => ({ ...current, [id]: status }));
-    const isTerrainBackground = isTerrainBaseMap(baseMapRef.current) && id === "positron";
     if (status === "error") {
-      setBaseMapNotice(isTerrainBackground
-        ? "No se pudo cargar el fondo vectorial; OpenStreetMap sigue disponible bajo el relieve."
-        : "No se pudo cargar el mapa vectorial. OpenStreetMap sigue disponible.");
+      setBaseMapNotice("No se pudo cargar el mapa vectorial. OpenStreetMap sigue disponible.");
       if (baseMapRef.current === id) {
         baseMapRef.current = "osm";
         setBaseMap("osm");
       }
-    } else if (status === "available" && (baseMapRef.current === id || isTerrainBackground)) {
+    } else if (status === "available" && baseMapRef.current === id) {
       setBaseMapNotice(null);
     }
   }, []);
@@ -617,15 +642,7 @@ export default function App() {
     baseMapRef.current = next;
     setBaseMapNotice(null);
     setBaseMap(next);
-    const terrainTheme = terrainThemeForBaseMap(next);
-    if (terrainTheme) {
-      try {
-        // This is also the migration target for the former thematic selector.
-        window.localStorage.setItem(EXPLORATION_TERRAIN.themeStorageKey, terrainTheme);
-      } catch {
-        // The selected map remains active for this session if storage is unavailable.
-      }
-    }
+    try { window.localStorage.setItem("cv-gis-base-map", next); } catch { /* session preference */ }
     if (next === "qgis") setQgisStatus("loading");
   };
 
@@ -634,12 +651,18 @@ export default function App() {
     setOverlayVisibility((current) => ({ ...current, [id]: visible }));
   };
 
+  const changeOverlayOpacity = (id: GeographicOverlayId, opacity: number) => {
+    setOverlayOpacities((current) => ({ ...current, [id]: opacity }));
+    baseLayersRef.current?.overlays[id].setOpacity(opacity / 100);
+  };
+
   const changeSatelliteImageryVisible = (visible: boolean) => {
     setSatelliteImageryVisible(visible);
     setSatelliteImageryStatus(visible ? "loading" : "disabled");
   };
 
   const changeSatelliteImagerySource = (sourceId: SatelliteImagerySourceId) => {
+    if (sourceId !== "viirs" && sourceId !== "modis") return;
     setSatelliteImagerySourceId(sourceId);
     try {
       window.localStorage.setItem("cv-gis-satellite-source", sourceId);
@@ -649,30 +672,77 @@ export default function App() {
     if (satelliteImageryVisible) setSatelliteImageryStatus("loading");
   };
 
+  const changeObservationDate = (date: string | "latest") => {
+    if (date !== "latest" && date && !nasaDateAvailability.dates.includes(date)) {
+      setSatelliteObservationDateError("NASA GIBS no publica una observación para esa fecha.");
+      setSatelliteObservationDates((current) => ({ ...current, [satelliteImagerySourceId]: date }));
+      setSatelliteImageryStatus("error");
+      return;
+    }
+    setSatelliteObservationDates((current) => ({ ...current, [satelliteImagerySourceId]: date }));
+    setSatelliteObservationDateError(null);
+    setSatelliteImageryStatus(satelliteImageryVisible ? "loading" : "disabled");
+  };
+
+  const stepNasaDate = (step: -1 | 1) => {
+    const dates = nasaDateAvailability.dates;
+    const index = effectiveObservationDate ? dates.indexOf(effectiveObservationDate) : -1;
+    const next = dates[index + step];
+    if (next) changeObservationDate(next);
+  };
+
+  const moveCartographicLayer = (id: CartographicLayerId, direction: -1 | 1) => {
+    setCartographicLayerOrder((current) => {
+      const index = current.indexOf(id);
+      const target = index + direction;
+      if (index < 0 || target < 0 || target >= current.length) return current;
+      const next = [...current];
+      [next[index], next[target]] = [next[target], next[index]];
+      try { window.localStorage.setItem("cv-gis-cartographic-layer-order", JSON.stringify(next)); } catch { /* session order */ }
+      return next;
+    });
+  };
+
+  const reorderCartographicLayer = (from: CartographicLayerId, to: CartographicLayerId) => {
+    setCartographicLayerOrder((current) => {
+      const fromIndex = current.indexOf(from);
+      const toIndex = current.indexOf(to);
+      if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return current;
+      const next = [...current];
+      next.splice(fromIndex, 1);
+      next.splice(toIndex, 0, from);
+      try { window.localStorage.setItem("cv-gis-cartographic-layer-order", JSON.stringify(next)); } catch { /* session order */ }
+      return next;
+    });
+  };
+
+  const changeTopographicVisibility = (id: TopographicLayerId, visible: boolean) => {
+    setTopographicVisibility((current) => {
+      const next = { ...current, [id]: visible };
+      try { window.localStorage.setItem("cv-gis-topographic-visibility", JSON.stringify(next)); } catch { /* session preference */ }
+      return next;
+    });
+  };
+
+  const changeTopographicOpacity = (id: TopographicLayerId, opacity: number) => {
+    setTopographicOpacities((current) => {
+      const next = { ...current, [id]: opacity };
+      try { window.localStorage.setItem("cv-gis-topographic-opacities", JSON.stringify(next)); } catch { /* session preference */ }
+      return next;
+    });
+  };
+
+  const changeHighResolutionImageryVisible = (visible: boolean) => {
+    setHighResolutionImageryVisible(visible);
+    setHighResolutionImageryStatus(visible ? "loading" : "disabled");
+  };
+
   const changeSatelliteImageryOpacity = (opacity: number) => {
     setSatelliteImageryOpacity(opacity);
     try {
       window.localStorage.setItem("cv-gis-satellite-opacity", String(opacity));
     } catch {
       // Keep the opacity for this session if browser storage is unavailable.
-    }
-  };
-
-  const changeExplorationTerrainEnabled = (enabled: boolean) => {
-    setExplorationTerrainEnabled(enabled);
-    try {
-      window.localStorage.setItem(EXPLORATION_TERRAIN.hillshadeStorageKey, String(enabled));
-    } catch {
-      // The preference remains active for this page if storage is unavailable.
-    }
-  };
-
-  const changeExplorationThemeOpacity = (terrainTheme: TerrainTheme, opacity: number) => {
-    setExplorationThemeOpacities((current) => ({ ...current, [terrainTheme]: opacity }));
-    try {
-      window.localStorage.setItem(`${EXPLORATION_TERRAIN.themeOpacityStorageKey}-${terrainTheme}`, String(opacity));
-    } catch {
-      // Keep this session's preference if browser storage is unavailable.
     }
   };
 
@@ -707,9 +777,11 @@ export default function App() {
     setSatelliteImageryStatus(status);
   }, []);
 
-  const selectedVectorBaseMap: OpenFreeMapId | null = isTerrainBaseMap(baseMap)
-    ? "positron"
-    : baseMap === "osm" || baseMap === "qgis" ? null : baseMap;
+  const handleHighResolutionImageryStatusChange = useCallback((status: HighResolutionImageryStatus) => {
+    setHighResolutionImageryStatus(status);
+  }, []);
+
+  const selectedVectorBaseMap: OpenFreeMapId | null = baseMap === "osm" || baseMap === "qgis" || baseMap === "satellite" || baseMap === "none" ? null : baseMap;
   const selectedVectorStatus = selectedVectorBaseMap ? openFreeMapStatus[selectedVectorBaseMap] : "idle";
 
   const changeViewMode = (nextMode: ViewMode) => {
@@ -893,22 +965,6 @@ export default function App() {
     }
   }, [drawingTools.elements, geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, geometryPersistence.isWorkspaceCurrent, projectCatalog.activeProjectId, terrainAnalysis.recoverPersistentAnalysis, terrainAnalysis.setAreaHydration]);
 
-  const explorationTerrainTheme: ExplorationTerrainTheme = terrainThemeForBaseMap(baseMap) ?? "none";
-  const selectedTerrainTheme: TerrainTheme = terrainThemeForBaseMap(baseMap) ?? "elevation";
-  const explorationThemeOpacity = explorationThemeOpacities[selectedTerrainTheme];
-  const explorationStatusMessage = explorationTerrainStatusMessage(explorationTerrainStatus, mapZoom);
-  const formatElevation = (value: number) => Math.round(value).toLocaleString("es-ES");
-  const absoluteLandGradient = elevationGradient(ABSOLUTE_ELEVATION_STOPS, 0, ABSOLUTE_ELEVATION_MAX_M);
-  const oceanExplorationGradient = elevationGradient(OCEAN_ELEVATION_STOPS, ABSOLUTE_ELEVATION_MIN_M, 0);
-  const adaptiveLandGradient = `linear-gradient(90deg, ${ADAPTIVE_LAND_STOPS.map((stop) => (
-    `${stop.color} ${(stop.position * 100).toFixed(2)}%`
-  )).join(", ")})`;
-  const visibleExplorationScale = explorationElevationScale;
-  const visibleExplorationMode = visibleExplorationScale.effectiveMode;
-  const visibleExplorationRequestedMode = visibleExplorationScale.requestedMode;
-  const adaptiveScaleFallback = visibleExplorationScale.requestedMode === "adaptive"
-    && visibleExplorationScale.effectiveMode !== "adaptive";
-
   useEffect(() => {
     terrainAnalysis.syncAreas(drawingTools.elements);
   }, [drawingTools.elements, terrainAnalysis.syncAreas]);
@@ -989,46 +1045,6 @@ export default function App() {
     geometryOperations.clearPreview();
     const id = drawingTools.addSurfaceGeometryFromGeoJSON(result, name);
     if (id) setGeometryOperationsOpen(false);
-  };
-
-  const renderBaseMapOption = (option: { id: BaseMapId; title: string; description: string }) => {
-    const terrain = isTerrainBaseMap(option.id);
-    const selected = baseMap === option.id;
-    const vectorId: OpenFreeMapId | null = isTerrainBaseMap(option.id)
-      ? "positron"
-      : option.id === "osm" || option.id === "qgis" ? null : option.id;
-    const vectorStatus = vectorId ? openFreeMapStatus[vectorId] : "idle";
-    const subtitle = selected && vectorStatus === "loading"
-      ? "Cargando estilo…"
-      : selected && vectorStatus === "error"
-        ? terrain
-          ? "Relieve sobre OpenStreetMap"
-          : "No disponible · OpenStreetMap activo"
-        : selected && option.id === "qgis" && qgisStatus === "error"
-          ? "Servicio no disponible"
-          : null;
-
-    return (
-      <button
-        key={option.id}
-        type="button"
-        className={`base-map-option base-map-option--${option.id}`}
-        role="radio"
-        aria-checked={selected}
-        aria-label={`${option.title}${subtitle ? ` · ${subtitle}` : ""}`}
-        title={subtitle ?? option.description}
-        onClick={() => changeBaseMap(option.id)}
-      >
-        <span className={`base-map-preview base-map-preview--${option.id}`} aria-hidden="true" />
-        {selected && vectorStatus === "loading" ? (
-          <LoaderCircle className="base-map-loading spinner" size={13} aria-hidden="true" />
-        ) : (
-          <span className={`base-map-indicator ${selected ? "base-map-indicator--active" : ""}`} aria-hidden="true" />
-        )}
-        <span className="base-map-title">{option.title}</span>
-        {subtitle && <span className="base-map-status">{subtitle}</span>}
-      </button>
-    );
   };
 
   useEffect(() => {
@@ -1642,229 +1658,63 @@ export default function App() {
             ))}
           </div>
           <div className="panel-content" id="panel-tab-content" role="tabpanel" aria-labelledby={`panel-tab-${panelTab}`}>
-          {panelTab === "layers" && (viewMode === "3d" ? (
-            <div className="terrain-3d-panel-note" role="note">
+          {panelTab === "layers" && <>
+            {viewMode === "3d" && <div className="terrain-3d-panel-note" role="note">
               <Mountain size={18} aria-hidden="true" />
               <strong>Exploración 3D</strong>
-              <span>El visor 3D usa su propio estilo cartográfico. Las capas y preferencias del mapa 2D se conservan para cuando vuelvas.</span>
-            </div>
-          ) : (
-            <>
-          <section className="layer-section" aria-labelledby="base-layers-title">
-            <h2 className="eyebrow" id="base-layers-title">MAPAS</h2>
-            <div className="base-map-selector" role="radiogroup" aria-label="Mapa base">
-              <span className="base-map-group-title">Mapas base</span>
-              <div className="base-map-options">
-                {BASE_MAP_OPTIONS.map(renderBaseMapOption)}
-              </div>
-              <span className="base-map-group-title base-map-group-title--terrain">Mapas topográficos</span>
-              <div className="base-map-options base-map-options--terrain">
-                {TERRAIN_MAP_OPTIONS.map(renderBaseMapOption)}
-              </div>
-            </div>
-          </section>
-
-          <details className="panel-group thematic-layer-section" open>
-            <summary className="panel-group-summary"><span className="eyebrow" id="geographic-layers-title">CAPAS GEOGRÁFICAS</span></summary>
-            <div className="overlay-layer-list">
-              {([
-                ["boundaries", ScanLine],
-                ["localities", MapPinned],
-                ["rivers", Waves],
-                ["lakes", Droplets],
-              ] as const).map(([id, Icon]) => {
-                const layer = GEOGRAPHIC_OVERLAYS[id];
-                return (
-                  <div className="overlay-layer-row" key={id}>
-                    <span className={`overlay-symbol overlay-symbol--${id}`} aria-hidden="true"><Icon size={16} /></span>
-                    <span className="layer-copy"><span className="layer-title">{layer.title}</span></span>
-                    {!overlayAvailability[id] && <span className="layer-unavailable">No disponible</span>}
-                    <Switch
-                      checked={overlayVisibility[id]}
-                      onCheckedChange={(visible) => changeOverlayVisibility(id, visible)}
-                      aria-label={`${overlayVisibility[id] ? "Ocultar" : "Mostrar"} ${layer.title.toLowerCase()}`}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          </details>
-
-          <details className="panel-group satellite-imagery-section" open>
-            <summary className="panel-group-summary"><span className="eyebrow" id="satellite-imagery-title">IMÁGENES SATELITALES</span></summary>
-            <div className="overlay-layer-list">
-              <div className="overlay-layer-row">
-                <span className="overlay-symbol" aria-hidden="true"><Satellite size={16} /></span>
-                <span className="layer-copy"><span className="layer-title">Imágenes satelitales</span></span>
-                <Switch
-                  checked={satelliteImageryVisible}
-                  onCheckedChange={changeSatelliteImageryVisible}
-                  aria-label={`${satelliteImageryVisible ? "Ocultar" : "Mostrar"} imágenes satelitales`}
-                />
-              </div>
-              {satelliteImageryVisible && <div className="topography-display-settings__content satellite-imagery-settings">
-                <label className="exploration-elevation-mode" htmlFor="satellite-imagery-source">
-                  <span>Fuente</span>
-                  <select
-                    id="satellite-imagery-source"
-                    value={satelliteImagerySourceId}
-                    onChange={(event) => changeSatelliteImagerySource(event.currentTarget.value as SatelliteImagerySourceId)}
-                  >
-                    {(Object.entries(SATELLITE_IMAGERY_SOURCES) as Array<[SatelliteImagerySourceId, (typeof SATELLITE_IMAGERY_SOURCES)[SatelliteImagerySourceId]]>).map(([sourceId, source]) => (
-                      <option key={sourceId} value={sourceId}>{source.title}</option>
-                    ))}
-                  </select>
-                </label>
-                <span className={`topography-state topography-state--${satelliteImageryStatus}`} role="status" aria-live="polite">
-                  {satelliteImageryStatus === "loading" ? "Cargando teselas…"
-                    : satelliteImageryStatus === "available" ? "Disponible"
-                      : satelliteImageryStatus === "error" ? "NASA GIBS no responde; el resto del mapa sigue disponible."
-                        : "Desactivadas"}
-                </span>
-                <span className="panel-description satellite-imagery-description">
-                  {SATELLITE_IMAGERY_SOURCES[satelliteImagerySourceId].description}. {SATELLITE_IMAGERY_SOURCES[satelliteImagerySourceId].licenseNotice}. Solo visualización; no apta para cálculos espectrales.
-                </span>
-                <label className="topographic-opacity exploration-terrain-opacity" htmlFor="satellite-imagery-opacity">
-                  <span>Opacidad</span><output htmlFor="satellite-imagery-opacity">{satelliteImageryOpacity} %</output>
-                  <input
-                    id="satellite-imagery-opacity"
-                    type="range"
-                    min="0"
-                    max="100"
-                    step="5"
-                    value={satelliteImageryOpacity}
-                    onChange={(event) => changeSatelliteImageryOpacity(Number(event.currentTarget.value))}
-                    aria-label="Opacidad de imágenes satelitales"
-                  />
-                </label>
-              </div>}
-            </div>
-          </details>
-
-          {isTerrainBaseMap(baseMap) && <details className="panel-group topography-section" open>
-            <summary className="panel-group-summary"><span className="eyebrow" id="topography-title">TOPOGRAFÍA</span></summary>
-            <section className="terrain-exploration-controls" aria-label="Topografía del mapa completo">
-              <div className="topography-subheading">
-                <strong>{TERRAIN_BASE_MAPS[baseMap].title}</strong>
-                <span className={`topography-state topography-state--${explorationTerrainStatus}`}>{explorationStatusMessage}</span>
-              </div>
-              <div className="topographic-toggle-list">
-                <div className="overlay-layer-row topographic-layer-row exploration-terrain-row">
-                  <span className="overlay-symbol topographic-symbol topographic-symbol--hillshade" aria-hidden="true"><Mountain size={16} /></span>
-                  <span className="layer-copy"><span className="layer-title">Relieve sombreado</span></span>
-                  <Switch
-                    checked={explorationTerrainEnabled}
-                    onCheckedChange={changeExplorationTerrainEnabled}
-                    aria-label={`${explorationTerrainEnabled ? "Desactivar" : "Activar"} relieve sombreado`}
-                  />
-                </div>
-              </div>
-
-              <details className="topography-display-settings">
-                <summary>Ajustes y leyenda</summary>
-                <div className="topography-display-settings__content">
-                  <label className="topographic-opacity exploration-terrain-opacity" htmlFor="exploration-hillshade-opacity">
-                    <span>Intensidad del relieve</span><output htmlFor="exploration-hillshade-opacity">{explorationTerrainOpacity} %</output>
-                    <input
-                      id="exploration-hillshade-opacity"
-                      type="range"
-                      min="0"
-                      max="75"
-                      step="5"
-                      value={explorationTerrainOpacity}
-                      onChange={(event) => setExplorationTerrainOpacity(Number(event.currentTarget.value))}
-                      aria-label="Intensidad del relieve sombreado"
-                    />
-                  </label>
-                  <label className="topographic-opacity exploration-terrain-opacity" htmlFor="exploration-theme-opacity">
-                    <span>Opacidad de la representación</span><output htmlFor="exploration-theme-opacity">{explorationThemeOpacity} %</output>
-                    <input
-                      id="exploration-theme-opacity"
-                      type="range"
-                      min="0"
-                      max="80"
-                      step="5"
-                      value={explorationThemeOpacity}
-                      onChange={(event) => changeExplorationThemeOpacity(selectedTerrainTheme, Number(event.currentTarget.value))}
-                      aria-label={`Opacidad de ${TERRAIN_BASE_MAPS[baseMap].title.toLowerCase()}`}
-                    />
-                  </label>
-                  {explorationTerrainTheme === "elevation" && <>
-                    <label className="exploration-elevation-mode" htmlFor="exploration-elevation-mode">
-                      <span>Colores</span>
-                      <select
-                        id="exploration-elevation-mode"
-                        value={explorationElevationMode}
-                        onChange={(event) => changeExplorationElevationMode(event.currentTarget.value as ExplorationElevationMode)}
-                      >
-                        <option value="adaptive">Adaptativos a la región</option>
-                        <option value="absolute">Escala absoluta</option>
-                      </select>
-                    </label>
-                    <div className="exploration-elevation-legend" aria-label={`Leyenda de elevación ${visibleExplorationMode === "adaptive" ? "adaptativa" : "absoluta"} en metros`}>
-                      <span className="elevation-legend-title">Altitud · metros</span>
-                      <div className="exploration-elevation-legend__bands">
-                        <div className="exploration-elevation-legend__band">
-                          <span>Océano</span>
-                          <i style={{ background: oceanExplorationGradient }} aria-hidden="true" />
-                          <div className="exploration-elevation-legend__values"><span>≤ {formatElevation(ABSOLUTE_ELEVATION_MIN_M)} m</span><span>0 m</span></div>
-                        </div>
-                        <div className="exploration-elevation-legend__band">
-                          <div className="exploration-elevation-legend__band-heading">
-                            <span>Terreno · {visibleExplorationMode === "adaptive" ? "adaptativo" : "absoluto"}</span>
-                            {visibleExplorationRequestedMode === "adaptive" && (
-                              <Button
-                                variant="ghost"
-                                size="small"
-                                className="exploration-elevation-refresh"
-                                aria-label="Recalcular escala adaptativa para la vista actual"
-                                title="Recalcular con las teselas de la vista actual"
-                                onClick={() => setExplorationElevationScaleRefresh((revision) => revision + 1)}
-                              >
-                                <RefreshCw size={13} aria-hidden="true" /> Recalcular
-                              </Button>
-                            )}
-                          </div>
-                          <i style={{ background: visibleExplorationMode === "adaptive" ? adaptiveLandGradient : absoluteLandGradient }} aria-hidden="true" />
-                          {visibleExplorationMode === "adaptive" ? (
-                            <div className="exploration-elevation-legend__values"><span>&lt; {formatElevation(visibleExplorationScale.minM)} m</span><span>&gt; {formatElevation(visibleExplorationScale.maxM)} m</span></div>
-                          ) : (
-                            <div className="exploration-elevation-legend__values"><span>0 m</span><span>1 500 m</span><span>≥ {formatElevation(ABSOLUTE_ELEVATION_MAX_M)} m</span></div>
-                          )}
-                        </div>
-                      </div>
-                      {adaptiveScaleFallback && <span className="elevation-legend-note exploration-elevation-legend__fallback">Muestra insuficiente; se mantiene la escala absoluta.</span>}
-                    </div>
-                  </>}
-                  {explorationTerrainTheme === "slope" && (
-                    <div className="terrain-theme-legend" aria-label="Pendiente del terreno en porcentaje">
-                      <span className="elevation-legend-title">Pendiente · %</span>
-                      {SLOPE_CLASSES.map((slopeClass) => (
-                        <div className="terrain-theme-legend__row" key={slopeClass.label}>
-                          <i style={{ backgroundColor: slopeClass.color }} aria-hidden="true" />
-                          <span>{slopeClass.label}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  {explorationTerrainTheme === "aspect" && (
-                    <div className="terrain-aspect-legend" aria-label="Orientación de laderas">
-                      <span className="elevation-legend-title">Orientación · azimut</span>
-                      <div className="terrain-aspect-compass" role="img" aria-label="Rosa de orientación: norte, noreste, este, sureste, sur, suroeste, oeste y noroeste">
-                        {ASPECT_CLASSES.map((aspectClass, index) => {
-                          const positions = ["1 / 2", "1 / 3", "2 / 3", "3 / 3", "3 / 2", "3 / 1", "2 / 1", "1 / 1"];
-                          return <span key={aspectClass.direction} style={{ backgroundColor: aspectClass.color, gridArea: positions[index] }} title={aspectClass.label}>{aspectClass.direction}</span>;
-                        })}
-                      </div>
-                      <span className="terrain-aspect-flat"><i style={{ backgroundColor: ASPECT_FLAT_COLOR }} aria-hidden="true" />Plana / sin orientación</span>
-                    </div>
-                  )}
-                </div>
-              </details>
-            </section>
-          </details>}
-            </>
-          ))}
+              <span>El mapa 3D conserva sus estilos y comparte las capas de imagen.</span>
+            </div>}
+          <CartographicLayerPanel
+            mode={viewMode}
+            baseMap={baseMap}
+            openFreeMapStatus={openFreeMapStatus}
+            qgisUnavailable={qgisStatus === "error"}
+            baseMapNotice={baseMapNotice}
+            onBaseMapChange={changeBaseMap}
+            overlayVisibility={overlayVisibility}
+            overlayAvailability={overlayAvailability}
+            overlayOpacities={overlayOpacities}
+            onOverlayVisibilityChange={changeOverlayVisibility}
+            onOverlayOpacityChange={changeOverlayOpacity}
+            nasaVisible={satelliteImageryVisible}
+            nasaProduct={satelliteImagerySourceId}
+            nasaOpacity={satelliteImageryOpacity}
+            nasaStatus={satelliteImageryStatus}
+            nasaDates={nasaDateAvailability.dates}
+            nasaDateLoading={nasaDateAvailability.loading}
+            nasaDateError={nasaDateAvailability.error}
+            requestedNasaDate={requestedObservationDate}
+            effectiveNasaDate={effectiveObservationDate}
+            nasaDateIsAvailable={effectiveObservationDateAvailable}
+            nasaDateErrorMessage={satelliteObservationDateError}
+            onNasaVisibleChange={changeSatelliteImageryVisible}
+            onNasaProductChange={(id) => changeSatelliteImagerySource(id)}
+            onNasaDateChange={changeObservationDate}
+            onNasaDateStep={stepNasaDate}
+            onNasaOpacityChange={changeSatelliteImageryOpacity}
+            highResolutionVisible={highResolutionImageryVisible}
+            highResolutionMode={highResolutionImageryMode}
+            highResolutionSource={highResolutionImagerySource}
+            highResolutionOpacity={highResolutionImageryOpacity}
+            highResolutionStatus={highResolutionImageryStatus}
+            onHighResolutionVisibleChange={changeHighResolutionImageryVisible}
+            onHighResolutionModeChange={setHighResolutionImageryMode}
+            onHighResolutionOpacityChange={setHighResolutionImageryOpacity}
+            topographicVisibility={topographicVisibility}
+            topographicOpacities={topographicOpacities}
+            onTopographicVisibilityChange={changeTopographicVisibility}
+            onTopographicOpacityChange={changeTopographicOpacity}
+            elevationMode={explorationElevationMode}
+            elevationScale={explorationElevationScale}
+            terrainStatus={explorationTerrainStatus}
+            zoom={mapZoom}
+            onElevationModeChange={changeExplorationElevationMode}
+            onRefreshElevationScale={() => setExplorationElevationScaleRefresh((revision) => revision + 1)}
+            layerOrder={cartographicLayerOrder}
+            onMoveLayer={moveCartographicLayer}
+            onReorderLayer={reorderCartographicLayer}
+          />
+          </>}
 
           {panelTab === "areas" && dssIssueId && <DssIssueAlternativesPanel
             issueId={dssIssueId}
@@ -2127,21 +1977,27 @@ export default function App() {
             geometryOperationPreviewLayer={geometryOperations.previewLayer}
             publishedAlternativesLayer={issueAlternatives.layer}
             issueView={Boolean(dssIssueId)}
-            explorationTerrainEnabled={explorationTerrainEnabled}
-            explorationTerrainOpacity={explorationTerrainOpacity}
-            explorationTerrainTheme={explorationTerrainTheme}
-            explorationThemeOpacity={explorationThemeOpacity}
             explorationElevationMode={explorationElevationMode}
             explorationElevationScale={explorationElevationScale}
             explorationElevationScaleRefresh={explorationElevationScaleRefresh}
+            topographicVisibility={topographicVisibility}
+            topographicOpacities={topographicOpacities}
+            cartographicLayerOrder={cartographicLayerOrder}
+            overlayVisibility={overlayVisibility}
+            overlayOpacities={overlayOpacities}
             satelliteImageryVisible={satelliteImageryVisible}
             satelliteImageryOpacity={satelliteImageryOpacity}
             satelliteImagerySourceId={satelliteImagerySourceId}
+            satelliteObservationDate={effectiveObservationDateAvailable ? effectiveObservationDate : null}
+            highResolutionImageryVisible={highResolutionImageryVisible}
+            highResolutionImageryOpacity={highResolutionImageryOpacity}
+            highResolutionImagerySource={highResolutionImagerySource}
             onStatusChange={handleMapStatus}
             onQgisStatusChange={handleQgisStatusChange}
             onOpenFreeMapStatusChange={handleOpenFreeMapStatusChange}
             onOverlayAvailabilityChange={handleOverlayAvailabilityChange}
             onSatelliteImageryStatusChange={handleSatelliteImageryStatusChange}
+            onHighResolutionImageryStatusChange={handleHighResolutionImageryStatusChange}
             onExplorationTerrainStatusChange={handleExplorationTerrainStatusChange}
             onExplorationElevationScaleChange={handleExplorationElevationScaleChange}
             onMapReady={handleMapReady}
@@ -2185,9 +2041,15 @@ export default function App() {
                 bearing={terrainCamera?.bearing ?? 0}
                 pitch={terrainCamera?.pitch ?? 58}
                 styleId={terrain3DStyle}
+                satelliteBaseMap={baseMap === "satellite"}
+                cartographicLayerOrder={cartographicLayerOrder}
                 satelliteImageryVisible={satelliteImageryVisible}
                 satelliteImageryOpacity={satelliteImageryOpacity}
                 satelliteImagerySourceId={satelliteImagerySourceId}
+                satelliteObservationDate={effectiveObservationDateAvailable ? effectiveObservationDate : null}
+                highResolutionImageryVisible={highResolutionImageryVisible}
+                highResolutionImageryOpacity={highResolutionImageryOpacity}
+                highResolutionImagerySource={highResolutionImagerySource}
                 exaggeration={terrainExaggeration}
                 theme={theme}
                 navigationRevision={terrainNavigationRevision}
@@ -2204,6 +2066,7 @@ export default function App() {
                 onStyleChange={handleTerrainStyleChange}
                 onExaggerationChange={setTerrainExaggeration}
                 onSatelliteImageryStatusChange={handleSatelliteImageryStatusChange}
+                onHighResolutionImageryStatusChange={handleHighResolutionImageryStatusChange}
               />
             </Suspense>
           )}

@@ -21,13 +21,13 @@ export const SATELLITE_IMAGERY_SOURCES = {
   },
   viirs: {
     id: "VIIRS_SNPP_CorrectedReflectance_TrueColor",
-    title: "NASA VIIRS SNPP",
+    title: "NASA VIIRS Suomi NPP",
     description: "Color real corregido · diario · ~375 m al nadir",
     resolution: "375 m al nadir",
-    referencePeriod: "Diaria · fecha predeterminada de GIBS",
+    referencePeriod: "Diaria · fechas consultadas al dominio temporal GIBS",
     licenseNotice: "NASA GIBS · condiciones y crédito del producto",
     attribution: '<a href="https://earthdata.nasa.gov/gibs" target="_blank" rel="noreferrer">NASA GIBS · ESDIS</a>',
-    urlTemplate: "https://gibs-{a-c}.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_CorrectedReflectance_TrueColor/default/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",
+    urlTemplate: "https://gibs-{a-c}.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_SNPP_CorrectedReflectance_TrueColor/default/{date}/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",
     maxZoom: 9,
   },
   modis: {
@@ -35,10 +35,10 @@ export const SATELLITE_IMAGERY_SOURCES = {
     title: "NASA MODIS Terra",
     description: "Color real corregido · diario · 250 m",
     resolution: "250 m",
-    referencePeriod: "Diaria · fecha predeterminada de GIBS",
+    referencePeriod: "Diaria · fechas consultadas al dominio temporal GIBS",
     licenseNotice: "NASA GIBS · condiciones y crédito del producto",
     attribution: '<a href="https://earthdata.nasa.gov/gibs" target="_blank" rel="noreferrer">NASA GIBS · ESDIS</a>',
-    urlTemplate: "https://gibs-{a-c}.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",
+    urlTemplate: "https://gibs-{a-c}.earthdata.nasa.gov/wmts/epsg3857/best/MODIS_Terra_CorrectedReflectance_TrueColor/default/{date}/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg",
     maxZoom: 9,
   },
 } as const;
@@ -57,7 +57,85 @@ export function satelliteImageryTileUrls(sourceId: SatelliteImagerySourceId): st
     : [template];
 }
 
-export type CartographicSourceCategory = "base-map" | "overlay" | "analytical";
+export const HIGH_RESOLUTION_IMAGERY = {
+  sentinel2024: {
+    title: "EOxCloudless Sentinel-2 · 2024",
+    resolution: "10 m nominales",
+    period: "Mosaico anual 2024",
+    license: "CC BY-NC-SA 4.0 · uso no comercial",
+    attribution: '<a href="https://cloudless.eox.at" target="_blank" rel="noreferrer">EOxCloudless</a> by <a href="https://eox.at" target="_blank" rel="noreferrer">EOX IT Services GmbH</a> (Contains modified Copernicus Sentinel data 2024)',
+    urlTemplate: "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/{z}/{y}/{x}.jpg",
+    maxZoom: 14,
+  },
+  pnoa: {
+    title: "PNOA Máxima Actualidad · España",
+    resolution: "Variable por escala: Sentinel-2 a escalas pequeñas y ortofoto PNOA a escalas grandes",
+    period: "La fecha varía por hoja; consultar el producto oficial",
+    license: "CC BY 4.0 · scne.es",
+    attribution: '<a href="https://pnoa.ign.es/" target="_blank" rel="noreferrer">PNOA Máxima Actualidad · CC BY 4.0 scne.es</a>',
+    url: "/pnoa/wms-inspire/pnoa-ma",
+    layer: "OI.OrthoimageCoverage",
+    maxZoom: 19,
+  },
+} as const;
+
+export type HighResolutionImageryMode = "automatic" | "sentinel2024" | "pnoa";
+export type HighResolutionImagerySourceId = keyof typeof HIGH_RESOLUTION_IMAGERY;
+export type HighResolutionImageryStatus = "disabled" | "loading" | "available" | "no-coverage" | "error";
+export const PNOA_MIN_ZOOM = 13;
+
+export function highResolutionImageryResolution(
+  sourceId: HighResolutionImagerySourceId,
+  zoom: number,
+): string {
+  if (sourceId === "sentinel2024") return HIGH_RESOLUTION_IMAGERY.sentinel2024.resolution;
+  return zoom < PNOA_MIN_ZOOM
+    ? "Sentinel-2 · ~10 m"
+    : "GSD de 15–25 cm según hoja (variable)";
+}
+
+// Generalized outlines for automatic selection. The official WMS remains
+// authoritative for per-sheet coverage and may return gaps inside these areas.
+const PNOA_COVERAGE_RINGS: ReadonlyArray<ReadonlyArray<readonly [number, number]>> = [
+  [
+    [-9.3, 43.8], [-7.2, 43.8], [-6.7, 43.6], [-4.5, 43.5], [-3.0, 43.4], [-1.8, 43.4],
+    [-1.8, 43.0], [-1.0, 42.8], [0.5, 42.7], [1.5, 42.6], [3.3, 42.4], [3.2, 41.9],
+    [2.5, 41.4], [3.2, 41.0], [3.0, 40.0], [2.4, 39.5], [1.8, 38.8], [0.1, 38.8],
+    [-0.2, 38.0], [-0.7, 37.5], [-1.5, 37.4], [-2.0, 36.7], [-3.0, 36.7], [-4.3, 36.0],
+    [-5.6, 36.0], [-6.3, 36.8], [-7.2, 37.0], [-7.4, 37.2], [-7.0, 38.7], [-7.0, 40.0],
+    [-6.9, 41.0], [-7.0, 41.9], [-8.2, 41.8], [-9.3, 42.1],
+  ],
+  [[1.1, 38.6], [4.4, 38.6], [4.4, 40.2], [1.1, 40.2]], // Balearic Islands
+  [[-18.3, 27.5], [-13.1, 27.5], [-13.1, 29.5], [-18.3, 29.5]], // Canary Islands
+  [[-5.5, 35.7], [-5.2, 35.7], [-5.2, 36.0], [-5.5, 36.0]], // Ceuta
+  [[-3.1, 35.1], [-2.8, 35.1], [-2.8, 35.4], [-3.1, 35.4]], // Melilla
+];
+
+function pointInRing(longitude: number, latitude: number, ring: ReadonlyArray<readonly [number, number]>): boolean {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    const crosses = (yi > latitude) !== (yj > latitude)
+      && longitude < ((xj - xi) * (latitude - yi)) / (yj - yi) + xi;
+    if (crosses) inside = !inside;
+  }
+  return inside;
+}
+
+export function resolveHighResolutionImagery(
+  mode: HighResolutionImageryMode,
+  longitude: number,
+  latitude: number,
+  zoom: number,
+): HighResolutionImagerySourceId | null {
+  const inPnoaCoverage = PNOA_COVERAGE_RINGS.some((ring) => pointInRing(longitude, latitude, ring));
+  if (mode === "pnoa") return inPnoaCoverage ? "pnoa" : null;
+  if (mode === "sentinel2024") return "sentinel2024";
+  return inPnoaCoverage && zoom >= PNOA_MIN_ZOOM ? "pnoa" : "sentinel2024";
+}
+
+export type CartographicSourceCategory = "base-map" | "observation" | "overlay" | "analytical" | "energy" | "environmental" | "territorial";
 export type CartographicSource = {
   id: string;
   name: string;
@@ -134,12 +212,12 @@ export const CARTOGRAPHIC_SOURCE_CATALOG = [
   {
     id: "nasa-gibs-viirs",
     name: "NASA VIIRS SNPP · True Color",
-    category: "base-map",
+    category: "observation",
     provider: "NASA ESDIS GIBS · Suomi NPP / VIIRS",
     dataType: "Teselas WMTS de reflectancia corregida renderizada en RGB",
     coverage: "Mundial",
     resolution: "375 m al nadir; visualización generalizada al alejarse",
-    referencePeriod: "Diaria · fecha predeterminada del servicio GIBS",
+    referencePeriod: "Diaria · fechas consultadas al dominio temporal GIBS",
     license: "Guía de uso abierto NASA; citar NASA GIBS y comprobar los créditos del producto",
     attribution: "NASA GIBS · ESDIS",
     availability: "Activo · servicio externo sin clave",
@@ -148,12 +226,12 @@ export const CARTOGRAPHIC_SOURCE_CATALOG = [
   {
     id: "nasa-gibs-modis-terra",
     name: "NASA MODIS Terra · True Color",
-    category: "base-map",
+    category: "observation",
     provider: "NASA ESDIS GIBS · Terra / MODIS",
     dataType: "Teselas WMTS de reflectancia corregida renderizada en RGB",
     coverage: "Mundial",
     resolution: "250 m; visualización generalizada al alejarse",
-    referencePeriod: "Diaria · fecha predeterminada del servicio GIBS",
+    referencePeriod: "Diaria · fechas consultadas al dominio temporal GIBS",
     license: "Guía de uso abierto NASA; citar NASA GIBS y comprobar los créditos del producto",
     attribution: "NASA GIBS · ESDIS",
     availability: "Activo · servicio externo sin clave",
@@ -171,6 +249,20 @@ export const CARTOGRAPHIC_SOURCE_CATALOG = [
     license: "CC BY-NC-SA 4.0 · gratuito para usos no comerciales",
     attribution: "EOxCloudless by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2024)",
     availability: "Activo · servicio externo sin SLA; política de uso razonable",
+    capabilities: { visualization: true, analysis: false },
+  },
+  {
+    id: "pnoa-maxima-actualidad",
+    name: "PNOA Máxima Actualidad",
+    category: "overlay",
+    provider: "IGN / CNIG / Sistema Cartográfico Nacional",
+    dataType: "Ortofotografía WMS; el servicio incorpora Sentinel-2 a escalas pequeñas y PNOA a escalas grandes",
+    coverage: "España; cobertura y fecha por zona",
+    resolution: "Variable; mosaicos disponibles desde 0,25 m GSD",
+    referencePeriod: "Variable por hoja; cobertura en actualización",
+    license: "CC BY 4.0 · scne.es",
+    attribution: "PNOA Máxima Actualidad CC-BY 4.0 scne.es",
+    availability: "Activo · WMS oficial",
     capabilities: { visualization: true, analysis: false },
   },
   {
@@ -214,6 +306,12 @@ export const GEOGRAPHIC_OVERLAYS = {
 
 export type GeographicOverlayId = keyof typeof GEOGRAPHIC_OVERLAYS;
 export type GeographicOverlayVisibility = Record<GeographicOverlayId, boolean>;
+
+export type CartographicLayerId =
+  | "high-resolution-imagery"
+  | "nasa-observation"
+  | `topography:${import("@/lib/topographic-layers").TopographicLayerId}`
+  | `geographic:${GeographicOverlayId}`;
 
 export const DEFAULT_OVERLAY_VISIBILITY: GeographicOverlayVisibility = {
   boundaries: true,

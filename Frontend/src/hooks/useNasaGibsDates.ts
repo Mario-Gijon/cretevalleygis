@@ -1,0 +1,90 @@
+import { useEffect, useState } from "react";
+import {
+  buildGibsDescribeDomainsUrl,
+  parseGibsAvailableDates,
+} from "@/lib/nasa-gibs";
+import type { NasaGibsProductId } from "@/lib/nasa-gibs";
+
+type CachedDates = { expiresAt: number; dates: string[] };
+const dateCache = new Map<NasaGibsProductId, CachedDates>();
+const CACHE_TTL_MS = 15 * 60 * 1000;
+
+function datesAvailableAsOfToday(dates: string[]): string[] {
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  return dates.filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= todayUtc);
+}
+
+export type NasaDateAvailability = {
+  dates: string[];
+  loading: boolean;
+  error: boolean;
+  refresh: () => void;
+};
+
+export function useNasaGibsDates(productId: NasaGibsProductId, enabled: boolean): NasaDateAvailability {
+  const cachedDates = datesAvailableAsOfToday(dateCache.get(productId)?.dates ?? []);
+  const [dateResult, setDateResult] = useState<{ productId: NasaGibsProductId; dates: string[] }>(() => ({
+    productId,
+    dates: cachedDates,
+  }));
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const dates = dateResult.productId === productId
+    ? dateResult.dates
+    : cachedDates;
+
+  useEffect(() => {
+    const cached = dateCache.get(productId);
+    const safeCachedDates = datesAvailableAsOfToday(cached?.dates ?? []);
+    if (!enabled) {
+      setDateResult({ productId, dates: safeCachedDates });
+      setLoading(false);
+      setError(false);
+      return;
+    }
+    if (cached && cached.expiresAt > Date.now() && revision === 0 && safeCachedDates.length === cached.dates.length) {
+      setDateResult({ productId, dates: safeCachedDates });
+      setLoading(false);
+      setError(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 12_000);
+    setLoading(true);
+    setError(false);
+    setDateResult({ productId, dates: safeCachedDates });
+    const absoluteUrl = buildGibsDescribeDomainsUrl(productId);
+    const url = import.meta.env.DEV
+      ? `/gibs-metadata?${new URL(absoluteUrl).searchParams.toString()}`
+      : absoluteUrl;
+
+    void fetch(url, { signal: controller.signal, headers: { Accept: "application/xml, text/xml" } })
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`NASA GIBS responded with ${response.status}`);
+        // GIBS may publish the next UTC day early. The observation calendar
+        // must only offer dates that have actually begun in UTC.
+        const parsedDates = datesAvailableAsOfToday(parseGibsAvailableDates(await response.text()));
+        if (parsedDates.length === 0) throw new Error("NASA GIBS did not return available dates");
+        dateCache.set(productId, { dates: parsedDates, expiresAt: Date.now() + CACHE_TTL_MS });
+        setDateResult({ productId, dates: parsedDates });
+        setError(false);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setError(true);
+      })
+      .finally(() => {
+        window.clearTimeout(timeout);
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => {
+      window.clearTimeout(timeout);
+      controller.abort();
+    };
+  }, [enabled, productId, revision]);
+
+  return { dates, loading, error, refresh: () => setRevision((value) => value + 1) };
+}
