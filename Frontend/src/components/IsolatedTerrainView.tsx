@@ -5,6 +5,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { AlertCircle, ArrowUp, Compass, LoaderCircle, Mountain, RefreshCw, RotateCcw, X } from "lucide-react";
 import { formatArea } from "@/lib/geometry-metrics";
 import {
+  buildTerrainMesh,
   buildTerrainWireframeIndices,
   buildTerrainMeshForGeometry,
   buildTerrainVolumeSupports,
@@ -49,7 +50,10 @@ type LoadState = { status: "loading" } | {
   derivativesUnavailableReason: string | null;
 } | { status: "error"; message: string };
 type ModelShape = "surface" | "volume";
+type ModelExtent = "isolated" | "context";
 type BoundaryMode = "fill" | "outline" | "hidden";
+type TerrainMeshVariant = { data: TerrainMeshData | null; error: string | null };
+type TerrainMeshVariants = Record<ModelExtent, TerrainMeshVariant>;
 type ContourCache = {
   model: TerrainModelResponse;
   meshData: TerrainMeshData;
@@ -58,6 +62,7 @@ type ContourCache = {
 };
 
 const MODEL_SHAPE_STORAGE_KEY = "cv-gis-isolated-terrain-shape";
+const MODEL_EXTENT_STORAGE_KEY = "cv-gis-isolated-terrain-extent";
 const MODEL_THEME_STORAGE_KEY = "cv-gis-isolated-terrain-theme";
 const MODEL_BOUNDARY_STORAGE_KEY = "cv-gis-isolated-terrain-boundary";
 const MODEL_WIREFRAME_STORAGE_KEY = "cv-gis-isolated-terrain-wireframe";
@@ -116,6 +121,10 @@ function createContourGeometry(positions: Float32Array, verticalOffsetM: number)
 
 function readModelShape(): ModelShape {
   return readChoice(MODEL_SHAPE_STORAGE_KEY, ["surface", "volume"], "volume");
+}
+
+function readModelExtent(): ModelExtent {
+  return readChoice(MODEL_EXTENT_STORAGE_KEY, ["isolated", "context"], "isolated");
 }
 
 function availableThematicThemes(model: TerrainModelResponse | null): { slope: boolean; aspect: boolean } {
@@ -311,6 +320,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const [rendererError, setRendererError] = useState<string | null>(null);
   const [exaggeration, setExaggeration] = useState(readSessionExaggeration);
   const [modelShape, setModelShape] = useState<ModelShape>(readModelShape);
+  const [modelExtent, setModelExtent] = useState<ModelExtent>(readModelExtent);
   const [terrainTheme, setTerrainTheme] = useState<TerrainModelTheme>(() => readChoice(MODEL_THEME_STORAGE_KEY, ["natural", "elevation", "hillshade", "slope", "aspect"], "natural"));
   const [boundaryMode, setBoundaryMode] = useState<BoundaryMode>(() => readChoice(MODEL_BOUNDARY_STORAGE_KEY, ["fill", "outline", "hidden"], "fill"));
   const [showTriangularMesh, setShowTriangularMesh] = useState(() => readSessionBoolean(MODEL_WIREFRAME_STORAGE_KEY, false));
@@ -326,7 +336,8 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const sceneRef = useRef<THREE.Scene | null>(null);
   const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
   const modelGroupRef = useRef<THREE.Group | null>(null);
-  const supportGroupRef = useRef<THREE.Group | null>(null);
+  const variantGroupsRef = useRef<Partial<Record<ModelExtent, THREE.Group>>>({});
+  const supportGroupsRef = useRef<Partial<Record<ModelExtent, THREE.Group>>>({});
   const surfaceMaterialRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const boundaryMaterialRef = useRef<THREE.MeshBasicMaterial | null>(null);
   const supportWallMaterialRef = useRef<THREE.MeshStandardMaterial | null>(null);
@@ -338,13 +349,14 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const thematicTexturesRef = useRef<Partial<Record<"slope" | "aspect", THREE.CanvasTexture>>>({});
   const boundaryCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const boundaryMeshRef = useRef<THREE.Mesh | null>(null);
-  const wireframeRef = useRef<THREE.LineSegments | null>(null);
+  const wireframesRef = useRef<Partial<Record<ModelExtent, THREE.LineSegments>>>({});
   const contourMinorRef = useRef<THREE.LineSegments | null>(null);
   const contourMajorRef = useRef<THREE.LineSegments | null>(null);
   const contourCacheRef = useRef<ContourCache | null>(null);
   const contourAttachedRef = useRef<{ model: TerrainModelResponse; meshData: TerrainMeshData; intervalM: number; rendererVersion: number } | null>(null);
-  const surfaceColorAttributeRef = useRef<THREE.BufferAttribute | null>(null);
+  const surfaceColorAttributesRef = useRef<Partial<Record<ModelExtent, THREE.BufferAttribute>>>({});
   const modelShapeRef = useRef(modelShape);
+  const modelExtentRef = useRef(modelExtent);
   const terrainThemeRef = useRef(terrainTheme);
   const boundaryModeRef = useRef(boundaryMode);
   const showTriangularMeshRef = useRef(showTriangularMesh);
@@ -355,22 +367,36 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const topViewRef = useRef<(() => void) | null>(null);
   const themeRef = useRef(theme);
   const frameRequestRef = useRef<number | null>(null);
-  const meshBuildResult = useMemo(() => {
-    if (loadState.status !== "ready") return { data: null, error: null };
+  const meshBuildResult = useMemo((): { variants: TerrainMeshVariants | null } => {
+    if (loadState.status !== "ready") return { variants: null };
+    const { grid, geometry_local_m: geometry } = loadState.model;
+    let context: TerrainMeshVariant;
+    let isolated: TerrainMeshVariant;
     try {
-      return { data: buildTerrainMeshForGeometry(loadState.model.grid, loadState.model.geometry_local_m), error: null };
+      context = { data: buildTerrainMesh(grid), error: null };
     } catch (error) {
-      return {
-        data: null,
-        error: error instanceof Error ? error.message : "No se pudo recortar la malla a la geometría seleccionada.",
-      };
+      context = { data: null, error: error instanceof Error ? error.message : "No se pudo generar el terreno con entorno." };
     }
+    try {
+      isolated = { data: buildTerrainMeshForGeometry(grid, geometry), error: null };
+    } catch (error) {
+      isolated = { data: null, error: error instanceof Error ? error.message : "No se pudo recortar la malla a la geometría seleccionada." };
+    }
+    return { variants: { isolated, context } };
   }, [loadState]);
-  const meshData = meshBuildResult.data;
-  const volumeSupportData = useMemo(
-    () => meshData ? buildTerrainVolumeSupports(meshData) : null,
-    [meshData],
-  );
+  const meshVariants = meshBuildResult.variants;
+  const selectedMeshVariant = meshVariants?.[modelExtent] ?? null;
+  const meshData = selectedMeshVariant?.data ?? null;
+  const meshBuildError = selectedMeshVariant?.error ?? null;
+  const hasRenderableMesh = Boolean(meshVariants && Object.values(meshVariants).some((variant) => (variant.data?.triangleCount ?? 0) > 0));
+  const volumeSupportVariants = useMemo(() => {
+    if (!meshVariants) return null;
+    return {
+      isolated: meshVariants.isolated.data ? buildTerrainVolumeSupports(meshVariants.isolated.data) : null,
+      context: meshVariants.context.data ? buildTerrainVolumeSupports(meshVariants.context.data) : null,
+    };
+  }, [meshVariants]);
+  const volumeSupportData = volumeSupportVariants?.[modelExtent] ?? null;
 
   useEffect(() => {
     const observation = persistentIdentity
@@ -415,7 +441,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   }, [theme, terrainTheme]);
 
   useEffect(() => {
-    if (loadState.status !== "ready" || !meshData || meshData.triangleCount === 0 || !canvasHostRef.current) return;
+    if (loadState.status !== "ready" || !meshVariants || !hasRenderableMesh || !canvasHostRef.current) return;
     setRendererError(null);
     let renderer: THREE.WebGLRenderer;
     try {
@@ -444,17 +470,11 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(themeRef.current === "dark" ? "#0b1b2a" : "#eef2f3");
     const terrainGroup = new THREE.Group();
+    terrainGroup.name = "Terrain model extent selector";
     terrainGroup.scale.y = exaggeration;
     modelGroupRef.current = terrainGroup;
 
-    const surface = createGeometry(meshData);
     const thematicAvailability = availableThematicThemes(loadState.model);
-    if (thematicAvailability.slope || thematicAvailability.aspect) {
-      surface.setAttribute("uv1", new THREE.BufferAttribute(
-        meshData.sampleUvs,
-        2,
-      ));
-    }
     const slopeTexture = thematicAvailability.slope ? createCategoricalTexture(loadState.model, "slope") : null;
     const aspectTexture = thematicAvailability.aspect ? createCategoricalTexture(loadState.model, "aspect") : null;
     thematicTexturesRef.current = {
@@ -462,15 +482,6 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       ...(aspectTexture ? { aspect: aspectTexture } : {}),
     };
     const initialTheme = effectiveTerrainTheme(terrainThemeRef.current, loadState.model);
-    const vertexColors = buildTerrainVertexColorsForElevations(
-      meshData.elevationsM,
-      isCategoricalTheme(initialTheme) ? "natural" : initialTheme,
-      meshData.minimumElevationM ?? 0,
-      meshData.maximumElevationM ?? 0,
-    );
-    const colorAttribute = new THREE.BufferAttribute(vertexColors, 3);
-    surface.setAttribute("color", colorAttribute);
-    surfaceColorAttributeRef.current = colorAttribute;
     const material = new THREE.MeshStandardMaterial({
       map: initialTheme === "slope" ? slopeTexture : initialTheme === "aspect" ? aspectTexture : null,
       vertexColors: !isCategoricalTheme(initialTheme),
@@ -479,9 +490,6 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       side: THREE.FrontSide,
     });
     surfaceMaterialRef.current = material;
-    const terrainMesh = new THREE.Mesh(surface, material);
-    terrainMesh.name = "Copernicus elevation grid with draped alternative";
-    terrainGroup.add(terrainMesh);
 
     boundaryCanvasRef.current = boundaryTexture.image as HTMLCanvasElement;
     boundaryTextureRef.current = boundaryTexture;
@@ -496,65 +504,101 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       toneMapped: false,
     });
     boundaryMaterialRef.current = boundaryMaterial;
-    const boundaryMesh = new THREE.Mesh(surface, boundaryMaterial);
-    boundaryMesh.name = "Alternative boundary and fill overlay";
-    boundaryMesh.visible = boundaryModeRef.current !== "hidden";
-    boundaryMesh.renderOrder = 2;
-    boundaryMeshRef.current = boundaryMesh;
-    terrainGroup.add(boundaryMesh);
-
-    const wireframeData = buildTerrainWireframeIndices(meshData);
-    let wireframe: THREE.LineSegments | null = null;
-    if (wireframeData.segmentCount > 0) {
-      const normals = surface.getAttribute("normal");
-      const offsetPositions = new Float32Array(meshData.positions.length);
-      const offset = Math.min(loadState.model.grid.sample_spacing_m.east, loadState.model.grid.sample_spacing_m.north) * 0.003;
-      for (let vertex = 0; vertex < offsetPositions.length / 3; vertex += 1) {
-        const offsetIndex = vertex * 3;
-        offsetPositions[offsetIndex] = meshData.positions[offsetIndex] + normals.getX(vertex) * offset;
-        offsetPositions[offsetIndex + 1] = meshData.positions[offsetIndex + 1] + normals.getY(vertex) * offset;
-        offsetPositions[offsetIndex + 2] = meshData.positions[offsetIndex + 2] + normals.getZ(vertex) * offset;
-      }
-      const wireframeGeometry = new THREE.BufferGeometry();
-      wireframeGeometry.setAttribute("position", new THREE.BufferAttribute(offsetPositions, 3));
-      wireframeGeometry.setIndex(new THREE.BufferAttribute(wireframeData.indices, 1));
-      const wireframeMaterial = new THREE.LineBasicMaterial({
-        color: themeRef.current === "dark" ? "#d8e0dd" : "#294553",
-        transparent: true,
-        opacity: 0.48,
-        depthTest: true,
-        depthWrite: false,
-      });
-      wireframeMaterialRef.current = wireframeMaterial;
-      wireframe = new THREE.LineSegments(wireframeGeometry, wireframeMaterial);
-      wireframe.name = "Valid terrain triangulation edges";
-      wireframe.visible = showTriangularMeshRef.current;
-      wireframe.renderOrder = 1;
-      wireframeRef.current = wireframe;
-      terrainGroup.add(wireframe);
-    }
-
-    const supportGroup = new THREE.Group();
-    supportGroup.name = "Graphic volume supports";
-    supportGroup.visible = modelShapeRef.current === "volume";
+    const wireframeMaterial = new THREE.LineBasicMaterial({
+      color: themeRef.current === "dark" ? "#d8e0dd" : "#294553",
+      transparent: true,
+      opacity: 0.48,
+      depthTest: true,
+      depthWrite: false,
+    });
+    wireframeMaterialRef.current = wireframeMaterial;
     const supportColors = supportMaterialColors(initialTheme);
-    if (volumeSupportData && volumeSupportData.walls.triangleCount > 0 && volumeSupportData.base.triangleCount > 0) {
-      const wallGeometry = createSupportGeometry(volumeSupportData.walls);
-      const wallMaterial = new THREE.MeshStandardMaterial({ color: supportColors.wall, roughness: 0.94, metalness: 0 });
-      supportWallMaterialRef.current = wallMaterial;
-      const walls = new THREE.Mesh(wallGeometry, wallMaterial);
-      walls.name = "Vertical walls along valid surface boundaries";
-      supportGroup.add(walls);
+    const wallMaterial = new THREE.MeshStandardMaterial({ color: supportColors.wall, roughness: 0.94, metalness: 0 });
+    const baseMaterial = new THREE.MeshStandardMaterial({ color: supportColors.base, roughness: 1, metalness: 0 });
+    supportWallMaterialRef.current = wallMaterial;
+    supportBaseMaterialRef.current = baseMaterial;
 
-      const baseGeometry = createSupportGeometry(volumeSupportData.base);
-      const baseMaterial = new THREE.MeshStandardMaterial({ color: supportColors.base, roughness: 1, metalness: 0 });
-      supportBaseMaterialRef.current = baseMaterial;
-      const base = new THREE.Mesh(baseGeometry, baseMaterial);
-      base.name = "Projected base under valid terrain triangles";
-      supportGroup.add(base);
+    const variantGroups: Partial<Record<ModelExtent, THREE.Group>> = {};
+    const supportGroups: Partial<Record<ModelExtent, THREE.Group>> = {};
+    const wireframes: Partial<Record<ModelExtent, THREE.LineSegments>> = {};
+    const colorAttributes: Partial<Record<ModelExtent, THREE.BufferAttribute>> = {};
+    const surfaceMeshes: Partial<Record<ModelExtent, THREE.Mesh>> = {};
+    for (const extent of ["isolated", "context"] as const) {
+      const variantData = meshVariants[extent].data;
+      if (!variantData || variantData.triangleCount === 0) continue;
+      const variantGroup = new THREE.Group();
+      variantGroup.name = extent === "isolated" ? "Exact Polygon/MultiPolygon surface" : "Rectangular terrain with alternative boundary";
+      variantGroup.visible = extent === modelExtentRef.current;
+      const surface = createGeometry(variantData);
+      if (thematicAvailability.slope || thematicAvailability.aspect) {
+        surface.setAttribute("uv1", new THREE.BufferAttribute(variantData.sampleUvs, 2));
+      }
+      const colors = buildTerrainVertexColorsForElevations(
+        variantData.elevationsM,
+        isCategoricalTheme(initialTheme) ? "natural" : initialTheme,
+        variantData.minimumElevationM ?? 0,
+        variantData.maximumElevationM ?? 0,
+      );
+      const colorAttribute = new THREE.BufferAttribute(colors, 3);
+      surface.setAttribute("color", colorAttribute);
+      colorAttributes[extent] = colorAttribute;
+      const terrainMesh = new THREE.Mesh(surface, material);
+      terrainMesh.name = `${extent} terrain surface`;
+      variantGroup.add(terrainMesh);
+      surfaceMeshes[extent] = terrainMesh;
+
+      if (extent === "context") {
+        const boundaryMesh = new THREE.Mesh(surface, boundaryMaterial);
+        boundaryMesh.name = "Alternative boundary and fill overlay";
+        boundaryMesh.visible = boundaryModeRef.current !== "hidden";
+        boundaryMesh.renderOrder = 2;
+        boundaryMeshRef.current = boundaryMesh;
+        variantGroup.add(boundaryMesh);
+      }
+
+      const wireframeData = buildTerrainWireframeIndices(variantData);
+      if (wireframeData.segmentCount > 0) {
+        const normals = surface.getAttribute("normal");
+        const offsetPositions = new Float32Array(variantData.positions.length);
+        const offset = Math.min(loadState.model.grid.sample_spacing_m.east, loadState.model.grid.sample_spacing_m.north) * 0.003;
+        for (let vertex = 0; vertex < offsetPositions.length / 3; vertex += 1) {
+          const offsetIndex = vertex * 3;
+          offsetPositions[offsetIndex] = variantData.positions[offsetIndex] + normals.getX(vertex) * offset;
+          offsetPositions[offsetIndex + 1] = variantData.positions[offsetIndex + 1] + normals.getY(vertex) * offset;
+          offsetPositions[offsetIndex + 2] = variantData.positions[offsetIndex + 2] + normals.getZ(vertex) * offset;
+        }
+        const wireframeGeometry = new THREE.BufferGeometry();
+        wireframeGeometry.setAttribute("position", new THREE.BufferAttribute(offsetPositions, 3));
+        wireframeGeometry.setIndex(new THREE.BufferAttribute(wireframeData.indices, 1));
+        const wireframe = new THREE.LineSegments(wireframeGeometry, wireframeMaterial);
+        wireframe.name = `${extent} valid terrain triangulation edges`;
+        wireframe.visible = extent === modelExtentRef.current && showTriangularMeshRef.current;
+        wireframe.renderOrder = 1;
+        wireframes[extent] = wireframe;
+        variantGroup.add(wireframe);
+      }
+
+      const supportGroup = new THREE.Group();
+      supportGroup.name = `${extent} graphic volume supports`;
+      supportGroup.visible = extent === modelExtentRef.current && modelShapeRef.current === "volume";
+      const supportData = volumeSupportVariants?.[extent];
+      if (supportData && supportData.walls.triangleCount > 0 && supportData.base.triangleCount > 0) {
+        const walls = new THREE.Mesh(createSupportGeometry(supportData.walls), wallMaterial);
+        walls.name = "Walls along valid terrain boundaries";
+        supportGroup.add(walls);
+        const base = new THREE.Mesh(createSupportGeometry(supportData.base), baseMaterial);
+        base.name = "Base under valid terrain triangles";
+        supportGroup.add(base);
+      }
+      supportGroups[extent] = supportGroup;
+      variantGroup.add(supportGroup);
+      variantGroups[extent] = variantGroup;
+      terrainGroup.add(variantGroup);
     }
-    terrainGroup.add(supportGroup);
-    supportGroupRef.current = supportGroup;
+    variantGroupsRef.current = variantGroups;
+    supportGroupsRef.current = supportGroups;
+    wireframesRef.current = wireframes;
+    surfaceColorAttributesRef.current = colorAttributes;
     scene.add(terrainGroup);
 
     const ambient = new THREE.HemisphereLight(0xf2f7f4, 0x66705d, 1.55);
@@ -569,15 +613,19 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     const width = Math.max(1, host.clientWidth);
     const height = Math.max(1, host.clientHeight);
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 250_000);
-    const { east: gridEast, north: gridNorth } = loadState.model.grid.sample_spacing_m;
-    const spanX = Math.max(gridEast, meshData.bounds.maxX - meshData.bounds.minX);
-    const spanZ = Math.max(gridNorth, meshData.bounds.maxZ - meshData.bounds.minZ);
-    const centerX = (meshData.bounds.minX + meshData.bounds.maxX) / 2;
-    const centerZ = (meshData.bounds.minZ + meshData.bounds.maxZ) / 2;
-    const baseY = (volumeSupportData?.baseElevationM ?? meshData.minimumElevationM ?? 0) - meshData.referenceElevationM;
-    const minimumSurfaceY = (meshData.minimumElevationM ?? 0) - meshData.referenceElevationM;
-    const maximumY = (meshData.maximumElevationM ?? 0) - meshData.referenceElevationM;
-    const cameraFrame = (shape: ModelShape, verticalExaggeration: number, frameWidth: number, frameHeight: number) => {
+    const frameMeshData = (extent: ModelExtent) => meshVariants[extent].data
+      ?? meshVariants[extent === "isolated" ? "context" : "isolated"].data!;
+    const cameraFrame = (extent: ModelExtent, shape: ModelShape, verticalExaggeration: number, frameWidth: number, frameHeight: number) => {
+      const activeMeshData = frameMeshData(extent);
+      const { east: gridEast, north: gridNorth } = loadState.model.grid.sample_spacing_m;
+      const spanX = Math.max(gridEast, activeMeshData.bounds.maxX - activeMeshData.bounds.minX);
+      const spanZ = Math.max(gridNorth, activeMeshData.bounds.maxZ - activeMeshData.bounds.minZ);
+      const centerX = (activeMeshData.bounds.minX + activeMeshData.bounds.maxX) / 2;
+      const centerZ = (activeMeshData.bounds.minZ + activeMeshData.bounds.maxZ) / 2;
+      const supportData = volumeSupportVariants?.[extent];
+      const baseY = (supportData?.baseElevationM ?? activeMeshData.minimumElevationM ?? 0) - activeMeshData.referenceElevationM;
+      const minimumSurfaceY = (activeMeshData.minimumElevationM ?? 0) - activeMeshData.referenceElevationM;
+      const maximumY = (activeMeshData.maximumElevationM ?? 0) - activeMeshData.referenceElevationM;
       const lowerY = (shape === "volume" ? baseY : minimumSurfaceY) * verticalExaggeration;
       const upperY = maximumY * verticalExaggeration;
       const target = new THREE.Vector3(centerX, (lowerY + upperY) / 2, centerZ);
@@ -588,9 +636,9 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       const limitingHalfFov = Math.min(verticalFov, horizontalFov) / 2;
       const distance = radius / Math.sin(limitingHalfFov) * 1.12;
       const direction = new THREE.Vector3(0.72, 0.82, 0.92).normalize();
-      return { target, position: target.clone().addScaledVector(direction, distance), radius, distance };
+      return { target, position: target.clone().addScaledVector(direction, distance), radius, distance, spanX, spanZ };
     };
-    const initialFrame = cameraFrame(modelShapeRef.current, exaggerationRef.current, width, height);
+    const initialFrame = cameraFrame(modelExtentRef.current, modelShapeRef.current, exaggerationRef.current, width, height);
     camera.position.copy(initialFrame.position);
     camera.lookAt(initialFrame.target);
 
@@ -599,7 +647,9 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     controls.enableDamping = false;
     controls.screenSpacePanning = true;
     controls.minDistance = Math.max(0.5, initialFrame.radius * 0.08);
-    controls.maxDistance = initialFrame.distance * 7;
+    const contextFrame = cameraFrame("context", modelShapeRef.current, exaggerationRef.current, width, height);
+    const isolatedFrame = cameraFrame("isolated", modelShapeRef.current, exaggerationRef.current, width, height);
+    controls.maxDistance = Math.max(contextFrame.distance, isolatedFrame.distance) * 7;
     controls.minPolarAngle = 0.08;
     controls.maxPolarAngle = Math.PI / 2 - 0.02;
     controls.update();
@@ -614,7 +664,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     const resetView = () => {
       const nextWidth = Math.max(1, host.clientWidth);
       const nextHeight = Math.max(1, host.clientHeight);
-      const frame = cameraFrame(modelShapeRef.current, exaggerationRef.current, nextWidth, nextHeight);
+      const frame = cameraFrame(modelExtentRef.current, modelShapeRef.current, exaggerationRef.current, nextWidth, nextHeight);
       camera.up.set(0, 1, 0);
       camera.position.copy(frame.position);
       controls.target.copy(frame.target);
@@ -628,8 +678,8 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     const topView = () => {
       const nextWidth = Math.max(1, host.clientWidth);
       const nextHeight = Math.max(1, host.clientHeight);
-      const frame = cameraFrame(modelShapeRef.current, exaggerationRef.current, nextWidth, nextHeight);
-      const horizontalRadius = Math.max(spanX, spanZ) / 2;
+      const frame = cameraFrame(modelExtentRef.current, modelShapeRef.current, exaggerationRef.current, nextWidth, nextHeight);
+      const horizontalRadius = Math.max(frame.spanX, frame.spanZ) / 2;
       const verticalFov = THREE.MathUtils.degToRad(camera.fov);
       const horizontalFov = 2 * Math.atan(Math.tan(verticalFov / 2) * Math.max(0.1, nextWidth / nextHeight));
       const limitingHalfFov = Math.min(verticalFov, horizontalFov) / 2;
@@ -638,7 +688,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       camera.position.set(frame.target.x, frame.target.y + overheadDistance, frame.target.z);
       controls.target.copy(frame.target);
       controls.minDistance = Math.max(0.5, frame.radius * 0.08);
-      controls.maxDistance = frame.distance * 7;
+      controls.maxDistance = Math.max(contextFrame.distance, isolatedFrame.distance) * 7;
       controls.update();
       camera.lookAt(frame.target);
       updateNorth();
@@ -693,16 +743,13 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       renderer.domElement.removeEventListener("webglcontextrestored", handleContextRestored);
       if (frameRequestRef.current !== null) cancelAnimationFrame(frameRequestRef.current);
       frameRequestRef.current = null;
-      surface.dispose();
+      Object.values(surfaceMeshes).forEach((terrainMesh) => terrainMesh?.geometry.dispose());
       material.dispose();
       boundaryMaterial.dispose();
       boundaryTexture.dispose();
       Object.values(thematicTexturesRef.current).forEach((texture) => texture?.dispose());
-      if (wireframe) {
-        wireframe.geometry.dispose();
-        const wireMaterials = Array.isArray(wireframe.material) ? wireframe.material : [wireframe.material];
-        wireMaterials.forEach((wireMaterial) => wireMaterial.dispose());
-      }
+      Object.values(wireframes).forEach((wireframe) => wireframe?.geometry.dispose());
+      wireframeMaterial.dispose();
       for (const contourLine of [contourMinorRef.current, contourMajorRef.current]) {
         if (contourLine) contourLine.geometry.dispose();
       }
@@ -713,12 +760,13 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       contourMinorMaterialRef.current = null;
       contourMajorMaterialRef.current = null;
       contourAttachedRef.current = null;
-      for (const child of supportGroup.children) {
-        if (!(child instanceof THREE.Mesh)) continue;
-        child.geometry.dispose();
-        const materials = Array.isArray(child.material) ? child.material : [child.material];
-        materials.forEach((supportMaterial) => supportMaterial.dispose());
+      for (const supportGroup of Object.values(supportGroups)) {
+        for (const child of supportGroup?.children ?? []) {
+          if (child instanceof THREE.Mesh) child.geometry.dispose();
+        }
       }
+      wallMaterial.dispose();
+      baseMaterial.dispose();
       terrainGroup.clear();
       scene.clear();
       renderer.dispose();
@@ -727,7 +775,8 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       sceneRef.current = null;
       cameraRef.current = null;
       modelGroupRef.current = null;
-      supportGroupRef.current = null;
+      variantGroupsRef.current = {};
+      supportGroupsRef.current = {};
       surfaceMaterialRef.current = null;
       boundaryMaterialRef.current = null;
       supportWallMaterialRef.current = null;
@@ -737,37 +786,58 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       thematicTexturesRef.current = {};
       boundaryCanvasRef.current = null;
       boundaryMeshRef.current = null;
-      wireframeRef.current = null;
-      surfaceColorAttributeRef.current = null;
+      wireframesRef.current = {};
+      surfaceColorAttributesRef.current = {};
       ambientLightRef.current = null;
       directionalLightRef.current = null;
       resetViewRef.current = null;
       topViewRef.current = null;
     };
-  }, [loadState, meshData, rendererVersion, volumeSupportData]);
+  }, [loadState, meshBuildResult, rendererVersion, volumeSupportVariants, hasRenderableMesh]);
 
   useEffect(() => {
     modelShapeRef.current = modelShape;
-    const supportGroup = supportGroupRef.current;
-    if (supportGroup) supportGroup.visible = modelShape === "volume";
+    for (const extent of ["isolated", "context"] as const) {
+      const isActiveExtent = extent === modelExtentRef.current;
+      const supportGroup = supportGroupsRef.current[extent];
+      if (supportGroup) supportGroup.visible = isActiveExtent && modelShape === "volume";
+    }
     scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
   }, [modelShape]);
+
+  useEffect(() => {
+    modelExtentRef.current = modelExtent;
+    for (const extent of ["isolated", "context"] as const) {
+      const active = extent === modelExtent;
+      const variantGroup = variantGroupsRef.current[extent];
+      const supportGroup = supportGroupsRef.current[extent];
+      const wireframe = wireframesRef.current[extent];
+      if (variantGroup) variantGroup.visible = active;
+      if (supportGroup) supportGroup.visible = active && modelShapeRef.current === "volume";
+      if (wireframe) wireframe.visible = active && showTriangularMeshRef.current;
+    }
+    if (boundaryMeshRef.current) boundaryMeshRef.current.visible = modelExtent === "context" && boundaryModeRef.current !== "hidden";
+    scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
+  }, [modelExtent]);
 
   useEffect(() => {
     const model = loadState.status === "ready" ? loadState.model : null;
     const activeTheme = effectiveTerrainTheme(terrainTheme, model);
     terrainThemeRef.current = activeTheme;
-    const colorAttribute = surfaceColorAttributeRef.current;
-    if (model && colorAttribute) {
-      const elevationsM = meshData?.elevationsM ?? new Float32Array();
-      const colors = buildTerrainVertexColorsForElevations(
-        elevationsM,
-        isCategoricalTheme(activeTheme) ? "natural" : activeTheme,
-        meshData?.minimumElevationM ?? 0,
-        meshData?.maximumElevationM ?? 0,
-      );
-      (colorAttribute.array as Float32Array).set(colors);
-      colorAttribute.needsUpdate = true;
+    if (model && meshVariants) {
+      for (const extent of ["isolated", "context"] as const) {
+        const variantData = meshVariants[extent].data;
+        const colorAttribute = surfaceColorAttributesRef.current[extent];
+        if (!variantData || !colorAttribute) continue;
+        const colors = buildTerrainVertexColorsForElevations(
+          variantData.elevationsM,
+          isCategoricalTheme(activeTheme) ? "natural" : activeTheme,
+          variantData.minimumElevationM ?? 0,
+          variantData.maximumElevationM ?? 0,
+        );
+        (colorAttribute.array as Float32Array).set(colors);
+        colorAttribute.needsUpdate = true;
+      }
     }
     const material = surfaceMaterialRef.current;
     if (material) {
@@ -786,7 +856,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     supportBaseMaterialRef.current?.color.set(supportColors.base);
     updateTerrainLighting(ambientLightRef.current, directionalLightRef.current, themeRef.current, activeTheme);
     scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
-  }, [terrainTheme, loadState, meshData]);
+  }, [terrainTheme, loadState, meshVariants]);
 
   useEffect(() => {
     boundaryModeRef.current = boundaryMode;
@@ -797,19 +867,23 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       drawAlternativeBoundary(canvas, model, boundaryMode);
       texture.needsUpdate = true;
     }
-    if (boundaryMeshRef.current) boundaryMeshRef.current.visible = boundaryMode !== "hidden";
+    if (boundaryMeshRef.current) boundaryMeshRef.current.visible = modelExtentRef.current === "context" && boundaryMode !== "hidden";
     scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
   }, [boundaryMode, loadState]);
 
   useEffect(() => {
     showTriangularMeshRef.current = showTriangularMesh;
-    if (wireframeRef.current) wireframeRef.current.visible = showTriangularMesh;
+    for (const extent of ["isolated", "context"] as const) {
+      const wireframe = wireframesRef.current[extent];
+      if (wireframe) wireframe.visible = extent === modelExtentRef.current && showTriangularMesh;
+    }
     scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
   }, [showTriangularMesh]);
 
   useEffect(() => {
     try {
       window.sessionStorage.setItem(MODEL_SHAPE_STORAGE_KEY, modelShape);
+      window.sessionStorage.setItem(MODEL_EXTENT_STORAGE_KEY, modelExtent);
       window.sessionStorage.setItem(MODEL_THEME_STORAGE_KEY, terrainTheme);
       window.sessionStorage.setItem(MODEL_BOUNDARY_STORAGE_KEY, boundaryMode);
       window.sessionStorage.setItem(MODEL_WIREFRAME_STORAGE_KEY, String(showTriangularMesh));
@@ -821,7 +895,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     } catch {
       // The current view still works when session storage is unavailable.
     }
-  }, [modelShape, terrainTheme, boundaryMode, showTriangularMesh, exaggeration, showContours, contourIntervalChoice, emphasizeMajorContours, contourOpacity]);
+  }, [modelShape, modelExtent, terrainTheme, boundaryMode, showTriangularMesh, exaggeration, showContours, contourIntervalChoice, emphasizeMajorContours, contourOpacity]);
 
   useEffect(() => {
     exaggerationRef.current = exaggeration;
@@ -864,7 +938,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const themeAvailability = availableThematicThemes(model);
   const activeTerrainTheme = effectiveTerrainTheme(terrainTheme, model);
   const derivativeUnavailableReason = loadState.status === "ready" ? loadState.derivativesUnavailableReason : null;
-  const surfaceMissing = model && meshData && meshData.triangleCount === 0;
+  const surfaceMissing = model && selectedMeshVariant?.data && selectedMeshVariant.data.triangleCount === 0;
   const coveragePercent = model ? numberFormat.format(model.coverage.valid_sample_fraction * 100) : "0";
   const elevationTicks = [ABSOLUTE_MODEL_ELEVATION_MIN_M, 0, ABSOLUTE_MODEL_ELEVATION_MAX_M].map((valueM) => ({
     valueM,
@@ -1021,7 +1095,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
 
         <div className="isolated-terrain-body">
           <section className="isolated-terrain-viewport" aria-label="Modelo tridimensional navegable del terreno">
-            {model && meshData && meshData.triangleCount > 0 && (
+            {model && hasRenderableMesh && (
               <div ref={canvasHostRef} className="isolated-terrain-canvas-host" />
             )}
             {loadState.status === "loading" && (
@@ -1039,10 +1113,10 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
                 </button>
               </div>
             )}
-            {meshBuildResult.error && (
+            {meshBuildError && (
               <div className="isolated-terrain-state isolated-terrain-state--message" role="alert">
                 <AlertCircle size={20} aria-hidden="true" />
-                <span>{meshBuildResult.error}</span>
+                <span>{meshBuildError}</span>
               </div>
             )}
             {surfaceMissing && model && (
@@ -1050,7 +1124,9 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
                 <AlertCircle size={20} aria-hidden="true" />
                 <span>{model.coverage.availability === "no_data"
                   ? "La cuadrícula no contiene elevaciones válidas. La ausencia de datos no se representa como cota cero."
-                  : "No hay triángulos de elevación válidos dentro del polígono seleccionado. La ausencia de datos no se representa como cota cero."}</span>
+                  : modelExtent === "isolated"
+                    ? "No hay triángulos de elevación válidos dentro del polígono seleccionado. La ausencia de datos no se representa como cota cero."
+                    : "No hay triángulos de elevación válidos en la cuadrícula de entorno. La ausencia de datos no se representa como cota cero."}</span>
               </div>
             )}
             {rendererError && (
@@ -1062,7 +1138,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
                 </button>
               </div>
             )}
-            {model && meshData && meshData.triangleCount > 0 && !rendererError && (
+            {model && hasRenderableMesh && !rendererError && (
               <>
                 <div className="isolated-terrain-north" aria-label="Flecha de norte de cuadrícula">
                   <span ref={northIndicatorRef}>↑</span>
@@ -1091,6 +1167,22 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
               <span>Superficie de la alternativa</span>
               <strong>{formatArea(areaAreaM2)}</strong>
               <small>Medida de la ficha; no se recalcula aquí.</small>
+            </div>
+
+            <div className="isolated-terrain-shape-control" role="group" aria-label="Extensión del modelo 3D">
+              <span>EXTENSIÓN DEL MODELO</span>
+              <div className="isolated-terrain-shape-options">
+                <button
+                  type="button"
+                  aria-pressed={modelExtent === "isolated"}
+                  onClick={() => setModelExtent("isolated")}
+                >Alternativa aislada</button>
+                <button
+                  type="button"
+                  aria-pressed={modelExtent === "context"}
+                  onClick={() => setModelExtent("context")}
+                >Con entorno</button>
+              </div>
             </div>
 
             <div className="isolated-terrain-shape-control" role="group" aria-label="Forma del modelo 3D">
@@ -1240,12 +1332,16 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
 
             <div className="isolated-terrain-overlays" role="group" aria-label="Superposiciones">
               <span>SUPERPOSICIONES</span>
-              <label>Límites de la alternativa</label>
-              <div className="isolated-terrain-boundary-options">
-                <button type="button" aria-pressed={boundaryMode === "fill"} onClick={() => setBoundaryMode("fill")}>Relleno y contorno</button>
-                <button type="button" aria-pressed={boundaryMode === "outline"} onClick={() => setBoundaryMode("outline")}>Solo contorno</button>
-                <button type="button" aria-pressed={boundaryMode === "hidden"} onClick={() => setBoundaryMode("hidden")}>Ocultos</button>
-              </div>
+              {modelExtent === "context" && (
+                <>
+                  <label>Límites de la alternativa</label>
+                  <div className="isolated-terrain-boundary-options">
+                    <button type="button" aria-pressed={boundaryMode === "fill"} onClick={() => setBoundaryMode("fill")}>Relleno y contorno</button>
+                    <button type="button" aria-pressed={boundaryMode === "outline"} onClick={() => setBoundaryMode("outline")}>Solo contorno</button>
+                    <button type="button" aria-pressed={boundaryMode === "hidden"} onClick={() => setBoundaryMode("hidden")}>Ocultos</button>
+                  </div>
+                </>
+              )}
               <label className="isolated-terrain-wireframe-toggle">
                 <input type="checkbox" checked={showTriangularMesh} onChange={(event) => setShowTriangularMesh(event.target.checked)} />
                 <span>Mostrar malla triangular</span>
