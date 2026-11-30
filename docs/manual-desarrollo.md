@@ -1,0 +1,751 @@
+# Manual de desarrollo de Crete Valley GIS
+
+Entorno local de desarrollo con el frontend OpenLayers, QGIS Server y la demo de referencia QWC2. La imagen oficial de QGIS Server está fijada en `qgis/qgis-server:3.44.16-noble`.
+
+## Entorno local habitual DSS–GIS
+
+El uso diario mantiene una sola instancia por frontend: DSS en `http://localhost:5173` y GIS en `http://localhost:5177`. Los backends siguen en `5000` y `7200`; los servicios cartográficos/de datos internos conservan sus puertos actuales. Evita arrancar Vite adicionales o abrir duplicados de las aplicaciones. Las pruebas E2E pueden usar puertos aislados, pero deben detener sus contenedores al terminar y conservar sus volúmenes salvo autorización expresa para borrarlos.
+
+DSS es la autoridad de autenticación. GIS acepta únicamente la cookie `HttpOnly` firmada por DSS; no guarda contraseñas ni crea cuentas independientes. Configura `DSS_JWT_SECRET` en el `.env` ignorado de GIS con el valor local `JWT_SECRET` del DSS y comparte el mismo secreto aleatorio `GIS_SERVICE_TOKEN` entre ambos `.env` de backend. No copies secretos al frontend, la documentación o Git. El acceso directo a GIS usa el login de DSS y vuelve sin incluir tokens en la URL.
+
+Para comprobaciones manuales utiliza las cuentas de desarrollo existentes. Mantén `DISABLE_OUTBOUND_EMAILS=true`; no envíes invitaciones reales. Los `.env.example` contienen solo valores de muestra.
+
+## Arranque
+
+Requiere Git, Docker y Docker Compose.
+
+```bash
+git clone --recurse-submodules https://github.com/Mario-Gijon/cretevalleygis.git CreteValleyGIS
+cd CreteValleyGIS
+cp .env.example .env
+# Edit .env and replace the two POSTGIS_*_PASSWORD examples with different random secrets.
+docker compose up --build -d
+```
+
+Abre el frontend propio en <http://localhost:5177>. QGIS Server se publica localmente en <http://localhost:8085>; el frontend le consulta mediante el proxy del mismo origen `/qgis`. Si QGIS Server no responde, el mapa vuelve a OpenStreetMap y muestra un aviso no bloqueante.
+
+La demo QWC2 permanece disponible en <http://localhost:5176/?t=qwc_demo>. Si solo quieres iniciar el frontend propio y QGIS Server, usa `docker compose up --build -d frontend qgis-server`. Vite conserva hot reload. Para ver los registros de este hito: `docker compose logs -f frontend qgis-server qgis-world-data`. Para detener el entorno: `docker compose down`.
+
+El contenedor Vite ejecuta con el UID/GID del host para que los archivos de `Frontend/dist` sigan siendo editables. El valor predeterminado es `1000:1000`; si tu usuario usa otros identificadores, define `HOST_UID` y `HOST_GID` en `.env` antes de arrancar Compose.
+
+## Integración local con Crete Valley DSS
+
+El modo de entrega de publicaciones se habilita únicamente en Vite de desarrollo y necesita el puente Docker `cretevalleygis-dss-integration`. Compose crea una red interna (`10.254.241.0/24` por defecto) para que el backend DSS alcance FastAPI; los servicios publicados siguen ligados a `127.0.0.1`. En `.env` se puede ajustar `GIS_INTEGRATION_NETWORK`, `GIS_INTEGRATION_SUBNET` y `DSS_RETURN_URL` (por defecto `http://localhost:5173/dashboard/create`). Mantén ese retorno en loopback. La publicación seleccionada en el panel de comparación vuelve al DSS como una referencia opaca; el backend DSS obtiene los datos a través de `GIS_SERVICE_URL`, sin enviar credenciales en la URL.
+
+Para iniciar el backend GIS y la red de integración sin reiniciar QWC2:
+
+```bash
+docker compose up --build -d backend
+```
+
+El GIS puede abrirse directamente: si no hay una sesión DSS válida, redirige al login del DSS y vuelve a `localhost:5177` sin transferir tokens en la URL.
+
+El DSS vuelve a validar la publicación al crear el Issue y guarda una referencia compacta, no las geometrías ni los rásteres. Solo usa mediciones GIS automáticamente en TOPSIS cuando el dominio numérico, las unidades, el rango y la cobertura son compatibles; en otros casos conserva la medición como referencia. Las celdas de valores GIS verificadas quedan bloqueadas durante la evaluación.
+
+## PostgreSQL y PostGIS local
+
+El servicio `postgis` utiliza la imagen oficial `postgis/postgis:18-3.7`, fijada al digest verificado para `linux/amd64`. Su volumen Docker `postgis_data` se monta en `/var/lib/postgresql`; `PGDATA` es `/var/lib/postgresql/18/docker`, dentro de ese volumen según el diseño de PostgreSQL 18. Este volumen es independiente de `qgis_world_data`, que conserva los GeoTIFF, datos Natural Earth y proyectos de QGIS. No borres volúmenes para reiniciar los servicios.
+
+Antes del primer arranque, copia `.env.example` a `.env` si todavía no existe y sustituye los dos valores de ejemplo por secretos aleatorios distintos (por ejemplo, genera cada uno con `openssl rand -hex 32`). El archivo `.env` está ignorado por Git y debe permanecer privado. Compose utiliza las variables `POSTGIS_ADMIN_USER`, `POSTGIS_ADMIN_PASSWORD`, `POSTGIS_APP_PASSWORD` y `POSTGIS_DB`. El administrador de inicialización es propietario de la base y no se pasa al backend. Un script de inicialización crea `cretevalleygis_app` sin superusuario, `CREATEDB`, `CREATEROLE`, propiedad de la base ni privilegios `CREATE` en esquemas. Las tablas de negocio se crean mediante migraciones explícitas ejecutadas por separado con el perfil administrativo. La imagen instala `postgis` y `postgis_topology` en la base configurada `cretevalleygis`. Las tablas `spatial_ref_sys`, `topology.layer` y `topology.topology` son metadatos de esas extensiones, no tablas de negocio. El script local solo configura el rol y el acceso. Las variables de inicialización se aplican únicamente cuando el directorio de datos está vacío: cambiarlas después no altera las credenciales que ya guarda PostgreSQL.
+
+El contenedor de base solo pertenece a la red interna `postgis-private`, sin puerto publicado. Su subred local predeterminada es `10.254.240.0/24` (`POSTGIS_NETWORK_SUBNET`); cámbiala en `.env` si se solapa con otra red del equipo. FastAPI conserva la red Compose habitual para QGIS y se conecta además a la red privada mediante `postgis:5432`. El frontend y QWC2 no pertenecen a esa red. La conexión del backend usa exclusivamente el rol de aplicación y Psycopg 3.3.9; PostgreSQL es opcional para el arranque y para las funcionalidades GIS actuales.
+
+```bash
+docker compose up --build -d postgis backend
+docker compose ps
+curl -i http://localhost:7200/health
+curl -i http://localhost:7200/health/database
+docker compose exec postgis psql -U cretevalleygis_admin -d cretevalleygis -c 'SELECT version(), PostGIS_Full_Version(), current_database(), current_user;'
+```
+
+`/health` conserva su contrato y comprueba el almacenamiento de terreno del backend. El healthcheck Docker de PostGIS con `pg_isready` solo indica que el servidor acepta conexiones. `/health/database` comprueba aparte la autenticación de la aplicación, la identidad esperada y que `PostGIS_Full_Version()` puede ejecutarse; responde `200` cuando ambos servicios están disponibles y `503` con estados públicos genéricos si falla alguna comprobación. El backend no espera a PostGIS durante el arranque y la falta de base no desactiva otras rutas GIS.
+
+Para diagnóstico se pueden consultar `docker compose logs postgis backend` y `docker compose exec postgis psql -U cretevalleygis_admin -d cretevalleygis`. Para verificar la ruta efectiva de almacenamiento usa `SHOW data_directory;`. Una copia lógica básica se puede guardar fuera del repositorio con `docker compose exec -T postgis pg_dump -U cretevalleygis_admin -d cretevalleygis -Fc > /secure/location/cretevalleygis.dump`. Ese archivo no incluye el volumen `qgis_world_data` ni los roles globales; protégelo como información privada y no lo añadas a Git.
+
+El puerto PostgreSQL no se expone por defecto. Para usar DBeaver localmente, añade temporalmente un override Compose como el siguiente y levanta el servicio con ambos archivos; mantén el binding en loopback:
+
+```yaml
+services:
+  postgis:
+    ports:
+      - "127.0.0.1:5432:5432"
+```
+
+```bash
+docker compose -f compose.yaml -f compose.local-db.yaml up -d postgis
+```
+
+### Modelo GIS inicial y migraciones
+
+Las migraciones viven en `Backend/migrations/` y se gestionan con Alembic 1.20.1 y SQLAlchemy 2.1.9. La revisión inicial `0001_projects_geometries` crea el esquema `gis`, sin habilitar ni mover extensiones PostGIS. Alembic se ejecuta únicamente bajo demanda como servicio `db-migrate` del perfil `migrations`; el backend normal no recibe las credenciales administrativas ni aplica DDL al arrancar. Las dependencias son compatibles con Python 3.12 del contenedor. Consulta el [tutorial oficial de Alembic](https://alembic.sqlalchemy.org/en/latest/tutorial.html) y las [versiones soportadas de SQLAlchemy](https://www.sqlalchemy.org/download.html).
+
+```mermaid
+erDiagram
+    projects ||--o{ geometries : contains
+    projects {
+        uuid id PK
+        varchar name
+        varchar description
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    geometries {
+        uuid id PK
+        uuid project_id FK
+        varchar name
+        geometry geometry
+        integer geometry_revision
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    projects ||--o| objective_comparisons : draft
+    objective_comparisons {
+        uuid id PK
+        uuid project_id FK
+        varchar catalog_version
+        jsonb comparison_payload
+        char content_fingerprint
+        integer version
+        timestamptz created_at
+        timestamptz updated_at
+    }
+```
+
+`gis.projects` contiene proyectos y `gis.geometries` sus entidades geográficas. Ambos usan UUID generados por PostgreSQL, nombres no vacíos y marcas temporales con zona horaria. No hay datos de demostración. La FK de `project_id` es obligatoria y `ON DELETE RESTRICT`; el gestor actual solo permite eliminar proyectos vacíos y mantiene esa restricción como garantía final.
+
+La geometría es `geometry(Geometry,4326)` 2D y admite únicamente `Point`, `LineString`, `Polygon` y `MultiPolygon`. Restricciones PostGIS exigen SRID 4326, no vacío, validez topológica, coordenadas finitas dentro de longitud/latitud válidas y tipo permitido. No se reparan ni simplifican geometrías automáticamente; se conservan huecos y componentes separados. Los índices son B-tree en `project_id` y GiST en `geometry`. Las consultas futuras deben filtrar con funciones indexables, por ejemplo `ST_Intersects(geometry, ST_MakeEnvelope(..., 4326))`, y deben comprobar sus planes con `EXPLAIN`; una tabla pequeña puede usar legítimamente un escaneo secuencial.
+
+La revisión `0003_objective_comparisons` añade un único borrador mutable por proyecto. `comparison_payload` JSONB conserva el orden explícito, snapshots GeoJSON acotados, celdas y procedencia; análisis y rásteres completos no se duplican. La comparación referencia los UUID/revisiones geométricas y los UUID/huellas exactos de análisis, pero no tiene FK a geometrías: borrar un área deja su snapshot consultable y la API la marca como ausente/invalidada. La FK del proyecto usa `ON DELETE CASCADE`, por lo que un proyecto vacío elimina su borrador; la restricción existente impide eliminar proyectos que aún tengan geometrías. Los borradores no son publicaciones históricas y no sustituyen los snapshots independientes que necesitará el DSS.
+
+`geometry_revision` comienza en 1 y un trigger compara EWKB exacto para incrementarlo solo si cambia la representación geométrica. Renombrar no incrementa la revisión. La revisión local de OpenLayers es independiente; las mediciones y los resultados analíticos no se almacenan en estas tablas.
+
+El rol de migración es el administrador local y se inyecta solo en el servicio one-shot del perfil `migrations`. `cretevalleygis_app` no es propietario de ninguna tabla y recibe `USAGE` del esquema más `SELECT`, `DELETE` y permisos de `INSERT`/`UPDATE` por columna para los campos de negocio; no puede modificar UUID, marcas temporales, revisión, DDL, extensiones ni `public.alembic_version`. Estos privilegios son de infraestructura y no implementan autorización de usuarios por proyecto.
+
+Comandos administrativos (requieren `.env` local y PostGIS activo):
+
+```bash
+# Revisar la revisión aplicada, exigir que esté al día y consultar el historial.
+docker compose --profile migrations run --rm db-migrate current
+docker compose --profile migrations run --rm db-migrate current --check-heads
+docker compose --profile migrations run --rm db-migrate history --verbose
+docker compose --profile migrations run --rm db-migrate heads
+
+# Crear un archivo de revisión vacío para añadir DDL escrito y revisado a mano.
+docker compose --profile migrations run --rm db-migrate revision -m "describe schema change"
+
+# Aplicar todas las migraciones pendientes de forma explícita.
+docker compose --profile migrations run --rm db-migrate upgrade head
+```
+
+Antes de futuras migraciones, guarda un `pg_dump -Fc` en almacenamiento privado fuera del repositorio, comprueba que el archivo es legible y prueba su restauración en una base aislada. No uses `docker compose down -v` ni elimines `postgis_data`. En pruebas aisladas, `downgrade -1` revierte la revisión inicial; no ejecutes ese downgrade contra la base persistente. La suite `Backend/tests/test_spatial_schema.py` usa el rol de aplicación, una transacción revertida y una base desechable seleccionada con `SCHEMA_TEST_DATABASE`.
+
+Para repetir esa prueba local, crea una base desechable desde `template1`, instala allí las extensiones y concede conexión al rol de aplicación. Sustituye el nombre de ejemplo por un identificador único; el ciclo de migración de prueba incluye upgrade repetido, downgrade de la última revisión y re-upgrade antes de aplicar los tests; elimina solo esa base desechable al terminar:
+
+```bash
+docker compose exec postgis createdb -U cretevalleygis_admin --owner=cretevalleygis_admin --template=template1 cretevalleygis_test
+docker compose exec postgis psql -U cretevalleygis_admin -d cretevalleygis_test -c 'CREATE EXTENSION postgis; CREATE EXTENSION postgis_topology;'
+docker compose exec postgis psql -U cretevalleygis_admin -d postgres -c 'GRANT CONNECT ON DATABASE cretevalleygis_test TO cretevalleygis_app;'
+docker compose --profile migrations run --rm -e MIGRATIONS_DATABASE_NAME=cretevalleygis_test db-migrate upgrade head
+docker compose --profile migrations run --rm -e MIGRATIONS_DATABASE_NAME=cretevalleygis_test db-migrate upgrade head
+docker compose --profile migrations run --rm -e MIGRATIONS_DATABASE_NAME=cretevalleygis_test db-migrate downgrade -1
+docker compose --profile migrations run --rm -e MIGRATIONS_DATABASE_NAME=cretevalleygis_test db-migrate upgrade head
+docker compose run --rm --no-deps -v "$PWD/Backend/tests:/app/tests:ro" -e SCHEMA_TEST_DATABASE=cretevalleygis_test backend /opt/backend-venv/bin/python -m unittest -v /app/tests/test_spatial_schema.py
+docker compose exec postgis dropdb -U cretevalleygis_admin cretevalleygis_test
+```
+
+La API REST alimenta ahora la selección de proyectos y la persistencia explícita de geometrías del frontend. No hay autenticación ni autorización por usuario; exponer el servicio fuera del equipo local no es seguro. Almacenamiento en EPSG:4326 no significa que todas las operaciones GIS sean válidas en regiones polares o a través del antimeridiano: el mapa Web Mercator no puede representar latitudes superiores a aproximadamente 85,05° y la carga de un proyecto con una entidad fuera de ese rango se rechaza completa, sin alterar sus coordenadas. El esquema no impone los límites de teselas Copernicus a todas las geometrías.
+
+### API REST de proyectos y geometrías
+
+FastAPI publica las rutas bajo `/api/projects`. PostgreSQL/PostGIS es la fuente de verdad; las operaciones REST usan únicamente `cretevalleygis_app`, conexiones asíncronas cortas y un máximo de ocho conexiones simultáneas por proceso. Cada conexión limita las consultas a 5 segundos y la espera por bloqueos a 2 segundos. El frontend permite elegir exploración temporal o un proyecto persistente, crear proyectos con nombre y descripción, recuperarlos y gestionarlos desde un diálogo. No crea proyectos de forma automática.
+
+| Método y ruta | Función | Respuesta correcta |
+| --- | --- | --- |
+| `GET /api/projects?limit=50&offset=0` | Lista proyectos | `200` y página |
+| `POST /api/projects` | Crea un proyecto | `201` y proyecto |
+| `GET /api/projects/{project_id}` | Recupera un proyecto | `200` o `404` |
+| `PATCH /api/projects/{project_id}` | Cambia `name`, `description` o ambos (`description: null` la elimina) | `200`, `404`, `412` |
+| `DELETE /api/projects/{project_id}` | Elimina solo un proyecto vacío | `204`, `404`, `409`, `412` |
+| `GET /api/projects/{project_id}/geometries?limit=20&offset=0` | Lista geometrías del proyecto | `200` y página |
+| `POST /api/projects/{project_id}/geometries` | Crea una geometría | `201` y geometría |
+| `GET /api/projects/{project_id}/geometries/{geometry_id}` | Recupera una geometría dentro del proyecto | `200` o `404` |
+| `PATCH /api/projects/{project_id}/geometries/{geometry_id}` | Cambia `name`, `geometry` o ambos | `200`, `404` o `412` |
+| `DELETE /api/projects/{project_id}/geometries/{geometry_id}` | Elimina una geometría | `204`, `404` o `412` |
+
+Ejemplo reproducible de creación y lectura:
+
+```bash
+project=$(curl -fsS -X POST http://localhost:7200/api/projects \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Proyecto de evaluación territorial","description":"Área piloto"}')
+project_id=$(printf '%s' "$project" | python -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+
+curl -i -X POST "http://localhost:7200/api/projects/$project_id/geometries" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Punto de referencia","geometry":{"type":"Point","coordinates":[24.85,35.2]}}'
+curl -i "http://localhost:7200/api/projects/$project_id/geometries?limit=20&offset=0"
+```
+
+Los UUID, fechas y `geometry_revision` los genera PostgreSQL. El contrato solo admite objetos GeoJSON `Point`, `LineString`, `Polygon` y `MultiPolygon` en orden longitud/latitud EPSG:4326, con dos dimensiones. No acepta `Feature`, `crs`, propiedades adicionales, tipos no soportados, anillos abiertos ni geometrías topológicamente inválidas. No cierra, repara, reproyecta, redondea ni simplifica coordenadas. Cada geometría admite como máximo 50.000 posiciones y 6 MiB de GeoJSON; el cuerpo completo de la API está limitado a 8 MiB. PostGIS aplica además las restricciones de tipo, dominio y validez del esquema.
+
+Cada proyecto incluye `geometry_count` y una versión opaca; la lectura individual y cada escritura devuelven el ETag HTTP fuerte correspondiente. La versión de proyecto se calcula con UUID, nombre, descripción y `updated_at`, y protege sus metadatos: la actividad de geometrías no modifica esta fecha. El listado cuenta los elementos confirmados en PostgreSQL por página mediante una consulta agregada, sin recuperar coordenadas ni generar consultas N+1. El cliente busca por nombre y descripción y ordena por nombre o edición de metadatos.
+
+El `PATCH` de proyecto diferencia campos omitidos de nulos: un cuerpo vacío, un nombre nulo/blanco, campos desconocidos o valores fuera de límite se rechazan; `description: null` borra la descripción. La escritura requiere `If-Match`; sin la cabecera responde `428`, con formato inválido `400` y con versión obsoleta `412`. El servidor bloquea la fila antes de comparar y escribir. El cliente conserva el formulario ante conflicto, permite cargar la versión actual o volver a aplicar conscientemente los cambios, y consulta el estado tras una respuesta incierta.
+
+La eliminación de proyecto requiere `If-Match` y solo admite proyectos sin geometrías. El backend comprueba el recuento confirmado y la FK `ON DELETE RESTRICT` protege ante inserciones concurrentes. Si hay elementos devuelve `409` y conserva el proyecto y sus geometrías; no hay borrado en cascada. Las publicaciones se almacenan sin FK al proyecto y sobreviven a su eliminación.
+
+La respuesta de una geometría incluye `geometry_revision` y `version`; las respuestas individuales de lectura y escritura también envían el `ETag` HTTP fuerte correspondiente. El ETag es una huella opaca del UUID, pertenencia, nombre, revisión geométrica, fecha de actualización y EWKB persistido. Para `PATCH` y `DELETE` se requiere `If-Match: "<version>"`; una petición sin cabecera devuelve `428`, con formato inválido `400` y con versión obsoleta `412`. El servidor bloquea la fila dentro de la misma transacción antes de comparar y escribir, por lo que un renombrado concurrente también se detecta. El token evita cambios de esquema y no es un mecanismo de autenticación. En listados, cada elemento incluye `version`, que se envía entre comillas en la siguiente cabecera `If-Match`.
+
+`geometry_revision` empieza en 1 y el trigger existente la incrementa solo si cambia EWKB. Renombrar no la incrementa; una geometría idéntica recuperada y guardada conserva la revisión. La API devuelve GeoJSON con 17 dígitos decimales y las pruebas de integración comprueban el recorrido GeoJSON → PostGIS → GeoJSON, incluidos decimales de alta precisión, huecos y multipolígonos.
+
+Los listados ordenan de forma estable por `created_at, id`, devuelven `has_more` y `next_offset`, y no cargan colecciones ilimitadas. Proyectos: límite predeterminado 50 y máximo 100. Geometrías: predeterminado 20 y máximo 50 para moderar el tamaño de cada respuesta. Continúa con `offset=next_offset` hasta que `has_more` sea `false`.
+
+Los errores públicos incluyen `400` para `If-Match` mal formado, `404` para un recurso ausente o fuera del proyecto indicado, `409` para conflictos de integridad o bloqueo, `412` para una versión obsoleta, `413` para cuerpos mayores de 8 MiB, `422` para datos o geometrías inválidas, `428` cuando falta `If-Match` y `503` si la base está saturada o no disponible. Las respuestas no incluyen SQL, DSN, trazas ni contenido de geometrías inválidas. Cada escritura se ejecuta en una transacción: confirma antes de responder y revierte si falla.
+
+### Persistencia desde el mapa
+
+En **Áreas**, el selector **Proyecto** ofrece *Exploración temporal* y los proyectos existentes; `+` crea un proyecto y **Gestionar proyectos** abre el catálogo. El diálogo permite buscar por nombre o descripción, ordenar y consultar metadatos, recuentos confirmados, fechas y proyecto activo. Crear desde allí no cambia el mapa; abrir reutiliza el mismo flujo seguro del selector. La aplicación recuerda solo el UUID del último proyecto seleccionado en `localStorage` y lo recupera en el siguiente inicio si todavía existe y el servidor está disponible. Si falla el listado o la recuperación, el mapa y el modo temporal siguen utilizables y el panel ofrece reintento.
+
+Los elementos temporales viven solo en memoria. En un proyecto, dibujar, editar, renombrar, crear buffers u operaciones geométricas sigue siendo local hasta que se pulsa **Guardar**. Los registros cargados se recuperan secuencialmente con paginación (100 proyectos y 25 geometrías por página en el frontend), validación del proyecto, UUID, respuesta, límites de tamaño, GeoJSON y cobertura completa; cualquier página inválida o error impide la hidratación parcial. La carga es de solo lectura. La paginación por `offset` no es una instantánea: escrituras concurrentes durante una carga pueden cambiar las posiciones entre páginas; vuelve a cargar el proyecto para actualizarlo. Los GeoJSON se conservan en WGS84 2D con su precisión, huecos y componentes; una geometría fuera del límite de Web Mercator bloquea la carga completa para evitar una representación o sobrescritura engañosa.
+
+Cada geometría mantiene un ID local de OpenLayers estable durante su sesión y, por separado, UUID de PostGIS, UUID del proyecto, `geometry_revision` del servidor, versión ETag y revisión local de geometría. Recibir el resultado de `POST` nunca cambia el ID local. El GeoJSON original del servidor permanece como referencia mientras no se edite la geometría; el nombre por sí solo genera un `PATCH` que contiene únicamente `name`. Las ediciones de vértices usan la revisión local existente para invalidar análisis y solo envían `geometry` al guardar explícitamente. La revisión local nunca se sustituye por `geometry_revision`.
+
+La lista y la ficha indican **Temporal**, **Sin guardar**, **Guardando**, **Guardado**, **Cambios sin guardar**, **Error de guardado**, **Conflicto**, **Resultado incierto** o **No existe en servidor**. Las eliminaciones del proyecto esperan confirmación `204` con `If-Match` antes de retirar la entidad local. Las eliminaciones múltiples son solicitudes independientes; un fallo conserva la entidad afectada y su estado.
+
+Los `PATCH` y `DELETE` envían `If-Match` con la versión confirmada más reciente. Un `412` conserva los cambios locales y ofrece cargar explícitamente la versión remota o conservar los cambios y volver a aplicarlos con confirmación. Si un `POST` pierde su respuesta, no se reintenta automáticamente: se puede consultar el proyecto, asociar manualmente un registro candidato o confirmar un nuevo envío aceptando el riesgo de duplicación. Un `PATCH` incierto se reconcilia con una lectura; un `DELETE` incierto se confirma consultando si el registro aún existe. Los cambios sin guardar advierten antes de cerrar o recargar la pestaña. Los cambios locales no se guardan durante el cierre.
+
+Al cambiar de proyecto se confirma el reemplazo del contenido local; lecturas antiguas se cancelan e ignoran. Las escrituras se serializan y no se cancelan como si eso revirtiera la transacción del servidor. Pasar a modo temporal separa las entidades visibles de sus asociaciones persistentes sin modificar el servidor. El gestor bloquea la eliminación del proyecto activo si hay geometrías en el mapa, trazado u operación en curso, y vuelve a consultar el servidor ante conflicto, desaparición o resultado incierto. Borrar un proyecto distinto del activo no altera el mapa actual. Al recuperar un proyecto, las estadísticas persistentes vigentes se consultan en segundo plano con concurrencia limitada; el historial se carga bajo demanda. Los borradores comparativos se persisten por proyecto y las publicaciones inmutables se pueden recuperar por UUID. Perfiles, marcadores y estado de cámara 3D no se persisten. No hay autenticación, autorización por proyecto, borradores GIS offline ni historial de geometrías. Los `3F000` (esquema ausente) y `42P01` (tabla ausente) se devuelven como `503` de persistencia no preparada; los errores SQL no relacionados conservan su clasificación.
+
+**Ver todas las geometrías** encuadra los elementos abiertos en 2D o 3D sin guardar la cámara y mantiene rumbo e inclinación en 3D. La acción se omite con una explicación si el conjunto cruza el antimeridiano, abarca al menos medio mundo o rebasa el límite de latitud de Web Mercator; no intenta producir un encuadre ambiguo.
+
+Actualizar el catálogo solo consulta la lista y nunca sustituye las geometrías del mapa. Reintentar la apertura de un proyecto fallido y recargar expresamente el proyecto activo son acciones separadas; antes de reemplazar el espacio de trabajo se protegen ediciones locales, conflictos, escrituras inciertas y operaciones en curso. Si una recuperación automática inicial termina después de que el usuario haya empezado a dibujar, los dibujos se conservan en modo temporal y la apertura queda a elección del usuario.
+
+Una respuesta `2xx` de escritura con JSON incompleto, ilegible, inválido o asociado a otro UUID se trata como resultado incierto: el usuario debe consultar/reconciliar el servidor antes de volver a enviar. Los candidatos de `POST` se muestran con fecha e ID abreviado y requieren asociación manual uno a uno; nombre y coordenadas coincidentes nunca asocian registros automáticamente. Un reintento explícito puede crear duplicados: el cliente no ofrece garantía de creación exactamente una vez cuando se pierde una respuesta, y no hay clave de idempotencia en el contrato REST actual. La actualización parcial de un proyecto guarda las entidades confirmadas, conserva las pendientes y no cambia de proyecto hasta que todas las escrituras requeridas estén confirmadas.
+
+El backend continúa arrancando si PostgreSQL no está disponible. En ese caso estas rutas responden `503`; `/health` y el resto de las funcionalidades GIS mantienen sus contratos actuales. El acceso sigue limitado a loopback y no hay autenticación; no debe exponerse públicamente.
+
+Las pruebas HTTP completas necesitan una base PostGIS desechable migrada y un backend temporal con `DATABASE_NAME` apuntando a ella. Para crear una base como la del ejemplo anterior, aplica allí `upgrade head`, inicia el backend temporal en el puerto 7201 y ejecuta la suite desde el host:
+
+```bash
+# Terminal 1: backend temporal; conserva la base persistente habitual.
+docker compose run --rm --no-deps -p 127.0.0.1:7201:7200 \
+  -e DATABASE_NAME=cretevalleygis_test backend \
+  /opt/backend-venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 7200
+
+# Terminal 2: la suite escribe únicamente en la base indicada por el backend temporal.
+API_TEST_BASE_URL=http://127.0.0.1:7201 \
+  python3 -m unittest discover -s Backend/tests -p 'test_projects_api_integration.py' -v
+```
+
+Ese módulo prueba CRUD, cuatro tipos geométricos, precisión, versiones obsoletas, escrituras concurrentes, paginación, aislamiento por proyecto y rollback. Destruye la base temporal al terminar; la API todavía no incluye eliminación de proyectos. La suite unitaria y las comprobaciones espaciales existentes se ejecutan con:
+
+```bash
+docker compose run --rm --no-deps -e PYTHONDONTWRITEBYTECODE=1 \
+  -v "$PWD/Backend:/app" backend \
+  /opt/backend-venv/bin/python -m unittest discover -s /app/tests -v
+```
+
+`Backend/tests/test_geojson_validation.py` prueba el contrato estructural sin base de datos.
+
+Posibles relaciones futuras, aún no implementadas: vincular un proyecto a una decisión del DSS cuando se defina su identificador externo; marcar explícitamente una geometría como alternativa en una relación funcional; vincular análisis a `geometry_id` y `geometry_revision`; asociar resultados de criterios con análisis y procedencia; y añadir catálogos de capas, usuarios y permisos. Un polígono no se considera automáticamente una alternativa y las tablas no almacenan todavía resultados ni procedencias analíticas.
+
+## Mapas base y datos de análisis
+
+El selector incluye **Minimalista** (OpenFreeMap Positron, inicial), **Oscuro** (Dark), **Detallado** (Liberty), OpenStreetMap y Crete Valley GIS (QGIS). OpenFreeMap usa `ol-mapbox-style` sobre la instancia OpenLayers existente; los estilos y sus recursos vectoriales se cargan al elegir cada estilo, sin clave de API. Si falla la carga, el visor vuelve a OpenStreetMap y muestra un aviso sin bloquear las herramientas.
+
+Las atribuciones de los mapas se muestran en el control del mapa y en el panel: [OpenFreeMap](https://openfreemap.org/), [OpenMapTiles](https://openmaptiles.org/) y [OpenStreetMap](https://www.openstreetmap.org/copyright) para los estilos vectoriales; OpenStreetMap para su mapa base; Natural Earth para QGIS. Consulta [OpenFreeMap Quick Start](https://openfreemap.org/quick_start/) y la [documentación de `ol-mapbox-style`](https://openlayers.org/ol-mapbox-style/). Los mapas base son únicamente para visualización: los futuros criterios deberán calcularse con los datos geográficos originales, nunca leyendo los colores de teselas renderizadas.
+
+## Mapa mundial propio
+
+El servicio ejecuta QGIS Server `3.44.16` desde la imagen oficial de QGIS, fijada por versión y digest, con límites de 1 CPU y 1 GiB de memoria. El servicio auxiliar `qgis-world-data` prepara únicamente los 18 conjuntos necesarios de Natural Earth: tierra, países, límites, localidades, ríos y lagos para 1:110m, 1:50m y 1:10m. Cada archivo comprimido se valida con SHA-256 antes de extraerse a un volumen Docker; no se versionan los datasets ni el proyecto generado.
+
+El proyecto cambia de escala entre 1:110m, 1:50m y 1:10m, y QGIS gestiona los límites de visibilidad. Las etiquetas de países, ciudades, ríos y lagos usan la colocación anticolisión de QGIS. El WMS expone grupos de nombres por tema, por ejemplo `boundaries_110m,boundaries_50m,boundaries_10m` y `rivers_110m,rivers_50m,rivers_10m`.
+
+La preparación es incremental: reutiliza los shapefiles íntegros que ya existen, valida sus componentes y actualiza `world.qgs` de forma atómica sin borrar el volumen ni sustituir datasets previos. Para volver a ejecutar la preparación sobre el volumen actual:
+
+```bash
+docker compose run --rm --no-deps qgis-world-data
+docker compose restart qgis-server
+```
+
+El origen, las descargas seleccionadas, sus huellas SHA-256, estilos y procedimiento están declarados en `QGIS/scripts/prepare-world.py`.
+
+## Relieve local
+
+La topografía usa una tesela del **Copernicus DEM GLO-30 Public**, un modelo digital de superficie de 30 m. El producto público está disponible sin cuenta AWS en el bucket `copernicus-dem-30m`, con cobertura incompleta en algunos países. Se almacena el COG original en `terrain/source/tiles` y los GeoTIFF derivados en `terrain/derived` del volumen Docker persistente `qgis_world_data`; ningún ráster se versiona en Git. El recorte de prueba cubre el macizo del Ida en Creta, caja WGS84 `24.60,35.10,24.96,35.35`. Se descargó una tesela de 1° × 1° (14.584.365 bytes); los dos derivados ocupan aproximadamente 4,67 MB.
+
+El script `QGIS/scripts/prepare-terrain.py` es reutilizable: recibe `--bbox oeste,sur,este,norte` y `--name`, o las variables `TERRAIN_BBOX` y `TERRAIN_AREA_NAME`. Limita cada preparación a 4° por lado, 16 teselas y 30 millones de píxeles proyectados a 30 m; comprueba los tres límites antes de descargar. Los límites se pueden ajustar con `TERRAIN_MAX_SPAN_DEGREES`, `TERRAIN_MAX_TILES` y `TERRAIN_MAX_RASTER_PIXELS`. El trabajo tiene un límite predeterminado de 30 minutos (`TERRAIN_JOB_TIMEOUT_SECONDS`); al expirar o fallar libera el único espacio de trabajo activo. Conserva originales, registra ETag y SHA-256, reusa archivos válidos, recorta/reproyecta a un CRS métrico local, genera hillshade con GDAL y actualiza el proyecto QGIS de forma separada a los vectores. El ráster de elevación mantiene metros, datum vertical EGM2008 y NoData `-9999`. Como el COG público no declara NoData, se enmascaran las zonas de mar con Natural Earth 1:10m; los píxeles sin datos son transparentes y no representan 0 m. El producto es un DSM, por lo que vegetación y edificios pueden influir en la cota.
+
+Para preparar otra zona, copia `.env.example` a `.env`, cambia el nombre y la caja, y ejecuta:
+
+```bash
+docker compose run --rm --no-deps qgis-world-data
+docker compose restart qgis-server
+```
+
+La etapa de elevación reutiliza la tesela y los derivados si sus checksums y metadatos siguen válidos. Un fallo en la descarga o procesamiento topográfico no impide que se sirvan Natural Earth y el frontend. En el visor, las dos capas aparecen apagadas por defecto y tienen controles de opacidad. ETOPO conserva la escala absoluta mundial; cada terreno Copernicus usa una escala adaptativa regional con paleta interpolada y leyenda recibida del backend. Las escalas regionales no son comparables directamente entre zonas. Los valores NoData permanecen transparentes.
+
+### Copernicus DEM: licencia y atribución
+
+GLO-30 Public se ofrece gratuitamente para el público conforme a la licencia Copernicus WorldDEM-30. La licencia permite reproducir, adaptar y comunicar el producto bajo sus condiciones; la aplicación muestra los avisos requeridos para el original y el producto derivado, así como el descargo de responsabilidad. La disponibilidad de teselas públicas no cubre todos los países.
+
+Aviso para el original: “© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.”
+
+Aviso para productos modificados: “produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.”
+
+Aviso de responsabilidad: “The organisations in charge of the Copernicus programme by law or by delegation do not incur any liability for any use of the Copernicus WorldDEM-30”. El servicio local de desarrollo está enlazado solo a loopback; no publica el DEM en una URL externa.
+
+Fuentes oficiales: [producto, especificaciones y licencia](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM), [bucket público y acceso sin cuenta AWS](https://registry.opendata.aws/copernicus-dem/), [estructura COG](https://copernicus-dem-30m.s3.amazonaws.com/readme.html) y [licencia del GLO-30](https://dataspace.copernicus.eu/sites/default/files/media/files/2025-06/copernicus_contributing_mission_data_access_v2_cop_dem_licenses.pdf).
+
+## Relieve mundial y resolución automática
+
+El fallback mundial utiliza **ETOPO 2022 surface, 60 arc-seconds** de NOAA NCEI: un solo GeoTIFF de cobertura global que integra elevación terrestre y batimetría oceánica, con celdas de aproximadamente 1,85 km en el ecuador. Su CRS horizontal es WGS84 (EPSG:4326) y las alturas están referidas a EGM2008. NOAA publica el producto bajo CC0 1.0 y recomienda citarlo mediante el [DOI 10.25921/fd45-gt74](https://doi.org/10.25921/fd45-gt74); no es apto para navegación.
+
+El GeoTIFF original se guarda separado en `terrain/global/source`; GDAL crea productos `terrain/global/derived` comprimidos, en bloques y con pirámides internas. La caché GDAL está limitada a 192 MiB y las estadísticas se procesan por bloques. En la preparación actual, el original ocupa 465.969.062 bytes y los dos derivados 746.076.156 bytes en el volumen Docker. Los rásteres no se guardan en Git. El frontend decide qué fuente pedir según `TERRAIN_VISIBILITY_THRESHOLDS` en `Frontend/src/lib/topographic-layers.ts`: ETOPO se muestra desde 800 m por píxel; Copernicus se muestra hasta 60 m por píxel si cubre al menos el 80 % de la vista. En las escalas intermedias, con cobertura insuficiente o muy cerca fuera de la zona preparada, conserva solo el mapa base. Cada casilla solicita como máximo una fuente WMS; la preferencia permanece marcada mientras la capa está temporalmente oculta. QGIS usa remuestreo bilineal solo al representar los rásteres; los GeoTIFF originales y sus valores no cambian. Las opacidades iniciales, contrastadas visualmente sobre OpenStreetMap, son 15 % para el sombreado y 10 % para la elevación.
+
+ETOPO 60″ sirve para visualización general, no para navegación ni como dato local validado para análisis detallados. Copernicus de 30 m ofrece mayor detalle visual en el macizo del Ida, pero sigue siendo un DSM y requiere validación específica antes de un uso analítico. Los valores negativos representan batimetría; NoData permanece transparente y no se confunde con 0 m. La interfaz muestra el rango mundial de elevación y la resolución disponible. Fuentes: [NOAA ETOPO Global Relief Model](https://www.ncei.noaa.gov/products/etopo-global-relief-model) y [guía del producto](https://www.ngdc.noaa.gov/mgg/global/relief/ETOPO2022/docs/1.2%20ETOPO%202022%20User%20Guide.pdf).
+
+### Relieve de exploración Mapzen
+
+La topografía de exploración de todo el mapa utiliza las teselas [Mapzen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) en AWS Open Data, servidas en formato Terrarium (`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png`). Cada tesela PNG de 256 × 256 píxeles codifica elevaciones en metros mediante `256 × R + G + B/256 − 32768`. Es un mosaico de fuentes abiertas con resoluciones y coberturas variables; la disponibilidad hasta zoom 15 no implica que todos los lugares tengan el mismo detalle. La aplicación conserva como atribución visible el enlace de [fuentes y créditos de Tilezen/Mapzen](https://github.com/tilezen/joerd/blob/master/docs/attribution.md), con las condiciones de los proveedores incluidos.
+
+### Visor interactivo 3D
+
+El selector **2D | 3D** abre un visor MapLibre GL JS `6.20.0` cargado de forma diferida. OpenLayers sigue siendo el motor principal y conserva su instancia, herramientas, geometrías y análisis: al activar 3D se desacopla temporalmente su destino de renderizado y se vuelve a conectar al regresar. Cada transición lee la cámara del visor que está activo; el centro y la escala aproximada pasan entre motores con la conversión de zoom correspondiente (MapLibre usa teselas mundiales de 512 px y OpenLayers de 256 px). Al entrar en 3D se usa siempre el centro y zoom actuales de 2D, conservando el rumbo e inclinación 3D previos. Al salir, el centro y la escala 3D se aplican a OpenLayers; rumbo e inclinación quedan guardados para la siguiente entrada. **Volver a Creta** restablece además centro, zoom, rumbo norte e inclinación.
+
+El visor ofrece los estilos vectoriales OpenFreeMap **Minimalista**, **Detallado** y **Oscuro**, navegación, zoom, giro, inclinación, restablecimiento de norte/perspectiva y exageración vertical ajustable (1× por defecto). La exageración cambia solo la presentación. MapLibre comparte la fuente y la caché de decodificación de Terrarium ya usada por el mapa 2D. Como MapLibre interpreta el RGB y no usa alfa como máscara DEM, el adaptador solicita como máximo z15, detecta los píxeles negros RGB `0,0,0` como NoData y completa huecos con hasta tres niveles de teselas padre geográficamente correspondientes. Solo entrega teselas opacas completamente válidas; si aún hay huecos, omite la tesela sin inventar cotas y comunica la cobertura en el visor. Las cancelaciones de solicitudes que MapLibre descarta al mover o cambiar el estilo no se presentan como errores. La cobertura y resolución de Mapzen varían por región; estas superficies son de exploración visual y no sustituyen los datos preparados para análisis.
+
+En la vista 3D se ocultan temporalmente las herramientas 2D que no están implementadas sobre el terreno. Los dibujos y análisis se mantienen en memoria y reaparecen al volver a OpenLayers. La interfaz indica fallos de WebGL o falta de elevación; sigue siendo posible regresar al modo 2D.
+
+Las geometrías de sesión se derivan de `useDrawingTools` como GeoJSON WGS84 hacia una única fuente GeoJSON de MapLibre. Capas nativas de relleno, contorno, línea y punto se dibujan sobre el terreno; Polygon, MultiPolygon y sus huecos conservan las coordenadas originales. Actualizar, seleccionar o renombrar elementos solo actualiza esa fuente; al cambiar estilo, MapLibre restaura una vez las capas y recibe los datos más recientes. Un clic selecciona el ID compartido y abre su ficha sin mover la cámara; localizar desde la lista encuadra toda la extensión y conserva rumbo e inclinación. Si hay geometrías superpuestas, se prioriza punto, línea y después superficie; entre superficies gana la creada más recientemente. Las vistas previas de buffers, perfiles y operaciones geométricas requieren volver a 2D. La elevación 3D es solo una visualización exploratoria: no cambia ni recalcula las mediciones o análisis derivados de Copernicus.
+
+El selector conserva cinco mapas base convencionales y agrupa bajo **Mapas topográficos** tres opciones directas: **Elevación**, **Pendientes** y **Orientación de laderas**. Cada una combina el estilo vectorial Positron con esta misma fuente y capa WebGL, de modo que carreteras y nombres siguen visibles. La sección de topografía aparece únicamente con una de esas tres vistas. Las preferencias de relieve sombreado y modo de elevación se conservan al cambiar de mapa; la selección temática guardada por versiones anteriores se migra a la vista equivalente. ETOPO se pausa para evitar duplicar el relieve.
+
+El sombreado (30 %) se mantiene independiente de la representación temática, que empieza en elevación (70 %); ambos pueden combinarse. Al elegir otro mapa base, la capa WebGL se desactiva sin perder la selección. OpenLayers procesa la fuente en una única capa `WebGLTile`; cuando hay una representación temática, la iluminación modula suavemente sus colores. El sombreado usa exageración vertical 1,1×, con iluminación a 45° de elevación y 315° de azimut. Los valores y el relieve se estiman al representar; los valores numéricos originales no se alteran.
+
+La escala predeterminada es **absoluta**: mantiene una correspondencia fija entre altitud y color, independiente del zoom y la región. La rampa terrestre continua usa 0 m `#367d53`, 250 m `#7fa65e`, 500 m `#b6bc75`, 1.000 m `#d4b87b`, 1.500 m `#b28a64`, 2.500 m `#906b64`, 4.000 m `#765470` y 9.000 m `#523a69`. La escala oceánica independiente pasa de `#092e53` a −11.000 m por `#145d8b` a −8.000 m, `#3d91af` a −4.000 m y `#79b2ad` a −2.000 m, y enlaza suavemente con el verde terrestre a 0 m. La leyenda reutiliza esos puntos y posiciones no lineales. Las teselas Terrarium codifican solo una cota, no una máscara de costa: las depresiones terrestres bajo el nivel del mar pueden tomar tonos de la rampa oceánica (por ejemplo, alrededor del mar Muerto), y no se pueden clasificar con certeza sin datos adicionales de tierra/agua. Las teselas transparentes permanecen transparentes.
+
+El modo **adaptativo regional** sigue disponible como opción. Al activarlo o solicitar «Recalcular», muestrea una cuadrícula de 12 × 12 puntos de las teselas visibles ya cargadas, calcula los percentiles 5 y 95 de las cotas no negativas y fija ese rango hasta que se solicite otro cálculo. Requiere al menos 180 muestras y aplica un rango mínimo de 400 m para zonas llanas; si los datos son insuficientes, vuelve a la paleta absoluta y permite reintentar después de cargar más teselas. La leyenda identifica valores inferiores o superiores al rango. La caché de muestreo se limita a 96 teselas y 12 × 12 valores por tesela.
+
+Las tres vistas topográficas se representan desde el zoom mínimo del visor (2) hasta el nivel de datos disponible (15). Las vistas mundiales se calculan con las teselas de baja resolución correspondientes y se indican como generalizadas; no se fuerza contraste artificial. Al acercar, se solicitan niveles progresivamente más detallados. No hay precarga: se reutiliza una única fuente y capa WebGL, y la caché queda limitada a 96 teselas. Los umbrales, las clases, la paleta, la escala y los parámetros de sombreado están centralizados en `Frontend/src/lib/exploration-terrain.ts`.
+
+Las derivadas usan clases fijas: pendiente = 100 × módulo del gradiente central, en rangos 0–5, >5–15, >15–30, >30–60 y >60 %, con los colores compartidos con QGIS. La orientación es el azimut de descenso, en grados desde el norte en sentido horario, con ocho categorías cardinales; las superficies de hasta 0,1 % se marcan «plana / sin orientación». Ambas se calculan también desde zoom 2 con la resolución efectiva de la tesela seleccionada, limitada a z15, y se convierten a distancia terrestre con el coseno de la latitud de la vista. El sobremuestreo por encima de z15 no aumenta artificialmente la pendiente. Como Terrarium no contiene máscara tierra/agua, la derivada solo se muestra cuando el centro y sus cuatro vecinos tienen elevación positiva: esto oculta batimetría, pero también puede ocultar depresiones terrestres bajo el nivel del mar y algunos píxeles costeros. Las muestras próximas a bordes de tesela pueden producir pequeñas discontinuidades. Los resultados son visuales, varían con la resolución de origen y no sustituyen rásteres numéricos validados para criterios del DSS.
+
+Esta capa sirve para explorar, no para mediciones ni análisis objetivos. Cuando el relieve está visible, el sombreado general ETOPO se oculta para no duplicar sombras. En los modos de capas independientes, un hillshade preparado pausa Mapzen; con cualquiera de las tres vistas topográficas, Mapzen permanece debajo del terreno preparado y visible fuera de su polígono. Al cerrar el terreno, la preferencia independiente se reactiva automáticamente. Los terrenos Copernicus y sus derivados analíticos conservan su estado independiente. Si falla WebGL o el acceso a teselas, permanecen disponibles el mapa base vectorial (con OpenStreetMap como respaldo) y las herramientas.
+
+Para preparar o actualizar las capas sin volver a descargar datos válidos:
+
+```bash
+docker compose run --rm --no-deps qgis-world-data
+docker compose restart qgis-server
+```
+
+Pruebas directas del servicio:
+
+```bash
+curl 'http://localhost:8085/ogc/world?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities'
+curl -o /tmp/crete-world.png 'http://localhost:8085/ogc/world?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&CRS=EPSG:3857&BBOX=-20037508,-10018754,20037508,10018754&WIDTH=1024&HEIGHT=512&LAYERS=land_110m,land_50m,land_10m,countries_110m,countries_50m,countries_10m&STYLES=&FORMAT=image/png'
+curl -o /tmp/crete-hillshade.png 'http://localhost:8085/ogc/world?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&CRS=EPSG:3857&BBOX=2730000,4140000,2840000,4260000&WIDTH=900&HEIGHT=700&LAYERS=terrain_hillshade&STYLES=&FORMAT=image/png&TRANSPARENT=TRUE'
+curl -o /tmp/crete-elevation.png 'http://localhost:8085/ogc/world?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&CRS=EPSG:3857&BBOX=2730000,4140000,2840000,4260000&WIDTH=900&HEIGHT=700&LAYERS=terrain_elevation&STYLES=&FORMAT=image/png&TRANSPARENT=TRUE'
+curl -o /tmp/world-elevation.png 'http://localhost:8085/ogc/world?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&CRS=EPSG:3857&BBOX=-20037508,-10018754,20037508,10018754&WIDTH=1024&HEIGHT=512&LAYERS=terrain_elevation_global&STYLES=&FORMAT=image/png&TRANSPARENT=TRUE'
+curl -o /tmp/world-hillshade.png 'http://localhost:8085/ogc/world?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&CRS=EPSG:3857&BBOX=-20037508,-10018754,20037508,10018754&WIDTH=1024&HEIGHT=512&LAYERS=terrain_hillshade_global&STYLES=&FORMAT=image/png&TRANSPARENT=TRUE'
+```
+
+Natural Earth publica los datos en dominio público; la atribución es opcional y la interfaz incluye “Made with Natural Earth”. OpenStreetMap se mantiene como mapa base alternativo y requiere atribución visible. Las descargas iniciales de vectores y elevación requieren Internet. Esta configuración es para desarrollo local, no para producción.
+
+## Inspector de puntos
+
+La herramienta **Inspeccionar** consulta elevación al pulsar el mapa y mantiene un único marcador temporal, independiente del mapa base. Reutiliza la fuente, decodificación numérica, máscara de validez y caché Terrarium del relieve; empieza por z15 sin depender del zoom visible y busca hasta tres niveles padre (como mínimo z12) cuando falten muestras. La elevación se interpola solo con píxeles válidos. Pendiente y azimut de descenso usan diferencias centrales entre vecinos y el espaciado terrestre del píxel, corregido por latitud. Si no hay vecinos válidos, se muestra la elevación sin inventar derivadas; los píxeles NoData, los errores del servicio y las coordenadas fuera de Web Mercator se distinguen. El espaciado mostrado es nominal para la tesela consultada y no garantiza la resolución nativa de sus fuentes. El resultado es exploratorio: no crea geometrías permanentes ni trabajos zonales y no sustituye el análisis Copernicus de áreas.
+
+## Perfiles de elevación
+
+En la ficha de una línea dibujada se puede generar y volver a abrir su perfil. El muestreo geodésico recorre cada segmento e incluye todos los vértices; limita cada perfil a 500 muestras, 64 solicitudes nuevas de teselas y cuatro consultas simultáneas. Reutiliza la caché Terrarium compartida con el relieve y el inspector. La gráfica muestra recorrido, cotas inicial y final, mínimo, máximo, media ponderada por distancia, relieve máximo, ascenso, descenso y cobertura. Los tramos sin datos quedan como interrupciones: no se interpolan ni se suman a través de huecos. Al señalar una muestra en la gráfica, un marcador temporal señala su posición en el mapa.
+
+Estos perfiles son exploratorios y dependen de la separación de muestreo y de las teselas [Mapzen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/). El tamaño nominal de píxel de una tesela no garantiza la resolución nativa de sus fuentes. Los resultados se mantienen en memoria durante la sesión, asociados al identificador y revisión geométrica de la línea; modificar o eliminar esa línea invalida solo su perfil. No se crean trabajos en el backend ni se modifican los datos de terreno preparados para análisis zonales.
+
+## Buscador geográfico
+
+El endpoint local `GET /api/search/places?q=Jaén` busca en los shapefiles Natural Earth 1:10m que ya existen en el volumen `qgis_world_data`: `admin_0_countries` (258 países y territorios) y `populated_places` (7.342 localidades en la copia preparada). El backend crea una sola vez por proceso un índice en memoria mediante GDAL/OGR y reutiliza los nombres normalizados en las peticiones. Considera los campos `NAME`, `NAMEASCII`, `NAMEPAR`, `NAMEALT`, `NAME_EN`, `NAME_ES` y, cuando existen, las traducciones griegas y francesas; países y localidades tienen identificadores Natural Earth estables. Los resultados incluyen tipo, país, región, coordenadas WGS84, extensión de países y fuente. La consulta admite de 2 a 80 caracteres y devuelve como máximo diez coincidencias, ordenadas por coincidencia exacta, prefijo y fragmento.
+
+El campo del frontend también acepta coordenadas decimales `latitud, longitud` o `latitud longitud`, por ejemplo `37.7796, -3.7849`. Las coordenadas se validan y navegan localmente, no llaman a la API. El servicio no consulta proveedores externos ni crea marcadores permanentes.
+
+Natural Earth es una cartografía generalizada: este catálogo no contiene calles, direcciones ni todas las poblaciones pequeñas, y no garantiza que exista una localidad concreta. El buscador no sustituye a un geocodificador detallado; muestra solo los países y lugares incluidos en la versión local de los datos.
+
+## Licencias
+
+QWC2 conserva su licencia BSD-2-Clause y atribuciones originales en [`upstream/qwc2/LICENSE`](../upstream/qwc2/LICENSE). QGIS Server conserva los avisos de licencia de su imagen oficial. Consulta [TERCEROS.md](../TERCEROS.md) para las licencias y fuentes de software y datos.
+
+## Backend local y preparación bajo demanda
+
+El backend FastAPI se ejecuta en `http://localhost:7200`, enlazado solo a loopback. Usa la misma imagen fijada de QGIS Server 3.44.16 para llamar a `QGIS/scripts/prepare-terrain.py`; no duplica la descarga Copernicus ni el procesamiento GDAL. Las teselas originales y los derivados siguen en el volumen Docker persistente `qgis_world_data`. Cada extensión y nombre normalizados generan un proyecto independiente en `/io/data/terrain/regions/<id>/terrain.qgs`; `world.qgs` y las regiones anteriores se conservan.
+
+Endpoints:
+
+- `GET /health`: estado del servicio y acceso al volumen.
+- `POST /api/terrain/jobs`: acepta `{"area_name":"Jaén","bbox_wgs84":[-3.8,37.7,-3.5,37.9]}` y devuelve `202` con el identificador y las rutas de consulta.
+- `GET /api/terrain/jobs/{job_id}`: estado `queued`, `running`, `completed` o `failed`.
+- `GET /api/terrain/jobs/{job_id}/result`: cobertura WGS84, resolución, rango de elevación, archivos y referencias WMS (`terrain_hillshade` y `terrain_elevation`) con el parámetro `MAP` del proyecto regional.
+
+Las peticiones comparten la validación del script: extensión WGS84 creciente, máximo 4° por lado, no más de 16 teselas y 30 millones de píxeles proyectados a 30 m. El límite de trabajo predeterminado es de 30 minutos. Solo se ejecuta un trabajo a la vez; otra región mientras haya un trabajo activo recibe `409`. Una solicitud equivalente devuelve el resultado guardado con `reused: true`; la preparación también reutiliza teselas y rásteres verificados. Si un resultado guardado tiene un proyecto anterior a la escala adaptativa, FastAPI actualiza solo el estilo del proyecto QGIS: no vuelve a descargar teselas ni a generar rásteres.
+
+Arranque y parada del backend:
+
+```bash
+docker compose up -d --build backend
+docker compose stop backend
+```
+
+## Pendientes y orientación de laderas
+
+Desde un terreno regional ya preparado, el panel **Topografía** permite generar pendientes y orientación con `POST /api/terrain/jobs/{job_id}/derivatives`. El backend reutiliza el GeoTIFF de elevación almacenado; no descarga ni reprocesa el DEM. El trabajo utiliza la cola de un único proceso existente y respeta el timeout y el límite de 768 MiB del backend. GDAL procesa las dos salidas de forma secuencial con Horn, bloques y compresión DEFLATE.
+
+Las pendientes se guardan como valores Float32 en porcentaje de ascenso; su leyenda QGIS mantiene clases fijas de 0–5, 5–15, 15–30, 30–60 y más de 60 %. La orientación se guarda como azimut Float32 en grados, en sentido horario desde el **norte de cuadrícula** del CRS métrico proyectado. Los bordes sin vecindad suficiente y las superficies planas conservan NoData (`-9999`) en el ráster numérico. Para mostrar las superficies planas como «sin orientación», un ráster de visualización separado usa el código `-1`; ese código no se mezcla con el producto numérico de análisis. La capa de orientación se remuestrea por vecino más cercano para mantener las ocho clases cardinales e intercardinales discretas.
+
+Ambas salidas conservan la resolución de la elevación preparada (30 m), su proyección y NoData. Sus metadatos registran fuente Copernicus DEM GLO-30 Public, huella SHA-256 de la elevación, CRS y unidades horizontales/verticales, algoritmo, unidades del producto y referencia norte. Los rásteres se almacenan junto al terreno regional en el volumen persistente `qgis_world_data`; el producto de orientación para visualización se identifica como tal y la API conserva las rutas de los productos numéricos para futuros análisis zonales. QGIS Server expone `terrain_slope` y `terrain_aspect` dentro del proyecto regional. En el visor solo se muestra una capa temática a la vez, opcionalmente combinada con el relieve sombreado, recortada visualmente por el polígono seleccionado; ambas capas empiezan desactivadas.
+
+La derivación de estos productos está disponible mediante el endpoint existente `POST /api/terrain/jobs/{job_id}/derivatives`; el backend reutiliza la elevación y no descarga datos. Dibujar o seleccionar un área no inicia procesamiento. Los rásteres existentes se reutilizan si coinciden la elevación, la cuadrícula, los archivos y sus checksums.
+
+GDAL documenta el algoritmo Horn y las unidades de salida en [gdaldem](https://gdal.org/en/stable/programs/gdaldem.html). Estos valores numéricos alimentan el motor local de estadísticas zonales descrito a continuación; todavía no se generan criterios del DSS.
+
+El estado de trabajos en curso vive en memoria y se pierde si se reinicia el backend. Los trabajos completados se reconstruyen desde sus resultados persistidos en el volumen y siguen disponibles por identificador. Es una cola de un único proceso para desarrollo local, no un servicio de procesamiento distribuido.
+
+## Estadísticas zonales del terreno
+
+`Backend/app/zonal_statistics.py` expone `calculate_zonal_terrain_statistics(geometry_geojson, elevation_raster, slope_raster, aspect_raster)`, independiente de FastAPI y del visor. Recibe una geometría GeoJSON `Polygon` o `MultiPolygon` en longitud/latitud WGS84 y los tres GeoTIFF numéricos de un mismo terreno preparado. Use `aspect-degrees.tif`, nunca `aspect-display.tif`. Los rásteres deben compartir CRS proyectado, resolución, alineación y dimensiones; la geometría se reproyecta antes de calcular.
+
+El motor rasteriza la geometría real, incluidos sus huecos, e incluye un píxel solo si su centro cae dentro del polígono. Lee la ventana correspondiente en bloques de hasta 256 filas y rechaza ventanas mayores que el límite configurado de 30 millones de píxeles. La superficie del polígono se estima en EPSG:6933; la cobertura del ráster y los porcentajes de superficie se aproximan con el área de los píxeles seleccionados por centro y se limitan a 100 %. La cobertura válida por variable relaciona el área aproximada de píxeles válidos con la superficie del polígono; el resultado incluye también la fracción válida de los píxeles rasterizados. Elevación devuelve mínimo, máximo, media, desviación estándar poblacional y `maximum_relief_m` (máximo menos mínimo). Pendiente devuelve los mismos estadísticos y distribución por clase. Los porcentajes de pendiente y orientación usan como denominador los píxeles válidos de esa variable; NoData e inválidos quedan excluidos. Las clases de pendiente reutilizan `terrain_derivative_config.py`.
+
+La orientación sigue el norte de cuadrícula y no calcula media angular. GDAL deja las celdas planas como NoData en el ráster numérico; el motor las reconoce como planas únicamente cuando pendiente válida es ≤0,000001 % y orientación es NoData. Otros píxeles NoData no se confunden con superficie plana. Si falta cobertura válida, el estado de esa variable es `no_data` y sus estadísticas son nulas. El resultado JSON incluye área aproximada, píxeles incluidos y válidos, cobertura, CRS, resolución, unidades, fuente disponible y advertencias; no modifica ningún GeoTIFF.
+
+Para ejecutar el análisis, copie un archivo que contenga la geometría GeoJSON al contenedor y use las rutas numéricas del campo `storage` del resultado del trabajo ya preparado:
+
+```bash
+docker compose cp /tmp/area.geojson backend:/tmp/area.geojson
+docker compose exec backend /opt/backend-venv/bin/python -m app.zonal_statistics \
+  --geometry-file /tmp/area.geojson \
+  --elevation /io/data/terrain/derived/ID_DEL_TERRENO/ID_DEL_PRODUCTO/elevation.tif \
+  --slope /io/data/terrain/derived/ID_DEL_TERRENO/ID_DEL_PRODUCTO/slope-percent.tif \
+  --aspect /io/data/terrain/derived/ID_DEL_TERRENO/ID_DEL_PRODUCTO/aspect-degrees.tif
+```
+
+El JSON se escribe en stdout y puede guardarse redirigiendo la salida. Este motor es una primera utilidad local de análisis: no crea endpoints, no prepara datos automáticamente y no sustituye la validación de criterios posteriores.
+
+## API de análisis automático de áreas
+
+El backend expone `POST /api/analysis/jobs`, `GET /api/analysis/jobs/{id}` y `GET /api/analysis/jobs/{id}/result`. El POST recibe el nombre del área y una geometría GeoJSON `Polygon` o `MultiPolygon` en WGS84; no acepta rutas de archivos ni identificadores de terrenos. Antes de encolar, valida la geometría y aplica los límites actuales de extensión, teselas Copernicus y píxeles. El trabajo comprueba primero regiones compatibles ya preparadas; si faltan elevaciones las prepara con el proceso existente y genera derivados numéricos cuando sea necesario. Finalmente calcula las estadísticas sobre la geometría original, no sobre su rectángulo delimitador.
+
+Los trabajos comparten el ejecutor único del backend con las tareas existentes de preparación y derivados. Los estados son `queued`, `checking_data`, `preparing_elevation`, `generating_derivatives`, `calculating_statistics`, `completed` y `failed`; el campo `stage` contiene una etiqueta legible y no se inventa un porcentaje de progreso. Un resultado sin píxeles válidos se completa con estados `no_data` y valores estadísticos nulos. Los errores técnicos usan mensajes públicos genéricos y no exponen rutas ni trazas.
+
+La API responde `422` para solicitudes geométricas inválidas o límites excedidos y para consultar el resultado de un trabajo fallido, `409` si el trabajador está ocupado y `404` para identificadores inexistentes o resultados cuyos datos ya no están disponibles.
+
+Ejemplo de solicitud:
+
+```http
+POST /api/analysis/jobs
+Content-Type: application/json
+
+{
+  "area_name": "Jaén auto derivatives",
+  "geometry": {
+    "type": "Polygon",
+    "coordinates": [[
+      [-4.235, 37.762], [-4.19, 37.762], [-4.19, 37.799],
+      [-4.235, 37.799], [-4.235, 37.762]
+    ]]
+  }
+}
+```
+
+Respuesta inicial (`202 Accepted`):
+
+```json
+{
+  "analysis_id": "725bfdc2d4d33eca",
+  "status": "queued",
+  "stage": "Pendiente",
+  "area_name": "Jaén auto derivatives",
+  "status_url": "/api/analysis/jobs/725bfdc2d4d33eca",
+  "result_url": null
+}
+```
+
+Consulta `status_url` hasta `completed` y después solicita `result_url` (`200 OK`):
+
+Fragmento abreviado de una respuesta real:
+
+```json
+{
+  "analysis_id": "725bfdc2d4d33eca",
+  "status": "completed",
+  "data_status": "available",
+  "area_name": "Jaén auto derivatives",
+  "geometry": {
+    "type": "Polygon",
+    "coordinates": [[[-4.235, 37.762], [-4.19, 37.762], [-4.19, 37.799], [-4.235, 37.799], [-4.235, 37.762]]]
+  },
+  "source": "Copernicus DEM GLO-30 Public",
+  "resolution_m": 30,
+  "terrain_reused": true,
+  "derivatives_reused": false,
+  "result": {
+    "schema_version": "1.0",
+    "elevation": {
+      "status": "available", "unit": "m",
+      "statistics": { "minimum": 266.354492, "mean": 342.04315 },
+      "warnings": []
+    },
+    "slope": {
+      "status": "available", "unit": "%",
+      "statistics": { "minimum": 0.024456, "mean": 12.558063 },
+      "distribution": { "denominator_pixel_count": 18079 }, "warnings": []
+    },
+    "aspect": {
+      "status": "available", "unit": "degrees", "statistics": null,
+      "distribution": { "denominator_pixel_count": 18079 }, "warnings": []
+    }
+  }
+}
+```
+
+El resultado incluye la geometría original, versión del esquema, cobertura, unidades, distribuciones, advertencias y estadísticas completas. Una solicitud equivalente completada se reutiliza cuando coinciden la versión analítica, los productos numéricos y sus huellas de archivo; dos geometrías distintas mantienen identidades y resultados separados aunque compartan el mismo bbox. Los trabajos completados se guardan atómicamente bajo `/io/data/terrain/analyses` en el volumen persistente; las rutas internas de los rásteres se conservan solo en ese archivo y no se devuelven por la API.
+
+### Persistencia de análisis vinculados a geometrías
+
+La revisión Alembic `0002_geometry_analyses` añade `gis.geometry_analyses`, destinada a resultados de trabajo del GIS. No es una publicación histórica del DSS: esas futuras publicaciones deberán conservar sus propias instantáneas incluso si se elimina la geometría de trabajo. Cada fila tiene UUID propio y referencia una geometría y su `geometry_revision` de PostGIS. Se conservan `Polygon` y `MultiPolygon` completos, incluidos huecos y componentes, en `geometry_snapshot` JSONB. `geometry_fingerprint` es SHA-256 del EWKB exacto de PostGIS (incluye SRID); la API verifica además que el EWKB del trabajo completado coincide byte a byte antes de guardar.
+
+El análisis persistente soporta por ahora solo `terrain_zonal` y conserva sin recalcular el objeto completo `ZonalTerrainStatistics`, incluidos estados `available`, `partial_data` y `no_valid_data`, valores `null`, distribuciones y advertencias. El `analysis_id` hexadecimal de 16 caracteres se conserva como referencia de trabajo, no como identidad persistente. El resultado guarda versiones de configuración/algoritmo, fuente, resolución, CRS, fecha de cálculo y procedencia verificable. GeoTIFF, proyectos QGIS y manifiestos siguen en `qgis_world_data`; no se migran a PostgreSQL ni se archivan con este registro.
+
+`result_fingerprint` usa JSON canónico UTF-8 (claves ordenadas, separadores compactos y sin NaN) sobre: `geometry_id`, `geometry_revision`, `geometry_fingerprint`, `analysis_type`, versiones de esquema y algoritmo, fuente, resolución, CRS horizontal, `data_status`, `result_payload` completo y `provenance`. La procedencia incluye SHA-256 disponibles para elevación, pendiente y orientación, además del identificador de preparación y configuración. Los campos de disponibilidad `file_fingerprint` (tamaño/mtime y ruta privada omitida) se guardan para comprobar el modelo, pero se excluyen de esta huella; también quedan fuera `analysis_job_id`, nombre, `calculated_at` y cualquier indicador volátil como `reused`. Así una repetición del mismo contenido no duplica filas, mientras un cambio real en estadística, versión o hash de origen genera otro UUID aunque el trabajo conserve su identificador. La restricción única en PostgreSQL aplica la misma identidad.
+
+Las respuestas de resultado incluyen `execution_fingerprint`, un SHA-256 del contenido analítico completado, geometría y revisión persistentes, configuración, procedencia del DEM y fingerprints acotados de los archivos (tamaño/mtime, nunca rutas). No usa como identidad el `analysis_id` hexadecimal corto ni incluye el timestamp de presentación. El cliente envía esta huella al confirmar; el servidor vuelve a calcularla desde el snapshot actual del trabajo antes de cualquier escritura y devuelve `409` si el resultado cambió desde que el cliente lo leyó. La huella de ejecución se conserva en procedencia y se excluye de `result_fingerprint`, por lo que una fila de contenido idéntico mantiene el UUID y la fecha originales. La reconciliación de escrituras compara el mismo fingerprint y normaliza timestamps ISO equivalentes a instantes.
+
+La API ofrece estas operaciones:
+
+| Método y ruta | Función y respuesta |
+| --- | --- |
+| `POST /api/projects/{project_id}/geometries/{geometry_id}/analysis/jobs` | Inicia o reutiliza el análisis usando la geometría WGS84 canónica de PostGIS. Body: `{"geometry_revision":1}`. Responde `202` en curso, `200` si ya está completo; `404` si no pertenece al proyecto, `412` para revisión obsoleta, `409` si el procesador está ocupado y `422` para tipos no poligonales o entradas fuera del contrato. La transacción termina antes de encolar el trabajo. |
+| `POST /api/projects/{project_id}/geometries/{geometry_id}/analyses` | Confirma explícitamente un análisis completado. Body: `{"analysis_id":"…16 hex…","geometry_revision":1,"execution_fingerprint":"…64 hex…"}`. `201` al insertar y `200` si la misma huella ya existe. Devuelve el registro persistente con UUID, instantánea, estadísticas y procedencia. |
+| `GET /api/projects/{project_id}/geometries/{geometry_id}/analyses?limit=20&offset=0&current_only=false` | Lista resúmenes paginados (máximo 100); `current_only=true` limita a la revisión actual. El orden es `calculated_at`, `created_at` y UUID descendentes. El primer resultado de cada tipo y revisión es el último calculado/guardado según ese orden; no se infiere vigencia por ser el registro más reciente de otra revisión. |
+| `GET /api/projects/{project_id}/geometries/{geometry_id}/analyses/{analysis_uuid}` | Recupera estadísticas persistentes desde PostgreSQL aunque falten los archivos ráster. Indica si la fila coincide con la revisión actual; una edición deja resultados anteriores disponibles como históricos. Un renombrado no incrementa la revisión ni los invalida. |
+| `GET /api/projects/{project_id}/geometries/{geometry_id}/analyses/{analysis_uuid}/model-availability` | Comprueba bajo demanda la compatibilidad de configuración y disponibilidad actual de fuentes/modelo 3D. Devuelve estados explícitos; no descarga archivos ni modifica el resultado persistido. |
+| `GET /api/projects/{project_id}/geometries/{geometry_id}/analyses/{analysis_uuid}/terrain-model` | Extrae una cuadrícula del trabajo cuya instantánea coincide con el resultado persistente; comparte la reserva de procesamiento y vuelve a validar las fuentes al terminar. Admite `max_dimension` e `include_derivatives`. |
+
+La confirmación rechaza trabajos en curso/fallidos, datos ya no vigentes, trabajo vinculado a otra geometría persistente, geometría distinta, revisión obsoleta e inconsistencias de procedencia. El rol `cretevalleygis_app` tiene `SELECT`/`INSERT` sobre resultados confirmados, sin `UPDATE` ni `DELETE`; no hay rutas PATCH/DELETE. El FK usa `ON DELETE CASCADE` solo para borrar análisis de trabajo junto con su geometría. Las publicaciones históricas del DSS se guardarán fuera de este ciclo de vida.
+
+La lectura de estadísticas no depende de los rásteres. La disponibilidad 3D sí: se compara el trabajo, algoritmo, geometría, resultado y huellas almacenadas. Si la fuente falta o no coincide, el resultado numérico se mantiene y el modelo se informa como no disponible/incompatible. La huella de tamaño/mtime no es un hash criptográfico; al confirmar el análisis, el backend recalcula SHA-256 de elevación, pendiente y orientación y comprueba los derivados contra el manifiesto. Las consultas de detalle y disponibilidad no vuelven a leer ni hashear rásteres. Esta persistencia no garantiza conservación histórica completa ni que la fuente externa sea la versión más reciente.
+
+### Catálogo backend y matrices de comparación objetivas (03B.5B.1)
+
+El endpoint `GET /api/objective-criteria` publica el catálogo versionado `objective-criteria-1.0.0`, con 21 identificadores en este hito agrupados en geometría (2), elevación (5), pendientes (8) y orientación (6). Cada definición incluye nombre, descripción, unidad, dependencias, método y versión `1.0.0`; el catálogo puede crecer sin que el consumidor imponga un máximo fijo. No incluye preferencias, maximización/minimización, pesos ni rankings.
+
+Los criterios geométricos se calculan sobre el GeoJSON WGS84 canónico de PostGIS, con las mismas funciones esféricas de OpenLayers 10.11: radio medio WGS84 `6.371.008,8 m`, fórmula de anillos Chamberlain–Duquette para área y distancia de gran círculo Haversine para cada segmento. El área de cada polígono es `abs(anillo exterior) − sum(abs(huecos))`; los multipolígonos suman componentes. El perímetro suma todos los anillos, incluidos los interiores. Superficie se almacena en hectáreas sin redondear; perímetro en metros. No se usa `geography` elipsoidal. La prueba compartida frontend/backend acepta `1e-11` de error relativo para incluir el redondeo numérico de la transformación del mapa entre EPSG:3857 y WGS84. La definición heredada no normaliza el antimeridiano y no está destinada a polígonos globales, polares o que abarquen gran parte del mundo.
+
+Los 19 criterios analíticos leen exclusivamente `result_payload` de `gis.geometry_analyses`; no abren ni generan rásteres. Estadísticos minimum/maximum/mean/standard deviation y maximum relief usan los valores JSON almacenados. Las clases porcentuales se vuelven a calcular desde sus recuentos enteros y `denominator_pixel_count`: por ejemplo pendiente `≤15 % = 100 × (slope-0-5 + slope-5-15) / denominator`. No se suman porcentajes redondeados. Cero es un número válido; `null`, una categoría requerida ausente, `no_data` o denominador cero producen valor nulo y `insufficient_data`. La cobertura parcial conserva el valor disponible y advertencias/porcentaje de cobertura en su procedencia.
+
+| Método y ruta | Contrato |
+| --- | --- |
+| `GET /api/objective-criteria` | Catálogo, categorías y versión, independiente de PostgreSQL. |
+| `POST /api/projects/{project_id}/objective-comparison/preview` | Matriz calculada por servidor con aislamiento repeatable-read/read-only; no escribe. |
+| `GET /api/projects/{project_id}/objective-comparison` | Recupera el snapshot exacto sin recalcular y añade aparte `validity` por geometría, análisis, definición y celda. |
+| `PUT /api/projects/{project_id}/objective-comparison` | Recalcula y guarda expresamente. Crear requiere `If-None-Match: *`; actualizar requiere el ETag fuerte recibido en `If-Match`. Versiones obsoletas responden `412`, precondición ausente `428`. |
+| `POST /api/projects/{project_id}/objective-comparison/publications` | Crea una publicación inmutable desde el borrador actual mediante `If-Match`. |
+| `GET /api/projects/{project_id}/objective-comparison/publications` | Lista snapshots por proyecto de origen con paginación acotada. |
+| `GET /api/objective-comparison-publications/{publication_id}` | Recupera una publicación por UUID aunque el proyecto de origen ya no exista. |
+
+Preview y PUT aceptan `alternatives` y `criteria` ordenados, sin un máximo funcional de alternativas ni un máximo fijo de criterios independiente del catálogo. El servidor rechaza IDs duplicados/desconocidos, versiones geométricas obsoletas, geometrías que no sean polígonos persistentes del proyecto, análisis de otra geometría/revisión y configuraciones analíticas incompatibles. Sin UUID de análisis, selecciona de forma determinista el análisis actual compatible más reciente; si solo existen análisis actuales incompatibles, devuelve celdas `incompatible`; si no hay análisis actual, quedan `pending`. Nunca selecciona resultados de revisiones históricas. Para mantener acotados el procesamiento y el transporte aplica 20.000 celdas por matriz, 512 KiB por geometría, 2 MiB para snapshots geométricos, 8 MiB por solicitud y 6 MiB por respuesta.
+
+Cada celda conserva criterio/versión, valor sin redondear o `null`, unidad, estado (`available`, `insufficient_data`, `pending`, `incompatible` o `invalidated`), geometría/revisión/hash y, en criterios topográficos, UUID y fingerprint del análisis, configuración, fuente, resolución, CRS, cobertura, recuentos, denominador y advertencias. Criterios geométricos identifican su método y no inventan análisis. `gis.objective_comparisons` guarda un borrador mutable JSONB por proyecto, con orden, snapshots geométricos pequeños y matriz. No duplica archivos ni resultados zonales. La concurrencia es optimista por versión/ETag; la escritura bloquea proyecto y geometrías seleccionadas en orden determinista y confirma antes de responder. Rename conserva revisión y vigencia. Editar una geometría o borrar un área no altera silenciosamente el snapshot guardado: GET mantiene los valores originales e informa esa área/celdas como `revision_changed`, `missing` o `invalidated`; se requiere una nueva PUT para recalcular. Un proyecto vacío elimina el borrador por cascada; las geometrías no tienen FK desde el borrador para que puedan eliminarse.
+
+La interfaz `ObjectiveAreaComparison` consulta y guarda este borrador en modo persistente; el modo temporal continúa siendo orientativo y local.
+
+#### Integración del frontend
+
+Al abrir un proyecto, el frontend espera a recuperar las geometrías y sus revisiones PostGIS, y luego consulta análisis de superficies persistidas con hasta tres lecturas concurrentes. La hidratación es de solo lectura, paginada y no inicia cálculos; un error en un área no bloquea las demás. Cada resultado se adapta explícitamente al modelo de la ficha y conserva estadísticas, `null`, cobertura, advertencias, fecha y procedencia. Los IDs locales y revisiones OpenLayers se mantienen separados de los UUID/revisiones PostGIS.
+
+Las superficies guardadas sin cambios geométricos se analizan con la revisión canónica de PostGIS y el resultado completado se confirma automáticamente. Un cambio de nombre no altera esa elegibilidad. Una geometría nueva o con coordenadas pendientes puede seguir analizándose de forma temporal, pero no se asocia a una revisión guardada. Si falla el guardado, el cálculo permanece visible y se puede reintentar sin recalcular; una respuesta incierta se comprueba contra el historial y la instantánea completa antes de darla por guardada. Si se cambia de proyecto mientras el servidor calcula, el trabajo puede continuar sin asociarse: al volver al proyecto, vuelve a solicitarse el mismo análisis persistente para recuperar el trabajo reutilizable y confirmarlo.
+
+La ficha muestra estados de guardado/recuperación y un **Historial** paginado bajo demanda. El detalle histórico es de solo consulta: no reemplaza el análisis actual ni alimenta la comparación vigente. Las estadísticas compatibles recuperadas se reutilizan en la comparación; resultados de versiones analíticas anteriores siguen consultables, pero se excluyen de criterios topográficos actuales.
+
+El modelo 3D persistente se solicita por UUID del registro, proyecto y geometría, no solo por `analysis_id`. El backend valida de nuevo la misma instantánea y reserva exclusiva de procesamiento que usa para extraer la malla. La caché del frontend separa identidades persistentes de trabajos temporales. El visor histórico 3D queda aplazado; solo se abre desde el análisis actual de la geometría. No se archivan los GeoTIFF, por lo que los resultados numéricos históricos pueden seguir disponibles aunque su modelo 3D ya no pueda reconstruirse.
+
+### Cuadrícula de elevación para el futuro visor 3D aislado
+
+`GET /api/analysis/jobs/{analysis_id}/terrain-model` expone una cuadrícula numérica acotada para una alternativa cuyo análisis zonal ya terminó y conserva referencias vigentes. Reutiliza exclusivamente el GeoTIFF Copernicus DEM GLO-30 numérico enlazado al análisis: no consulta WMS, no usa las teselas Terrarium, no inicia trabajos ni descarga datos. El ráster sigue siendo un DSM; la respuesta incluye su procedencia, CRS horizontal, unidades y referencia vertical disponible (EGM2008 en los terrenos preparados actuales). Los valores de esta cuadrícula son para representación y no reemplazan las estadísticas zonales.
+
+El parámetro opcional `max_dimension` admite enteros de 16 a 256 y usa 128 por defecto. Cuando la ventana proyectada cabe en ese límite, se leen valores de píxel nativos. En ventanas mayores, GDAL genera una rejilla de hasta `256 × 256` con remuestreo bilineal y un límite de 32 MiB para su área de trabajo; las separaciones de salida nunca se reducen por debajo del tamaño de celda fuente. El remuestreo no modifica el GeoTIFF. La geometría determina la extensión rectangular y se añade un margen de contexto de 90 m a 300 m; si el ráster no lo cubre, se conserva la extensión completa de la geometría, se limita el contexto y se informa en `context` y `warnings`.
+
+La geometría de entrada es GeoJSON `Polygon` o `MultiPolygon` WGS84. El backend transforma una copia al CRS proyectado métrico del ráster y devuelve `geometry_local_m` conservando componentes y huecos. El origen local `(east=0, north=0)` es la esquina suroeste de `extent_projected_m`; X apunta al este e Y al norte. `grid.values_m` usa filas norte-sur y columnas oeste-este. `first_sample_local_m` identifica el centro de la primera celda y `sample_spacing_m` permite derivar las demás posiciones. La cuadrícula es rectangular: puede incluir elevación de contexto bajo los huecos del polígono y todavía no genera paredes ni recorta la malla a sus límites.
+
+Los valores NoData, enmascarados y no finitos se devuelven como `null`; cero y elevaciones negativas permanecen válidos. `coverage.availability` distingue `available`, `partial`, `no_data` e `insufficient_data`. Conteos y rango solo consideran muestras válidas. El futuro visor deberá omitir triángulos que atraviesen `null`. La cobertura describe esta cuadrícula visual, no la cobertura zonal del análisis. La respuesta tiene `schema_version: "1.0"`, filas y columnas, método de muestreo, geometría local, cobertura, rango visual y advertencias. El máximo es 65.536 muestras y se limita la geometría de salida a 50.000 vértices.
+
+Ejemplo abreviado (JSONC; se omiten partes de las coordenadas y la matriz):
+
+```http
+GET /api/analysis/jobs/725bfdc2d4d33eca/terrain-model?max_dimension=128
+```
+
+```jsonc
+{
+  "schema_version": "1.0",
+  "analysis_id": "725bfdc2d4d33eca",
+  "source": "Copernicus DEM GLO-30 Public",
+  "model_type": "DSM",
+  "horizontal_crs": "EPSG:32630",
+  "vertical_reference": "EGM2008",
+  "units": {"horizontal": "m", "vertical": "m"},
+  "local_origin": {"projected_m": {"east": 400000, "north": 4179000}, "local_m": {"east": 0, "north": 0}},
+  "geometry_local_m": {"type": "Polygon", "coordinates": [[/* vertices in local metres */]]},
+  "grid": {"columns": 128, "rows": 96, "row_order": "north_to_south", "column_order": "west_to_east", "sampling_method": "bilinear_at_cell_centres", "values_m": [[/* metres or null */], /* remaining rows */]},
+  "coverage": {"availability": "partial", "valid_samples": 11820, "missing_samples": 468, "valid_sample_fraction": 0.961914},
+  "sampled_elevation_range_m": {"minimum": 21.2, "maximum": 1012.4}
+}
+```
+
+#### Derivados numéricos alineados (contrato 1.1)
+
+La solicitud conserva el contrato 1.0 por defecto, incluido el endpoint que consume el visor actual. Para obtener también las capas numéricas del mismo análisis, solicita explícitamente:
+
+```http
+GET /api/analysis/jobs/725bfdc2d4d33eca/terrain-model?max_dimension=128&include_derivatives=true
+```
+
+La respuesta usa `schema_version: "1.1"`, mantiene sin cambios los campos 1.0 de elevación y añade `derivatives`. Se leen exclusivamente `raster_paths["slope"]` y `raster_paths["aspect"]` del análisis completado: son los GeoTIFF numéricos Copernicus generados con Horn. Se validan la huella de elevación de origen, algoritmo, unidades, CRS equivalente, transformación afín, dimensiones, tamaño de píxel y alineación norte-arriba. `derivative_version` identifica la etiqueta guardada en los dos GeoTIFF y `analysis_manifest_version` la del manifiesto del análisis; pueden diferir si solo cambió la revisión de estilo. La fuente, suma SHA de elevación, Horn, unidades y rejilla deben seguir siendo compatibles. Un archivo ausente, incompatible o cambiado durante la lectura produce un error controlado; no se usa el ráster de visualización de orientación ni se calcula un sustituto.
+
+`derivatives.target_grid` referencia `grid`: ambas matrices temáticas tienen exactamente las mismas filas, columnas, centros, extensión, CRS local, orden oeste-este/norte-sur y separación que `grid.values_m`. Si la cuadrícula de elevación es nativa, las capas leen las mismas celdas originales. Si se reduce, la elevación conserva su bilineal actual y pendiente/orientación usan vecino más próximo en esos mismos centros de salida. Esta selección conserva valores fuente, evita promediar ángulos como 359° y 1°, y **no** calcula promedios por celda ni conserva necesariamente las proporciones de categorías del análisis zonal. La resolución fuente de 30 m, el algoritmo Horn y la procedencia quedan en los metadatos de `derivatives`.
+
+`derivatives.slope.values_percent` expresa pendientes como porcentaje sin limitar valores superiores a 100 %. Cero es una pendiente válida; valores negativos, NoData, máscaras GDAL y muestras no finitas quedan ausentes. `derivatives.aspect.values_degrees` conserva los ángulos válidos de 0° a 360° respecto al norte de cuadrícula: 0° y 360° son direcciones norte válidas. Una matriz booleana `flat_mask` separa terreno plano de dirección y de ausencia de datos. Se marca plano solo si aspect no tiene muestra válida y la pendiente correspondiente, válida, es ≤ `FLAT_SLOPE_THRESHOLD_PERCENT` (el umbral ya usado por las estadísticas zonales); un aspect NoData en otra situación sigue siendo `null`.
+
+Cada variable informa `total_samples`, `valid_samples`, `missing_samples`, `invalid_domain_samples`, `valid_sample_fraction` y su solapamiento con elevación. Aspect además separa `directional_samples` y `flat_samples`. Estas fracciones describen la cuadrícula rectangular de visualización, no la cobertura zonal de la alternativa; `valid_with_elevation_samples` identifica lo que puede pintarse sobre caras con elevación. Una variable completamente ausente devuelve cobertura `no_data`, no una lectura fallida. Los valores de la cuadrícula no se añaden a estadísticas ni criterios objetivos.
+
+La extracción mantiene el límite existente de 128 muestras por dimensión por defecto y 256 como máximo, lee ventanas GDAL acotadas y comparte la reserva/exclusión mutua del endpoint. Antes y después verifica las huellas de elevación, pendiente y orientación. Cambiar `include_derivatives` no inicia trabajos ni vuelve a procesar los rásteres; el resultado ampliado aumenta el tamaño JSON por incluir dos matrices (y `flat_mask`). Los límites de request, área y reserva siguen siendo los del endpoint 1.0.
+
+El análisis debe estar completado y vigente. El endpoint no acepta rutas de archivo. Devuelve `404` si el análisis o sus datos no existen, `409` si sigue en curso o hay otro procesamiento/extracción activa, `422` para límites inválidos o un análisis fallido y `409` ante un ráster incompatible. Solo se admite una extracción simultánea; durante la lectura reserva el indicador de trabajo existente para evitar competir con una regeneración interna de terreno.
+
+## Análisis desde la interfaz GIS
+
+Selecciona un área en la pestaña **Áreas** y pulsa **Analizar área** en su ficha. Se admiten geometrías `Polygon` y `MultiPolygon`; la segunda se conserva como una sola área con una identidad y un análisis zonal conjunto. La interfaz consulta el estado del trabajo mediante el proxy `/api`, muestra la fase del backend y presenta las estadísticas en esa misma ficha. Elevación media, pendiente media, desnivel y superficie con pendiente de hasta el 5 % aparecen primero; el resto de estadísticas, las distribuciones y la información de fuente y cobertura quedan agrupadas en secciones plegables. Cada resultado queda asociado a la revisión geométrica de su área durante la sesión: editar cualquier componente invalida solo ese resultado, mientras que renombrar conserva las estadísticas. No se inicia procesamiento al dibujar o seleccionar y el análisis no cambia la vista del mapa.
+
+Con dos o más áreas, incluidas áreas compuestas, **Comparar áreas** abre una matriz para elegir áreas y criterios geométricos, de elevación, pendiente y orientación. Cada `MultiPolygon` ocupa una sola columna. Las medidas geométricas suman los componentes y excluyen los huecos; los criterios topográficos reutilizan el análisis zonal conjunto y no lanzan trabajos automáticamente. Los porcentajes de clases se calculan con sus recuentos y el denominador de píxeles válidos. La matriz muestra cobertura y estado por valor; los datos pendientes o insuficientes permanecen nulos y nunca se presentan como cero. La selección de áreas y criterios se conserva durante la sesión.
+
+La acción **Calcular criterios** inicia explícitamente los análisis que falten para las áreas y criterios seleccionados. Las medidas geométricas no envían solicitudes al backend; una ejecución topográfica devuelve todas las variables y se reutiliza para los criterios que dependan de ellas. Los trabajos se coordinan de uno en uno y el estado persiste en la interfaz aunque se cierre la matriz. **Detener siguientes** permite que el trabajo actual termine y evita iniciar los restantes; se puede continuar después. Los resultados quedan asociados a la revisión de cada geometría, y los trabajos con seguimiento incierto bloquean de forma segura el inicio de otras áreas.
+
+### Comparación persistente de criterios objetivos
+
+La matriz ofrece dos modos claramente separados. **Temporal** conserva el catálogo y los cálculos locales de sesión; sus resultados son orientativos y no se guardan en PostgreSQL. **Persistente** usa el catálogo backend `objective-criteria-1.0.0` y requiere un proyecto y áreas `Polygon`/`MultiPolygon` con UUID y revisiones confirmadas. Las geometrías nuevas o editadas se guardan primero o se comparan en modo temporal. Renombrar un área no cambia sus valores geométricos; hasta confirmar el nombre, la matriz persistente conserva el nombre que tiene el servidor.
+
+La selección mantiene un orden explícito: el orden de alternativas define columnas y el de criterios define filas. Se puede recuperar el orden de un borrador guardado, mover elementos y excluir explícitamente filas históricas de áreas eliminadas. No hay un máximo funcional de alternativas ni un límite fijo de criterios; el límite técnico compartido es de 20.000 celdas. También se conservan límites de 512 KiB por geometría, 2 MiB de snapshots geométricos, 8 MiB por solicitud y 6 MiB por respuesta. La interfaz no simplifica geometrías ni ignora criterios antiguos.
+
+El catálogo se consulta en `GET /api/objective-criteria`; la previsualización usa `POST /api/projects/{project_id}/objective-comparison/preview`, y el borrador se recupera o guarda en `GET`/`PUT /api/projects/{project_id}/objective-comparison`. Previsualizar es una lectura y no reemplaza un borrador guardado. Guardar requiere una acción explícita: la primera escritura usa `If-None-Match: *`, las siguientes el ETag fuerte y opaco recibido por el servidor. La previsualización entrega una huella de contenido; el backend vuelve a calcular dentro de la transacción y devuelve `409 preview_changed` sin escribir si los valores, las referencias o el orden ya no coinciden. Los conflictos `412` ofrecen cargar la versión remota o conservar la selección local y preparar una nueva actualización; las respuestas de escritura inciertas se consultan antes de reintentar.
+
+Para criterios topográficos se selecciona una referencia por UUID de análisis persistente compatible con la revisión, o se indica expresamente **No usar análisis**. La interfaz no trata el ID hexadecimal de un trabajo como UUID persistente y no adopta automáticamente una ejecución nueva al recuperar un borrador. Si solo se eligen criterios geométricos, no se requiere procesamiento topográfico. Los análisis calculados pero aún no confirmados en PostgreSQL no se consideran referencias persistentes.
+
+El borrador recuperado conserva sus instantáneas y valores originales y consulta por separado la vigencia. Las celdas geométricas, analíticas o de criterio se marcan actuales, pendientes, obsoletas o incompatibles según su revisión, referencia y versión; si se edita o elimina un área, sus valores quedan visibles como históricos y no como actuales. `0` es un valor válido y `null` representa ausencia de información. La procedencia de cada celda incluye cuando existe fuente, resolución, CRS, unidad, método, versión del criterio, UUID analítico, revisión geométrica, cobertura y advertencias. La matriz no asigna preferencias, ponderaciones ni rankings.
+
+Los cambios de selección y criterio se protegen al cambiar de proyecto. **Guardar** persiste geometrías antes de intentar guardar la comparación, pero esas dos operaciones no son atómicas; un fallo parcial se comunica y los cambios restantes se conservan. Cerrar el diálogo no descarta el borrador local del proyecto abierto.
+
+### Publicaciones inmutables de comparaciones (03B.5C)
+
+`POST /api/projects/{project_id}/objective-comparison/publications` crea una publicación únicamente desde el borrador guardado más reciente y exige su ETag en `If-Match`. Devuelve `412` si la comparación cambió y `428` si falta la precondición. `GET /api/projects/{project_id}/objective-comparison/publications` devuelve un listado paginado; `GET /api/objective-comparison-publications/{publication_id}` recupera la instantánea por UUID sin consultar el proyecto de origen.
+
+La migración `0004_obj_compare_pubs` crea una tabla JSONB append-only sin FK a datos editables. Cada publicación contiene proyecto/comparación/versionado de origen, fecha, orden, geometrías GeoJSON completas, criterios con nombre, definición y unidad, celdas con valores, estado, nulls y procedencia, y los resultados JSON de análisis persistentes disponibles. Resultados ausentes y celdas parciales se identifican sin convertir `null` en cero. La fecha y versión de origen, más la versión del esquema de publicación, proporcionan el contexto necesario sin añadir contadores de versión redundantes. El rol de aplicación puede consultar e insertar; no puede actualizar ni borrar, y la API no tiene rutas de edición/eliminación. Los límites de transporte y snapshot siguen activos. No se archivan GeoTIFF, cuadrículas 3D ni imágenes. El DSS consulta únicamente las alternativas importadas mediante el puente autenticado de Issues; las publicaciones originales permanecen inmutables.
+
+### Modelo aislado de terreno 3D
+
+En la ficha de un área `Polygon` o `MultiPolygon`, **Ver terreno en 3D** se habilita cuando hay un análisis completado y vigente. Para un análisis temporal usa `GET /api/analysis/jobs/{analysis_id}/terrain-model`; para uno persistente usa `GET /api/projects/{project_id}/geometries/{geometry_id}/analyses/{analysis_uuid}/terrain-model`. Ambos conservan los contratos `schema_version: "1.0"`/`"1.1"`; la ruta persistente valida el resultado concreto y comparte la reserva del extractor. Si solo faltan derivados compatibles, el visor usa elevación `1.0` y desactiva Pendientes y Orientación. Errores generales no activan fallback silencioso. No recalcula estadísticas ni descarga o cambia los datos Copernicus.
+
+El componente `IsolatedTerrainView` se importa con `React.lazy`, y Three.js 0.187.0 con `OrbitControls` se incluye solo en el chunk cargado al abrir el modelo. El renderer WebGL dibuja bajo demanda cuando cambia la cámara, el tamaño, el tema o la exageración; no ejecuta un ciclo continuo de animación. El visor se superpone al espacio GIS, que permanece montado para conservar mapa, selección, análisis y cámara; no se detiene explícitamente el renderizado que administra OpenLayers o MapLibre. Escape o el botón de cierre devuelven el foco al botón de apertura.
+
+La malla usa X = este, Y = elevación y Z = norte negativo. Para fila `r` y columna `c`, este y norte se obtienen con los centros de celda que da la API: `east = first.east + c × spacing.east`, `north = first.north − r × spacing.north`. Se resta al terreno una cota de referencia visual (el punto medio del rango) para centrar la precisión gráfica; no se cambian las cotas absolutas informadas. A 1× las distancias horizontales y verticales comparten escala métrica; el control 0,5×–3× solo escala el eje vertical.
+
+El selector **Extensión del modelo** ofrece **Alternativa aislada** (predeterminada) y **Con entorno**. La primera intersecta la elevación con la geometría Polygon/MultiPolygon real: elimina caras exteriores y conserva huecos y componentes desconectados. La segunda muestra la cuadrícula rectangular que ya rodeaba el área y superpone su geometría publicada; solo en este modo aparecen las opciones de límite **Relleno y contorno**, **Solo contorno** y **Ocultos**. La última selección de límite se conserva al volver al entorno. Ambas mallas se preparan con la cuadrícula cargada y alternan en la misma escena Three.js, sin repetir el análisis ni reconstruir el renderer, mover la cámara o volver a solicitar datos.
+
+El selector **Superficie / Volumen** cambia la forma del modelo de extensión activa. En **Volumen** se generan paredes siguiendo los bordes válidos de esa malla y una base formada por la proyección de sus triángulos válidos; la alternativa aislada conserva los perímetros exactos y el entorno conserva el rectángulo de la cuadrícula. La base queda un 12 % de la menor dimensión horizontal del área visible por debajo de la muestra mínima; incluso el terreno plano tiene grosor. Es una convención visual, no una profundidad geológica ni un cálculo de volumen real. La exageración vertical escala conjuntamente superficie, paredes y base.
+
+Cada celda completa usa dos triángulos con normales hacia arriba; si falta una sola de sus cuatro muestras, se usa el triángulo de las otras tres. Con dos o menos muestras no se crea triángulo. NoData no se interpola ni se convierte en cota cero: no se crean caras a través de huecos, y los componentes válidos separados mantienen bases independientes. En una cuadrícula completa el perímetro queda cerrado; con cobertura parcial solo se generan soportes a partir de las caras disponibles. Las paredes y la base usan tonos neutros de la misma paleta y no cambian el color temático de la superficie ni el contorno del área.
+
+En **Con entorno**, la geometría local en metros devuelta por la API se proyecta también sobre una textura independiente de hasta 512 × 512 píxeles para dibujar el relleno y el contorno. Las coordenadas de textura van de centro de muestra a centro de muestra, con el norte arriba. Cada polígono se pinta por separado; `evenodd` mantiene huecos interiores y `MultiPolygon` conserva componentes separados. El contorno de color se rasteriza y su precisión visual depende de esa textura; en **Alternativa aislada**, el propio borde geométrico recortado representa el perímetro.
+
+### Temas y superposiciones
+
+El control **Representación temática** ofrece **Relieve natural**, **Elevación absoluta**, **Relieve sombreado**, **Pendientes** y **Orientación de laderas** sobre la misma malla y el mismo renderer. Relieve natural adapta una paleta vegetal, terrosa y de cotas altas al rango válido local; es una convención visual, no indica vegetación ni cobertura del suelo, y un mismo color puede corresponder a cotas distintas entre alternativas. Los rangos planos usan el tono intermedio de forma segura.
+
+Elevación absoluta utiliza una paleta de tierra fija entre −11.000 y 9.000 m, interpolada entre las paradas de `ABSOLUTE_ELEVATION_STOPS`; extiende el extremo bajo con un verde apagado para no clasificar automáticamente como agua las cotas negativas del DSM Copernicus. Cero es válido y los valores fuera del intervalo se limitan al color del extremo. La leyenda muestra la misma rampa, sus cotas fijas en metros y el rango de la cuadrícula actual. **Relieve sombreado** usa materiales neutros y la iluminación de Three.js para resaltar las normales de la superficie; es una ayuda de percepción, no un hillshade solar ni una simulación de fecha u hora. Por eso no presenta una leyenda numérica.
+
+Elevación y relieve natural se colorean desde las cotas interpoladas sobre triángulos fuente válidos, en metros absolutos, no desde alturas exageradas ni normales. Las pendientes usan solamente `derivatives.slope.values_percent`, en porcentaje, con Horn y las clases fijas del GIS: `0–5 % #4f9f83`, `>5–15 % #a8c96f`, `>15–30 % #f0df73`, `>30–60 % #ed9c58` y `>60 % #c84a43`. Cada límite superior pertenece a la categoría indicada; no se convierten valores a grados ni se limitan pendientes mayores del 100 %.
+
+Orientación usa exclusivamente `derivatives.aspect.values_degrees` y `flat_mask`. Los ocho sectores, respecto al norte de cuadrícula, reutilizan la paleta del GIS: N `#f2d34f`, NE `#9bc85b`, E `#48a88e`, SE `#4b9dc5`, S `#526dba`, SO `#8567b8`, O `#c06b9b` y NO `#e18759`. La clasificación sigue los intervalos zonales: N incluye 0°, 22,5° y valores >337,5° hasta 360°; los sectores restantes excluyen el límite inferior e incluyen el superior. Una dirección norte válida no se confunde con terreno plano (`flat_mask=true`, `#c9c9c4`) ni con NoData (`#687783`). Dirección nula con máscara plana falsa permanece NoData; no se convierte en norte ni en plano. Pendiente y orientación NoData tienen un color neutral propio cuando la variable tiene cobertura parcial; sus huecos no eliminan la superficie de elevación.
+
+Las vistas categóricas se dibujan como una textura RGBA de un píxel por muestra en la cuadrícula declarada por la API. Atributos UV independientes (`uv1`) dirigen cada vértice al centro de su texel; la fila norte queda arriba y las columnas van de oeste a este. El filtrado nearest y la ausencia de mipmaps evitan mezclar colores de clases; las texturas se marcan sRGB y no se multiplican por los colores de elevación. La iluminación neutra del material conserva volumen visual. La categoría representa una muestra de la cuadrícula, no todos los píxeles Copernicus, ni una clasificación del área completa.
+
+La cobertura temática distingue la fracción de muestras temáticas válidas en la cuadrícula rectangular de visualización de `fraction_of_elevation_samples_covered`, es decir, su solapamiento con las muestras de elevación válidas. La interfaz informa fuente Copernicus DEM GLO-30 Public, algoritmo Horn, resolución fuente y separación de muestras, método de muestreo, cobertura y, para orientación, recuentos direccionales y planos. Se conservan advertencias de cálculo, cobertura y diferencias de revisión de estilo. La cobertura no equivale a superficie válida ni sustituye estadísticas zonales o criterios objetivos; los mapas tampoco expresan idoneidad energética.
+
+Las texturas temáticas se generan una vez al cargar el modelo y se reutilizan al alternar temas. La respuesta puede usar muestreo nativo o vecino más próximo en centros comunes cuando la elevación se redujo bilinealmente. La cuadrícula está limitada a 128 muestras por dimensión por defecto, por lo que las categorías son una visualización muestreada y no una reproducción exacta de todos los píxeles del ráster.
+
+La geometría sigue usando X = este, Y = elevación y Z = norte negativo: la fila 0 de la cuadrícula está al norte y sus UV de límites tienen `v = 1`. Los UV categóricos se desplazan medio texel para alinear sus centros con las mismas posiciones. Fixtures norte-sur y oeste-este verifican la orientación sin invertir la malla.
+
+Las elevaciones `null` no se triangulan; conservan huecos abiertos en ambas superficies. En los temas categóricos, una variable ausente sobre elevación existente se pinta con el swatch neutral NoData, sin inferir valores. La ausencia de elevación nunca se presenta como cota cero. En **Con entorno**, **Límites de la alternativa** permite mantener relleno y contorno, mostrar solo el contorno o esconder ambos; en **Alternativa aislada** ese control se oculta. **Mostrar malla triangular** dibuja las aristas únicas válidas de la extensión activa, desplazadas ligeramente sobre sus normales y sometidas a la prueba de profundidad para evitar z-fighting y líneas a través del terreno.
+
+Cambiar extensión alterna dos grupos de malla ya generados en la misma escena: mantiene renderer, cámara, rotación, desplazamiento, zoom, tema, forma y exageración sin consultar el backend. Cambiar tema, límites o malla actualiza atributos, material, iluminación, textura o visibilidad. La exageración solo transforma verticalmente el grupo y no cambia cotas ni categorías. Extensión, forma, tema, límites, malla y exageración se guardan en `sessionStorage`. El botón de restablecer calcula el encuadre con la extensión, forma y exageración actuales y el aspecto del viewport. Three.js sigue cargándose de forma diferida y el renderizado es bajo demanda.
+
+La ficha muestra superficie de la alternativa, fuente Copernicus DEM GLO-30 Public, tipo DSM, resolución del ráster original, separación de las muestras, cobertura y rango de elevación de la cuadrícula, y referencia vertical si existe. La paleta natural usa el rango visible de la malla recortada; los metadatos de cobertura y resolución describen la cuadrícula fuente y no sustituyen las estadísticas zonales. Resultados, criterios objetivos y cotas analíticas no cambian al abrir el modelo.
+
+La petición solicita hasta 128 × 128 muestras; el backend puede devolver una cuadrícula menor para respetar la resolución efectiva disponible. El visor limita el pixel ratio a 1,5 y libera renderer, textura del límite, geometrías de superficie y soportes, controles y observadores al cerrar. Los cambios exclusivamente visuales no generan nuevas peticiones: si el área no tiene un análisis vigente, primero se debe ejecutar el flujo **Analizar área**. Un resultado parcial muestra únicamente triángulos con cobertura y advierte de los huecos; NoData completo o muestras insuficientes explican por qué no hay superficie. El visor requiere WebGL; el volumen solo representa visualmente las muestras del DEM y no es una malla geológica ni sustituye mediciones o análisis.
+
+### Curvas de nivel del modelo aislado
+
+**Mostrar curvas de nivel** genera segmentos mediante marching triangles sobre los índices de la malla de elevación recortada. Cada intersección se interpola linealmente sobre aristas reales de esos triángulos y conserva sus coordenadas horizontales métricas. Las alturas se interpolan desde las muestras válidas que forman cada triángulo y se convierten a coordenada local restando `referenceElevationM`; las curvas respetan el perímetro, los huecos y los componentes desconectados. Ni la exageración ni el color temático intervienen en el cálculo. Un desplazamiento vertical gráfico mínimo reduce el z-fighting, mientras las líneas permanecen hijas del mismo grupo que superficie, paredes y base: escalan juntas, se someten a profundidad y no se proyectan en paredes o soportes.
+
+La equidistancia **Automática** elige entre 5, 10, 20, 50, 100 y 200 m el intervalo que se aproxima a doce niveles legibles para el rango de la cuadrícula, y muestra la distancia efectiva. Los intervalos manuales son los mismos. Todos los niveles son múltiplos absolutos del intervalo respecto a cero, incluidos valores negativos; no empiezan en un mínimo local arbitrario. **Destacar curvas maestras** diferencia cada quinto nivel absoluto mediante color y opacidad, sin depender del ancho de línea WebGL. La opacidad de usuario se aplica en ambos grupos. Las opciones de intervalo, énfasis, opacidad y visibilidad se guardan en `sessionStorage`; las curvas empiezan desactivadas.
+
+Las aristas y vértices coincidentes con una cota usan tolerancia vertical de `1e-7 m`; segmentos horizontales menores de `1e-6 m` se descartan. Los segmentos repetidos se deduplican por sus aristas/vértices de origen y las caras completamente planas sobre una cota no producen curvas decorativas. Las cotas mínimas, máximas y cero siguen la misma regla de múltiplos absolutos. Solo se recorren triángulos válidos de la malla recortada, de modo que las curvas no rellenan NoData ni se dibujan fuera del polígono, dentro de huecos o entre componentes desconectados.
+
+Para mantener acotado el coste se permiten hasta 256 niveles, 200.000 segmentos y 2.000.000 de comprobaciones triángulo-nivel por cálculo. Si se supera un límite, no se deja una geometría parcial ni se cambia silenciosamente el intervalo: la interfaz pide seleccionar uno mayor. Cambiar tema, forma, exageración, opacidad o visibilidad conserva los buffers; la geometría solo se crea al activarla o al cambiar el modelo o la equidistancia efectiva. Se agrupan curvas ordinarias y maestras en dos `LineSegments` y se liberan sus buffers/materiales al reconstruir o cerrar el visor. La cuadrícula, limitada por defecto a 128 muestras por dimensión, generaliza el DEM original; estas curvas son para inspección visual, no un producto topográfico de precisión ni un cálculo analítico independiente. Las etiquetas de cota quedan pendientes: requieren resolver de forma robusta su colocación, solapamiento y oclusión en la cámara orbital sin añadir una dependencia.
+
+## Zonas de influencia
+
+`POST /api/geometry/buffer` acepta `{"geometry": <GeoJSON Point|LineString|Polygon|MultiPolygon WGS84>, "distance_m": 500}` y devuelve la geometría WGS84 calculada, el CRS local usado y posibles advertencias. El módulo independiente `Backend/app/geometry_operations.py` valida topología y coordenadas, y limita la distancia a `0 < distancia ≤ 50 km`, la geometría a 10.000 vértices y su extensión a 4° por lado (el resultado proyectado se limita a 500 km). Rechaza explícitamente regiones polares y cruces del antimeridiano.
+
+El backend elige el CRS UTM local con `QGIS/scripts/terrain_request.py`, transforma la geometría desde WGS84 y calcula un buffer GEOS de extremos redondeados (32 segmentos por cuadrante), antes de transformar el resultado a WGS84. GEOS mantiene los huecos que sobreviven a la operación. No se calculan distancias en grados ni en EPSG:3857, y la operación no descarga datos ni utiliza la cola de preparación del terreno.
+
+La ficha de puntos, líneas y áreas permite solicitar una vista previa desde el backend, introducir metros o kilómetros y asignar nombre al área. Confirmar incorpora un nuevo `Polygon` o `MultiPolygon` como un elemento independiente en la capa de dibujos; conserva todos sus componentes y anillos, y el resultado puede analizarse y compararse como una sola área. Cambiar o eliminar la geometría de origen invalida una solicitud o vista previa pendiente.
+
+## Operaciones geométricas entre áreas
+
+`POST /api/geometry/overlay` recibe `{"operation":"union|intersection|difference","geometry_a":<Polygon|MultiPolygon WGS84>,"geometry_b":<Polygon|MultiPolygon WGS84>}`. El backend valida ambas entradas y las proyecta juntas a un único CRS UTM métrico elegido por la extensión combinada antes de ejecutar OGR/GEOS. La extensión conjunta se limita a 4° por lado; cada entrada mantiene el límite de 10.000 vértices y los resultados se limitan a 50.000 vértices y 500 km de extensión métrica. No se reparan ni simplifican silenciosamente las geometrías.
+
+La unión conserva la superficie de ambas áreas, la intersección conserva la superficie compartida y la diferencia calcula A menos B, respetando ese orden. Se devuelven todos los `Polygon`/`MultiPolygon` y sus huecos. Una intersección que solo toca un borde o vértice, o una diferencia sin superficie restante, devuelve `result_status: "empty"` y `geometry: null`; los componentes lineales o puntuales de una colección se informan como advertencias y nunca se convierten en áreas.
+
+En la lista **Áreas**, **Operaciones geométricas** abre un panel no modal que deja el mapa navegable. Elegir los operandos u operación no hace peticiones: el backend se consulta al pedir la vista previa. Confirmarla añade un área independiente sin copiar análisis; editar o eliminar cualquiera de las áreas de origen invalida el resultado pendiente.
+
+## Áreas compuestas
+
+`Polygon` y `MultiPolygon` son geometrías de superficie bajo el mismo concepto funcional de área. La interfaz conserva el tipo GeoJSON real y representa una geometría compuesta con una sola identidad, nombre, selección, ficha y columna de criterios. Sus medidas geodésicas suman todos los componentes, descuentan los anillos interiores de la superficie y cuentan los vértices sin duplicar los cierres de anillo.
+
+El análisis existente envía el `MultiPolygon` completo a `POST /api/analysis/jobs`. GDAL rasteriza la geometría completa con inclusión por centro de píxel; las zonas vacías entre componentes no participan en las estadísticas. La extensión conjunta sigue sujeta a los límites actuales de teselas y píxeles; si los componentes están demasiado separados, el backend rechaza la solicitud en vez de analizarlos como una superficie continua.
+
+## Consulta GIS desde un Issue del DSS
+
+Los Issues con alternativas geográficas muestran **View alternatives in GIS** en sus detalles activos, la evaluación y los detalles finalizados. GIS recibe únicamente el identificador del Issue en el parámetro dss_issue_id; la sesión se mantiene mediante la cookie HttpOnly del DSS y el backend valida acceso al Issue en cada consulta. El navegador no recibe JWT ni el token interno.
+
+El endpoint GIS `/api/dss/issues/{issue_id}/alternatives` solicita al DSS el conjunto autorizado de referencias y recupera las geometrías de las publicaciones inmutables enlazadas por UUID de publicación y UUID de geometría. Solo devuelve las geometrías concretamente importadas al Issue, junto a sus valores objetivos congelados. En la pestaña **Alternativas** se pueden seleccionar, encuadrar y ocultar las geometrías; el mapa y el visor 3D permanecen en modo de solo lectura. Las alternativas manuales aparecen sin ubicación.
+
+Cada alternativa geográfica ofrece **Ver detalles** para consultar la geometría publicada, cobertura, unidades, estadísticas zonales archivadas y procedencia, aunque el DSS no haya seleccionado esos criterios. **Ver modelo 3D** reutiliza un trabajo topográfico solo si el backend puede demostrar que su geometría y resultado coinciden con la publicación. Si no puede recuperarlo, el backend inicia el análisis bajo demanda exclusivamente sobre el GeoJSON inmutable vinculado al Issue. El visor reutiliza `IsolatedTerrainView`; su cabecera identifica el modelo recuperado del análisis publicado o la **visualización topográfica actual**, que no constituye evidencia histórica. Las capas ráster y las mallas no se archivan dentro de la publicación.
+
+Los endpoints de detalle y modelo vuelven a comprobar el acceso al Issue mediante el DSS. No consultan el proyecto GIS privado original ni escriben sobre el Issue o los valores objetivos publicados. La preparación topográfica solo comienza cuando el usuario solicita el modelo 3D. Al volver se conserva la ventana DSS con el borrador de evaluación abierto. Este puente depende de la red privada local entre los backends y no está preparado para exposición pública.
+
+
+## Imágenes satelitales y catálogo de fuentes
+
+El panel **Capas → Imágenes satelitales** ofrece productos diarios de NASA GIBS sobre el mapa 2D y el terreno 3D general. Se pueden ocultar, elegir y ajustar su opacidad; el visor muestra su estado y conserva la atribución en el control cartográfico. Las teselas usan la fecha predeterminada del servicio, no permiten seleccionar una fecha desde esta interfaz y dependen de la disponibilidad de NASA. Si no cargan, siguen disponibles los mapas base y el resto de las herramientas.
+
+| Producto | Cobertura y resolución nominal | Uso en este visor |
+| --- | --- | --- |
+| EOxCloudless Sentinel-2 2024 | Mundial; RGB nominal 10 m, zoom Web Mercator hasta 14 | Mosaico anual de referencia para acercamientos; solo visual; CC BY-NC-SA 4.0, uso no comercial |
+| NASA VIIRS Suomi NPP Corrected Reflectance True Color | Mundial; banda I de aproximadamente 375 m al nadir | Color real diario para contexto visual, no análisis espectral |
+| NASA MODIS Terra Corrected Reflectance True Color | Mundial; aproximadamente 250 m | Compuesto diario de resolución más generalizada, solo visual |
+
+EOxCloudless ofrece visualización global RGB sin credenciales mediante WMTS/teselas, con 10 m nominales y zoom hasta 14. La capa integrada es el mosaico 2024, gratuito bajo CC BY-NC-SA 4.0 para educación, investigación académica y otros usos no comerciales, con atribución visible y cláusula ShareAlike; el endpoint público no ofrece SLA y aplica uso razonable. No se seleccionaron los mosaicos posteriores, ya que esa licencia no permite uso comercial sin licencia adicional. La fuente oficial detalla [resolución y niveles](https://cloudless.eox.at/products/viewing), [licencia 2024 y atribución](https://cloudless.eox.at/license-non-commercial), [servicio WMTS](https://cloudless.eox.at/documentation/usage) y [fiabilidad/condiciones del endpoint](https://cloudless.eox.at/documentation/faq). GIBS añade una vista diaria generalizada. No se emplean teselas de pago ni se añade un proxy abierto a URLs arbitrarias.
+
+El catálogo de código `CARTOGRAPHIC_SOURCE_CATALOG` diferencia mapas base, overlays y fuentes analíticas, y registra proveedor, cobertura, resolución, periodo, licencia, atribución, disponibilidad y capacidades. Incluye Sentinel-2 L2A como fuente analítica futura: la colección abierta de COG/STAC de AWS Earth Search proporciona bandas georreferenciadas; las bandas B02/B03/B04/B08 tienen 10 m, varias bandas red-edge y SWIR 20 m y otras 60 m. No se conecta ni se descarga esa colección desde esta aplicación todavía. Para cálculos como NDVI deben usarse bandas de reflectancia originales y metadatos de escena, nunca el mosaico RGB renderizado de GIBS. El catálogo puede incorporar gradualmente fuentes de radiación, viento, usos del suelo, vegetación, espacios protegidos, redes, demografía y riesgos sin convertirlo en un sistema de plugins.
+
+La capa satelital está integrada en el mapa 2D y en el visor 3D general existente. Aplicarla como textura sobre la malla triangular recortada del visor Three.js aislado requeriría resolver mosaico, georreferenciación, teselas y UV para geometrías Polygon/MultiPolygon; se deja documentado para un hito posterior.
