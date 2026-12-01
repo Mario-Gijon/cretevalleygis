@@ -1,3 +1,4 @@
+import { protectedFetch } from "../auth/protectedFetch.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { isSurfaceGeometryType } from "@/lib/geometry-types";
@@ -416,7 +417,7 @@ export function useTerrainAnalysis() {
     controller: AbortController,
     persistent?: PersistentAnalysisExecution,
   ) => {
-    const response = await fetch(`/api/analysis/jobs/${encodeURIComponent(analysisId)}/result`, {
+    const response = await protectedFetch(`/api/analysis/jobs/${encodeURIComponent(analysisId)}/result`, {
       signal: controller.signal,
     });
     const body = await responseBody<TerrainAnalysisResultResponse>(response);
@@ -469,7 +470,7 @@ export function useTerrainAnalysis() {
       while (Date.now() - startedAt < MAX_POLL_DURATION_MS) {
         await waitForPoll(controller.signal);
         if (!isCurrent()) return;
-        const response = await fetch(`/api/analysis/jobs/${encodeURIComponent(analysisId)}`, {
+        const response = await protectedFetch(`/api/analysis/jobs/${encodeURIComponent(analysisId)}`, {
           signal: controller.signal,
         });
         const body = await responseBody<TerrainAnalysisStatusResponse>(response);
@@ -560,7 +561,7 @@ export function useTerrainAnalysis() {
     try {
       const response = persistent
         ? null
-        : await fetch("/api/analysis/jobs", {
+        : await protectedFetch("/api/analysis/jobs", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ area_name: areaName, geometry }),

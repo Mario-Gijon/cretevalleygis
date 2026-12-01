@@ -61,7 +61,7 @@ import { savePendingSequentially } from "@/lib/project-switch-saves";
 import { OBJECTIVE_CRITERIA } from "@/lib/objective-criteria";
 import { CRETE_CENTER } from "@/lib/map-config";
 import type { SearchSelection } from "@/lib/place-search";
-import { buildDssIssueReturnUrl, buildDssReturnUrl, isDssIntegrationConfigured, readDssIntegrationState } from "@/lib/dss-integration";
+import { buildDssIssueReturnUrl, buildDssReturnUrl } from "@/lib/dss-integration";
 import { useGISSession } from "@/auth/GISSessionContext";
 import { workspaceFitExtent } from "@/lib/workspace-extent";
 import { getPersistentAnalysis, getPersistentModelAvailability, listPersistentAnalyses } from "@/lib/persistent-analyses-api";
@@ -258,11 +258,10 @@ function hasSavedTerrain3DStyle(): boolean {
 }
 
 export default function App() {
-  const { user: sessionUser, dssReturnUrl, logout: logoutDssSession } = useGISSession();
+  const { user: sessionUser, dssReturnUrl, logout: logoutDssSession, draftHandoff: dssIntegrationState } = useGISSession();
   const issueViewParams = new URLSearchParams(window.location.search);
   const requestedIssueId = issueViewParams.get("dss_issue_id")?.trim() ?? "";
   const dssIssueId = /^[a-f0-9]{24}$/i.test(requestedIssueId) ? requestedIssueId : null;
-  const hasDssDraftContext = !dssIssueId && Boolean(issueViewParams.get("dss_state"));
   const dssIssueReturnView = issueViewParams.get("dss_return_view");
   const dssIssueReturnTab = Number(issueViewParams.get("dss_return_tab"));
   const issueAlternatives = useDssIssueAlternatives(dssIssueId);
@@ -290,12 +289,10 @@ export default function App() {
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [comparisonHasUnsaved, setComparisonHasUnsaved] = useState(false);
   const [comparisonWriteBusy, setComparisonWriteBusy] = useState(false);
-  const [dssIntegrationState, setDssIntegrationState] = useState<string | null>(null);
-  const dssIntegrationInitializedRef = useRef(false);
   const integrationLeavingRef = useRef(false);
   const [geometryOperationsOpen, setGeometryOperationsOpen] = useState(false);
   const [projectLoadBusy, setProjectLoadBusy] = useState(false);
-  const [projectManagerOpen, setProjectManagerOpen] = useState(() => hasDssDraftContext || !dssIssueId);
+  const [projectManagerOpen, setProjectManagerOpen] = useState(() => !dssIssueId);
   const [workspaceFitMessage, setWorkspaceFitMessage] = useState<string | null>(null);
   const [projectActionError, setProjectActionError] = useState<string | null>(null);
   const [missingSavedProject, setMissingSavedProject] = useState(false);
@@ -338,11 +335,6 @@ export default function App() {
     integrationLeavingRef.current = true;
     window.location.assign(returnUrl.toString());
   }, [dssIntegrationState]);
-  useEffect(() => {
-    if (dssIntegrationInitializedRef.current) return;
-    dssIntegrationInitializedRef.current = true;
-    if (isDssIntegrationConfigured()) setDssIntegrationState(readDssIntegrationState());
-  }, []);
   const [panelWidth, setPanelWidth] = useState(460);
   const [confirmationRequest, setConfirmationRequest] = useState<{ title: string; message: string; confirmLabel: string; danger: boolean } | null>(null);
   const confirmationResolverRef = useRef<((confirmed: boolean) => void) | null>(null);

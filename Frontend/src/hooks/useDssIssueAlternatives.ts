@@ -1,3 +1,4 @@
+import { protectedFetch } from "../auth/protectedFetch.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Feature from "ol/Feature.js";
 import type Map from "ol/Map.js";
@@ -71,7 +72,7 @@ export function useDssIssueAlternatives(issueId: string | null) {
     const generation = ++generationRef.current;
     setStatus("loading");
     setError(null);
-    const getContext = () => fetch("/api/dss/issues/" + encodeURIComponent(issueId) + "/alternatives", {
+    const getContext = () => protectedFetch("/api/dss/issues/" + encodeURIComponent(issueId) + "/alternatives", {
       credentials: "include", cache: "no-store", signal: controller.signal,
     });
     try {

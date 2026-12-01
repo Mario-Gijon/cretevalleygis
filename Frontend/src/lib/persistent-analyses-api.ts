@@ -1,3 +1,4 @@
+import { protectedFetch } from "../auth/protectedFetch.ts";
 import type { ZonalTerrainStatistics, TerrainAnalysisDataStatus } from "./terrain-analysis.js";
 import { validateGeoJSONGeometry } from "./projects-api.ts";
 import type { TerrainAnalysisGeometry, TerrainAnalysisResultResponse, TerrainAnalysisStatusResponse } from "./terrain-analysis.js";
@@ -140,7 +141,7 @@ function contextPath(context: PersistentAnalysisContext): string {
 async function request(path: string, init: RequestInit = {}, write = false): Promise<{ response: Response; body: Record<string, unknown> }> {
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await protectedFetch(path, {
       ...init,
       headers: { Accept: "application/json", ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
     });

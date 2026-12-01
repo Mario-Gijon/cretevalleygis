@@ -11,6 +11,7 @@ export type GISSessionUser = {
 type GISSessionContextValue = {
   user: GISSessionUser;
   dssReturnUrl: string;
+  draftHandoff: string | null;
   logout: () => Promise<void>;
 };
 

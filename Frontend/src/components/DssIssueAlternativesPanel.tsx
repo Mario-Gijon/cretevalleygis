@@ -1,3 +1,4 @@
+import { protectedFetch } from "../auth/protectedFetch.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Box, Eye, EyeOff, Info, LocateFixed, LoaderCircle, RefreshCw, X } from "lucide-react";
 import GeoJSON from "ol/format/GeoJSON.js";
@@ -88,7 +89,7 @@ function geometryInfoForPublishedSnapshot(geometry: AlternativeDetails["geometry
 }
 
 async function issueFetch(url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
-  const request = () => fetch(url, { ...init, credentials: "include", cache: "no-store", signal });
+  const request = () => protectedFetch(url, { ...init, credentials: "include", cache: "no-store", signal });
   let response = await request();
   if (response.status === 401) {
     const refreshed = await fetch("/dss-auth/refresh", { credentials: "include", cache: "no-store", signal });

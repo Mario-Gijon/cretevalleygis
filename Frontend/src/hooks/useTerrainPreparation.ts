@@ -1,3 +1,4 @@
+import { protectedFetch } from "../auth/protectedFetch.ts";
 import { useCallback, useRef, useState } from "react";
 import type { TerrainJobResponse, TerrainPreparationResult, TerrainPreparationView } from "@/lib/terrain-preparation";
 
@@ -89,7 +90,7 @@ export function useTerrainPreparation() {
     jobVersionsRef.current.set(elementId, version);
     updateJob(elementId, { state: "submitting", message: "Enviando la solicitud…" }, version);
     try {
-      const response = await fetch("/api/terrain/jobs", {
+      const response = await protectedFetch("/api/terrain/jobs", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ area_name: areaName, bbox_wgs84: bboxWgs84 }),
@@ -122,7 +123,7 @@ export function useTerrainPreparation() {
       for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt += 1) {
         await wait(POLL_INTERVAL_MS);
         if (jobVersionsRef.current.get(elementId) !== version) return;
-        const statusResponse = await fetch(`/api/terrain/jobs/${encodeURIComponent(data.job_id)}`);
+        const statusResponse = await protectedFetch(`/api/terrain/jobs/${encodeURIComponent(data.job_id)}`);
         if (!statusResponse.ok) throw new Error("status-unavailable");
         const status = await statusResponse.json() as TerrainJobResponse;
         if (jobVersionsRef.current.get(elementId) !== version) return;
@@ -188,7 +189,7 @@ export function useTerrainPreparation() {
 
     updateDerivatives("submitting", "Enviando la solicitud de pendientes y orientación…");
     try {
-      const response = await fetch(`/api/terrain/jobs/${encodeURIComponent(jobId)}/derivatives`, { method: "POST" });
+      const response = await protectedFetch(`/api/terrain/jobs/${encodeURIComponent(jobId)}/derivatives`, { method: "POST" });
       const data = await response.json() as TerrainJobResponse & ApiErrorBody;
       if (jobVersionsRef.current.get(elementId) !== version) return null;
       if (!response.ok) {
@@ -217,7 +218,7 @@ export function useTerrainPreparation() {
       for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt += 1) {
         await wait(POLL_INTERVAL_MS);
         if (jobVersionsRef.current.get(elementId) !== version) return null;
-        const statusResponse = await fetch(`/api/terrain/jobs/${encodeURIComponent(jobId)}`);
+        const statusResponse = await protectedFetch(`/api/terrain/jobs/${encodeURIComponent(jobId)}`);
         if (!statusResponse.ok) throw new Error("status-unavailable");
         const status = await statusResponse.json() as TerrainJobResponse;
         if (jobVersionsRef.current.get(elementId) !== version) return null;
@@ -256,7 +257,7 @@ export function useTerrainPreparation() {
 }
 
 async function readResult(jobId: string): Promise<TerrainPreparationResult> {
-  const response = await fetch(`/api/terrain/jobs/${encodeURIComponent(jobId)}/result`);
+  const response = await protectedFetch(`/api/terrain/jobs/${encodeURIComponent(jobId)}/result`);
   if (!response.ok) throw new Error("result-unavailable");
   const data = await response.json() as { result: TerrainPreparationResult };
   return data.result;

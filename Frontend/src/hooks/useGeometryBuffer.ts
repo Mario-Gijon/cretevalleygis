@@ -1,3 +1,4 @@
+import { protectedFetch } from "../auth/protectedFetch.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import Feature from "ol/Feature.js";
 import type Geometry from "ol/geom/Geometry.js";
@@ -126,7 +127,7 @@ export function useGeometryBuffer() {
     publish({ status: "loading", sourceId, geometryRevision, distanceMeters, warnings: [] });
 
     try {
-      const response = await fetch("/api/geometry/buffer", {
+      const response = await protectedFetch("/api/geometry/buffer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ geometry, distance_m: distanceMeters }),

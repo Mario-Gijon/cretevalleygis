@@ -1,3 +1,4 @@
+import { protectedFetch } from "../auth/protectedFetch.ts";
 export const TERRAIN_MODEL_SCHEMA_VERSION = "1.0" as const;
 export const TERRAIN_MODEL_DERIVATIVES_SCHEMA_VERSION = "1.1" as const;
 export const TERRAIN_MODEL_MAX_DIMENSION = 256;
@@ -590,7 +591,7 @@ async function fetchTerrainModelAt(
   }
   let response: Response;
   try {
-    response = await fetch(`${endpoint}?max_dimension=${maxDimension}&include_derivatives=${includeDerivatives}`, {
+    response = await protectedFetch(`${endpoint}?max_dimension=${maxDimension}&include_derivatives=${includeDerivatives}`, {
       signal,
       headers: { Accept: "application/json" },
     });

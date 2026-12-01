@@ -1,3 +1,4 @@
+import { protectedFetch } from "../auth/protectedFetch.ts";
 import type { GeoJSONDrawingGeometry } from "./geometry-types.js";
 
 export type GISProject = {
@@ -200,7 +201,7 @@ function parsePage<T>(value: unknown, expectedLimit: number, expectedOffset: num
 async function fetchJson(path: string, signal?: AbortSignal): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(path, { headers: { Accept: "application/json" }, signal });
+    response = await protectedFetch(path, { headers: { Accept: "application/json" }, signal });
   } catch (error) {
     if (signal?.aborted || (error instanceof DOMException && error.name === "AbortError")) throw error;
     throw new PersistenceApiError("No se pudo conectar con la persistencia GIS.", { code: "network" });
@@ -234,7 +235,7 @@ async function sendWrite(path: string, method: "POST" | "PATCH" | "DELETE", payl
   if (version !== undefined) headers["If-Match"] = `"${version}"`;
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await protectedFetch(path, {
       method,
       headers,
       ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),

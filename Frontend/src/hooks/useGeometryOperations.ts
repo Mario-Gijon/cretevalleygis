@@ -1,3 +1,4 @@
+import { protectedFetch } from "../auth/protectedFetch.ts";
 import { useCallback, useRef, useState } from "react";
 import Feature from "ol/Feature.js";
 import type Geometry from "ol/geom/Geometry.js";
@@ -180,7 +181,7 @@ export function useGeometryOperations() {
     publish({ status: "loading", ...identity, warnings: [] });
 
     try {
-      const response = await fetch("/api/geometry/overlay", {
+      const response = await protectedFetch("/api/geometry/overlay", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

@@ -1,3 +1,4 @@
+import { protectedFetch } from "../auth/protectedFetch.ts";
 import type { GeoJSONDrawingGeometry } from "./geometry-types.js";
 import { validateGeoJSONGeometry } from "./projects-api.ts";
 
@@ -403,7 +404,7 @@ function projectPath(projectId: string): string {
 async function request(path: string, init: RequestInit = {}, write = false): Promise<{ response: Response; body: unknown }> {
   let response: Response;
   try {
-    response = await fetch(path, {
+    response = await protectedFetch(path, {
       ...init,
       headers: { Accept: "application/json", ...(init.body ? { "Content-Type": "application/json" } : {}), ...init.headers },
       cache: "no-store",
