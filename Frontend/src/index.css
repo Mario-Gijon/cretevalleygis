@@ -5730,3 +5730,116 @@ button {
 
 .base-map-preview--satellite::before, .base-map-preview--satellite::after,
 .base-map-preview--nasa::before, .base-map-preview--nasa::after { display: none; }
+
+.issue-selector {
+  width: min(44rem, calc(100vw - 2rem));
+}
+
+.issue-selector-body {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  min-height: 12rem;
+  padding: 14px 18px;
+  overflow-y: auto;
+}
+
+.issue-selector-heading,
+.issue-selector-folder__header,
+.issue-selector-folder__toggle,
+.issue-selector-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.issue-selector-heading,
+.issue-selector-folder__header {
+  justify-content: space-between;
+}
+
+.issue-selector-heading h3 {
+  margin: 0;
+  font-size: 15px;
+}
+
+.issue-selector-body input[type="search"] {
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  padding: 8px 10px;
+}
+
+.issue-selector-count,
+.issue-selector-body small {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.issue-selector-tree,
+.issue-selector-problems {
+  display: grid;
+  gap: 5px;
+}
+
+.issue-selector-folder {
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.issue-selector-folder__header {
+  padding: 3px 6px;
+}
+
+.issue-selector-folder__toggle {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  padding: 4px;
+  text-align: left;
+}
+
+.issue-selector-folder__toggle span:first-of-type {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.issue-selector-folder__toggle .is-expanded {
+  transform: rotate(90deg);
+}
+
+.issue-selector-folder__items {
+  border-top: 1px solid var(--border);
+  padding: 4px 12px 4px 30px;
+}
+
+.issue-selector-folder__items p {
+  margin: 5px 0;
+}
+
+.issue-selector-row {
+  min-height: 34px;
+}
+
+.issue-selector-row small {
+  margin-left: auto;
+}
+
+.issue-selector-problems {
+  padding-left: 20px;
+}
+
+.issue-selector-problems .button {
+  margin-left: 6px;
+}
+
+.issue-selector-summary small {
+  margin-left: 6px;
+}
+
+@media (max-width: 560px) {
+  .issue-selector-body { padding: 10px; }
+  .issue-selector-folder__items { padding-left: 12px; }
+}

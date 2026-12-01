@@ -1,0 +1,276 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, ChevronRight, Folder, MapPin, Pentagon, Route, X } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  getActiveIssueDraft, getSharedIssueDraft, IssueDraftApiError, saveSharedIssueSelection,
+  startSharedIssueDraft, type DraftGeometry, type DraftSelection, type SharedIssueDraft,
+} from "@/lib/issue-drafts-api";
+import { asDraftGeometry, draftGeometryKey, toggleDraftGeometry } from "@/lib/issue-selection";
+import {
+  getStoredGeometry, listProjectGeometries, PersistenceApiError, type GISProject, type StoredGeometry,
+} from "@/lib/projects-api";
+
+const geometryLabels = { Point: "Punto", LineString: "Línea", Polygon: "Área", MultiPolygon: "Área múltiple" };
+const geometryIcons = { Point: MapPin, LineString: Route, Polygon: Pentagon, MultiPolygon: Pentagon };
+
+type SelectionProblem = { previous: DraftGeometry; replacement: DraftGeometry | null };
+
+async function inspectSelection(selection: DraftGeometry[], signal: AbortSignal): Promise<SelectionProblem[]> {
+  const problems = await Promise.all(selection.map(async (previous) => {
+    try {
+      const current = asDraftGeometry(await getStoredGeometry(previous.projectId, previous.geometryId, signal));
+      return current.version === previous.version ? null : { previous, replacement: current };
+    } catch (error) {
+      if (error instanceof PersistenceApiError && error.status === 404) return { previous, replacement: null };
+      throw error;
+    }
+  }));
+  return problems.filter((item): item is SelectionProblem => item !== null);
+}
+
+type ProjectFolderProps = {
+  project: GISProject;
+  query: string;
+  busy: boolean;
+  selected: Set<string>;
+  onToggle: (item: DraftGeometry) => void;
+  onVisit: (projectId: string) => void;
+};
+
+function ProjectFolder({ project, query, busy, selected, onToggle, onVisit }: ProjectFolderProps) {
+  const [expanded, setExpanded] = useState(false);
+  const [rows, setRows] = useState<StoredGeometry[] | null>(null);
+  const [error, setError] = useState("");
+  const [retry, setRetry] = useState(0);
+  const open = expanded || Boolean(query);
+  useEffect(() => {
+    if (!open || rows) return;
+    const controller = new AbortController();
+    setError("");
+    void listProjectGeometries(project.id, controller.signal).then(setRows).catch((reason) => {
+      if (!controller.signal.aborted) setError(reason.message || "No se pudieron cargar las geometrías.");
+    });
+    return () => controller.abort();
+  }, [open, project.id, retry, rows]);
+  const projectMatches = project.name.toLocaleLowerCase("es").includes(query);
+  const visible = rows?.filter((item) => projectMatches || item.name.toLocaleLowerCase("es").includes(query));
+  if (query && rows && !projectMatches && !visible?.length) return null;
+  return <section className="issue-selector-folder">
+    <div className="issue-selector-folder__header">
+      <button type="button" className="issue-selector-folder__toggle" aria-expanded={open} aria-disabled={Boolean(query)} onClick={() => { if (!query) setExpanded((value) => !value); }}>
+        <ChevronRight className={open ? "is-expanded" : ""} size={16} aria-hidden="true" />
+        <Folder size={16} aria-hidden="true" />
+        <span>{project.name}</span>
+        <span className="issue-selector-count">{project.geometry_count}</span>
+      </button>
+      <Button variant="ghost" size="small" disabled={busy} onClick={() => onVisit(project.id)}>Ver proyecto</Button>
+    </div>
+    {open && <div className="issue-selector-folder__items">
+      {error ? <div role="alert" className="issue-selector-row">{error} <Button size="small" variant="ghost" onClick={() => setRetry((value) => value + 1)}>Reintentar</Button></div>
+        : !visible ? <p role="status">Cargando geometrías…</p>
+        : visible.length === 0 ? <p>Sin geometrías guardadas</p>
+        : visible.map((item) => {
+          const geometry = asDraftGeometry(item);
+          const Icon = geometryIcons[geometry.type];
+          return <label className="issue-selector-row" key={item.id}>
+            <input type="checkbox" checked={selected.has(draftGeometryKey(geometry))} disabled={busy} onChange={() => onToggle(geometry)} />
+            <Icon size={16} aria-hidden="true" />
+            <span>{item.name}</span>
+            <small>{geometryLabels[geometry.type]}</small>
+          </label>;
+        })}
+    </div>}
+  </section>;
+}
+
+type IssueDraftSelectorProps = {
+  draftId: string | null;
+  projects: GISProject[];
+  projectStatus: { loading: boolean; error: string | null };
+  onRefreshProjects: () => void;
+  onClose: () => void;
+  onVisitProject: (id: string) => void;
+  onReturnToDss: (id: string) => void;
+};
+
+export function IssueDraftSelector({
+  draftId, projects, projectStatus, onRefreshProjects, onClose, onVisitProject, onReturnToDss,
+}: IssueDraftSelectorProps) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const abort = useRef<AbortController | null>(null);
+  const remote = useRef<SharedIssueDraft | null>(null);
+  const pending = useRef<{ selection: DraftSelection; operationId: string } | null>(null);
+  const writing = useRef(false);
+  const [draft, setDraft] = useState<SharedIssueDraft | null>(null);
+  const [selection, setSelection] = useState<DraftSelection>({ step: 0, alternatives: [], criteria: [] });
+  const [problems, setProblems] = useState<SelectionProblem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [conflict, setConflict] = useState(false);
+  const [query, setQuery] = useState("");
+  const alternatives = selection.alternatives ?? [];
+  const selected = new Set(alternatives.map(draftGeometryKey));
+  const projectNames = new Map(projects.map((project) => [project.id, project.name]));
+  const step = selection.step ?? 0;
+
+  const reload = useCallback(async (signal: AbortSignal) => {
+    setLoading(true);
+    setError("");
+    setConflict(false);
+    try {
+      const current = draftId ? await getSharedIssueDraft(draftId, signal) : await getActiveIssueDraft(signal);
+      if (current && current.state !== "active") throw new Error("Este borrador ya no está disponible.");
+      if (signal.aborted) return;
+      pending.current = null;
+      remote.current = current;
+      setDraft(current);
+      setSelection(current?.gis ?? { step: 0, alternatives: [], criteria: [] });
+      setProblems(await inspectSelection(current?.gis.alternatives ?? [], signal));
+    } catch (reason) {
+      if (!signal.aborted) setError(reason instanceof Error ? reason.message : "No se pudo cargar el borrador.");
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
+  }, [draftId]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    abort.current = controller;
+    dialog.current?.showModal();
+    void reload(controller.signal);
+    return () => controller.abort();
+  }, [reload]);
+
+  const save = async (next: DraftSelection) => {
+    if (writing.current || conflict || !abort.current) return false;
+    const { signal } = abort.current;
+    writing.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const operation = pending.current ?? { selection: next, operationId: crypto.randomUUID() };
+      pending.current = operation;
+      if (!remote.current) {
+        const started = await startSharedIssueDraft(signal);
+        if (started.version !== 1 || Object.keys(started.gis).length) {
+          throw new IssueDraftApiError("Ya hay un borrador activo. Recupera la versión guardada para continuar.", 409, "DRAFT_CONFLICT");
+        }
+        remote.current = started;
+      }
+      const updated = await saveSharedIssueSelection(remote.current, operation.selection, operation.operationId, signal);
+      pending.current = null;
+      remote.current = updated;
+      if (!signal.aborted) {
+        setDraft(updated);
+        setSelection(updated.gis);
+      }
+      return true;
+    } catch (reason) {
+      if (!signal.aborted) {
+        setConflict(reason instanceof IssueDraftApiError && reason.status === 409);
+        setError(reason instanceof Error ? reason.message : "No se pudo guardar la selección.");
+      }
+      return false;
+    } finally {
+      writing.current = false;
+      if (!signal.aborted) setBusy(false);
+    }
+  };
+
+  const recover = () => {
+    if (abort.current && !writing.current) void reload(abort.current.signal);
+  };
+  const close = () => {
+    if (!writing.current && !pending.current) onClose();
+  };
+  const visit = (id: string) => {
+    if (writing.current || pending.current) return;
+    onVisitProject(id);
+  };
+  const goToSummary = async () => {
+    if (!abort.current || writing.current || selection.alternatives?.length === 0) return;
+    setBusy(true);
+    writing.current = true;
+    try {
+      const found = await inspectSelection(alternatives, abort.current.signal);
+      setProblems(found);
+      if (found.length) return;
+    } catch (reason) {
+      if (!abort.current.signal.aborted) setError(reason instanceof Error ? reason.message : "No se pudieron verificar las geometrías.");
+      return;
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+    await save({ ...selection, step: 2 });
+  };
+  const replace = async ({ previous, replacement }: SelectionProblem) => {
+    const key = draftGeometryKey(previous);
+    const next = alternatives.flatMap((item) => draftGeometryKey(item) !== key ? [item] : replacement ? [replacement] : []);
+    if (await save({ ...selection, alternatives: next })) {
+      setProblems((current) => current.filter((entry) => draftGeometryKey(entry.previous) !== key));
+    }
+  };
+
+  const savePending = Boolean(pending.current);
+  const editBlocked = busy || loading || savePending;
+  return <dialog ref={dialog} className="project-manager-dialog issue-selector" aria-labelledby="issue-selector-title"
+    closedby="none" onCancel={(event) => { event.preventDefault(); close(); }}
+    onClose={(event) => { if (pending.current) event.currentTarget.showModal(); else onClose(); }}>
+    <div className="project-manager-dialog__shell" aria-busy={loading || busy}>
+      <header className="project-manager-dialog__header">
+        <h2 id="issue-selector-title">{draft || draftId ? "Continuar creación del Issue" : "Crear Issue"}</h2>
+        <Button size="icon" variant="ghost" onClick={close} disabled={busy || savePending} aria-label="Cerrar preparación"><X size={18} /></Button>
+      </header>
+      <div className="issue-selector-body">
+        <div className="issue-selector-heading">
+          <h3>{step === 2 ? "Resumen" : "Alternativas"}</h3>
+          <span className="issue-selector-count" aria-live="polite">{alternatives.length} seleccionadas</span>
+        </div>
+        {(error || projectStatus.error) && <div className="project-manager-message project-manager-message--error" role="alert">
+          <AlertTriangle size={16} /> {error || projectStatus.error}
+          {savePending && !conflict && <Button variant="ghost" size="small" disabled={busy || loading} onClick={recover}>Recuperar guardado</Button>}
+          {error ? <Button variant="ghost" size="small" disabled={busy || loading} onClick={() => {
+            if (pending.current && !conflict) void save(pending.current.selection);
+            else recover();
+          }}>{conflict ? "Recuperar borrador" : "Reintentar"}</Button> :
+            <Button variant="ghost" size="small" onClick={onRefreshProjects}>Actualizar proyectos</Button>}
+        </div>}
+        {problems.length > 0 && <ul className="issue-selector-problems" aria-label="Geometrías que requieren revisión">
+          {problems.map((problem) => <li key={draftGeometryKey(problem.previous)}>
+            <span>{problem.previous.name} · {projectNames.get(problem.previous.projectId) ?? "Proyecto no disponible"} · {problem.replacement ? "Cambió" : "No disponible"}</span>
+            <Button variant="outline" size="small" disabled={editBlocked} onClick={() => { void replace(problem); }}>
+              {problem.replacement ? "Usar versión actual" : "Quitar"}
+            </Button>
+          </li>)}
+        </ul>}
+        {loading || projectStatus.loading ? <p role="status">Cargando…</p> : step === 2 ? <ol className="issue-selector-summary">
+          {alternatives.map((item) => <li key={draftGeometryKey(item)}>{item.name} <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"}</small></li>)}
+        </ol> : <>
+          <input type="search" aria-label="Buscar proyectos o geometrías" placeholder="Buscar proyectos o geometrías…" value={query} onChange={(event) => setQuery(event.target.value)} />
+          {projects.length === 0 && !projectStatus.error && <p>No hay proyectos disponibles.</p>}
+          <div className="issue-selector-tree">
+            {projects.map((project) => <ProjectFolder key={project.id} project={project} query={query.trim().toLocaleLowerCase("es")} selected={selected}
+              busy={editBlocked} onVisit={visit} onToggle={(item) => {
+                if (alternatives.length >= 200 && !selected.has(draftGeometryKey(item))) {
+                  setError("Puedes seleccionar hasta 200 geometrías.");
+                  return;
+                }
+                void save({ ...selection, alternatives: toggleDraftGeometry(alternatives, item) });
+              }} />)}
+          </div>
+        </>}
+      </div>
+      <footer className="project-manager-dialog__footer">
+        {step === 2 ? <>
+          <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 0 }); }}>Atrás</Button>
+          <Button size="small" disabled={editBlocked || problems.length > 0 || !draft} onClick={() => { if (draft) onReturnToDss(draft.id); }}>Abrir borrador en DSS</Button>
+        </> : <>
+          <Button size="small" variant="outline" disabled={busy || savePending} onClick={close}>Cerrar</Button>
+          <Button size="small" disabled={editBlocked || !alternatives.length || problems.length > 0} onClick={() => { void goToSummary(); }}>Continuar</Button>
+        </>}
+      </footer>
+    </div>
+  </dialog>;
+}

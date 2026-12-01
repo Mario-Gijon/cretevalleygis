@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { AlertTriangle, Check, Clock3, FolderOpen, LoaderCircle, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { AlertTriangle, Check, Clock3, FilePlus2, FolderOpen, LoaderCircle, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PersistenceApiError, type GISProject, type ProjectPatch } from "@/lib/projects-api";
 
@@ -27,6 +27,8 @@ type ProjectManagerDialogProps = {
   canDeleteActive: boolean;
   closeBlocked?: boolean;
   required?: boolean;
+  onPrepareIssue?: () => void;
+  continueDraft?: boolean;
 };
 
 function displayDate(value: string): string {
@@ -47,7 +49,7 @@ function patchMatches(project: GISProject, patch: ProjectPatch): boolean {
 
 export function ProjectManagerDialog({
   projects, activeProjectId, open, loading, error, creating, createError = null, uncertainCreateName = null, onRetryUncertainCreate, onConfirmAction, onClose, onRefresh, onCreate,
-  onUpdate, onGet, onDelete, onOpen, onObserved, onMissing, canDeleteActive, closeBlocked = false, required = false,
+  onUpdate, onGet, onDelete, onOpen, onObserved, onMissing, canDeleteActive, closeBlocked = false, required = false, onPrepareIssue, continueDraft = false,
 }: ProjectManagerDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
@@ -307,6 +309,9 @@ export function ProjectManagerDialog({
           </label>
           <Button variant="outline" size="small" disabled={loading || working} onClick={() => { void onRefresh(); }}><RefreshCw size={14} /> Actualizar</Button>
           <Button size="small" disabled={loading || working} onClick={startCreate}><Plus size={14} /> Nuevo proyecto</Button>
+          {onPrepareIssue && <Button variant="outline" size="small" disabled={working || closeBlocked} onClick={onPrepareIssue}>
+            <FilePlus2 size={14} /> {continueDraft ? "Continuar creación del Issue" : "Crear Issue"}
+          </Button>}
         </div>
 
         {(error || formError || (formMode === "create" && createError)) && <p className="project-manager-message project-manager-message--error" role="alert"><AlertTriangle size={15} /> {formError ?? (formMode === "create" ? createError : null) ?? error}</p>}

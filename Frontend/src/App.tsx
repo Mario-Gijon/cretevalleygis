@@ -33,6 +33,7 @@ import {
 import { DrawnElementsList } from "@/components/DrawnElementsList";
 import { DssIssueAlternativesPanel } from "@/components/DssIssueAlternativesPanel";
 import { GeometryDetails } from "@/components/GeometryDetails";
+import { IssueDraftSelector } from "@/components/IssueDraftSelector";
 import { ProjectManagerDialog } from "@/components/ProjectManagerDialog";
 import { GeometryPersistenceActions } from "@/components/GeometryPersistenceActions";
 import { ProjectSwitchDialog } from "@/components/ProjectSwitchDialog";
@@ -293,6 +294,7 @@ export default function App() {
   const integrationLeavingRef = useRef(false);
   const [geometryOperationsOpen, setGeometryOperationsOpen] = useState(false);
   const [projectLoadBusy, setProjectLoadBusy] = useState(false);
+  const [issueSelectorOpen, setIssueSelectorOpen] = useState(false);
   const [projectManagerOpen, setProjectManagerOpen] = useState(() => !dssIssueId);
   const [workspaceFitMessage, setWorkspaceFitMessage] = useState<string | null>(null);
   const [projectActionError, setProjectActionError] = useState<string | null>(null);
@@ -1636,6 +1638,27 @@ export default function App() {
     viewMode,
   ]);
 
+  const returnFromIssuePreparation = async (id: string) => {
+    if (!dssReturnUrl) return;
+    if (drawingTools.drawingInProgress || comparisonHasUnsaved || projectLoadBusy || comparisonWriteBusy
+      || geometryPersistence.hasInFlightOperations || (projectCatalog.activeProjectId
+        && geometryPersistence.hasPendingFor(drawingTools.elements, projectCatalog.activeProjectId))) {
+      setIssueSelectorOpen(false);
+      setProjectManagerOpen(false);
+      const confirmed = await requestConfirmation("Hay cambios GIS pendientes en el proyecto activo.", {
+        title: "Salir del proyecto", confirmLabel: "Salir sin guardar",
+      });
+      if (!confirmed) {
+        setIssueSelectorOpen(true);
+        return;
+      }
+    }
+    const destination = new URL(dssReturnUrl);
+    destination.searchParams.set("draft", id);
+    integrationLeavingRef.current = true;
+    window.location.assign(destination);
+  };
+
   const projectRequired = !dssIssueId && !projectCatalog.activeProjectId;
   const activeProjectName = projectCatalog.projects.find((project) => project.id === projectCatalog.activeProjectId)?.name;
 
@@ -1708,6 +1731,11 @@ export default function App() {
                 setProjectManagerOpen(true);
                 void projectCatalog.refresh();
               }}>Gestionar proyectos</button>}
+              {!dssIssueId && <button role="menuitem" type="button" onClick={(event) => {
+                const menu = event.currentTarget.closest("details");
+                if (menu) menu.open = false;
+                setIssueSelectorOpen(true);
+              }}>{draftId ? "Continuar creación del Issue" : "Crear Issue"}</button>}
               {dssIntegrationState
                 ? <button role="menuitem" type="button" onClick={() => { void returnToDssWithoutImport(); }}>Volver al DSS sin importar</button>
                 : !dssIssueId && <a role="menuitem" href={sharedDraftReturnUrl?.toString() ?? dssReturnUrl}>{draftId ? "Continuar en DSS" : "Ir al DSS"}</a>}
@@ -2310,8 +2338,23 @@ export default function App() {
           </div>
         </section>
       </div>}
+      {issueSelectorOpen && <IssueDraftSelector
+        draftId={draftId}
+        projects={projectCatalog.projects}
+        projectStatus={{ loading: projectCatalog.loading, error: projectCatalog.error }}
+        onRefreshProjects={() => { void projectCatalog.refresh(); }}
+        onClose={() => setIssueSelectorOpen(false)}
+        onVisitProject={(id) => {
+          setIssueSelectorOpen(false);
+          setProjectManagerOpen(false);
+          requestProjectSelection(id);
+        }}
+        onReturnToDss={(id) => { void returnFromIssuePreparation(id); }}
+      />}
       <ProjectManagerDialog
-        open={projectManagerOpen || projectRequired}
+        open={!issueSelectorOpen && (projectManagerOpen || projectRequired)}
+        onPrepareIssue={!dssIssueId ? () => setIssueSelectorOpen(true) : undefined}
+        continueDraft={Boolean(draftId)}
         required={projectRequired}
         projects={projectCatalog.projects}
         activeProjectId={projectCatalog.activeProjectId}
