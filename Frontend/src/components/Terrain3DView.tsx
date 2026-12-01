@@ -14,6 +14,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import { OPEN_FREE_MAP_STYLES, type OpenFreeMapId } from "@/lib/base-maps";
 import {
   HIGH_RESOLUTION_IMAGERY,
+  highResolutionImageryLoadStatus,
   type HighResolutionImagerySourceId,
   type HighResolutionImageryStatus,
   type SatelliteImageryStatus,
@@ -722,7 +723,7 @@ export default function Terrain3DView({
       }
       if (sourceId === HIGH_RES_SOURCE_ID) {
         highResolutionHadError = true;
-        highResolutionStatusRef.current(highResolutionLoadedOnce ? "partial" : "error");
+        highResolutionStatusRef.current(highResolutionImageryLoadStatus(highResolutionLoadedOnce, highResolutionHadError));
         return;
       }
       if (sourceId === TERRAIN_SOURCE_ID || /webgl|context/i.test(message)) {
@@ -737,7 +738,7 @@ export default function Terrain3DView({
       }
       if (event.sourceId === HIGH_RES_SOURCE_ID && highResolutionVisibleRef.current) {
         highResolutionLoadedOnce = true;
-        highResolutionStatusRef.current(highResolutionHadError ? "partial" : "available");
+        highResolutionStatusRef.current(highResolutionImageryLoadStatus(highResolutionLoadedOnce, highResolutionHadError));
       }
     };
     const handleContextLost = (event: Event) => {

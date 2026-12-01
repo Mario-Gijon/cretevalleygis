@@ -82,6 +82,13 @@ export const HIGH_RESOLUTION_IMAGERY = {
 export type HighResolutionImageryMode = "automatic" | "sentinel2024" | "pnoa";
 export type HighResolutionImagerySourceId = keyof typeof HIGH_RESOLUTION_IMAGERY;
 export type HighResolutionImageryStatus = "disabled" | "loading" | "available" | "partial" | "no-coverage" | "error";
+export type HighResolutionImageryLoadStatus = "available" | "partial" | "error";
+
+export function highResolutionImageryLoadStatus(loadedAny: boolean, hadError: boolean): HighResolutionImageryLoadStatus {
+  if (!loadedAny) return "error";
+  return hadError ? "partial" : "available";
+}
+
 export const PNOA_MIN_ZOOM = 13;
 
 export function highResolutionImageryResolution(

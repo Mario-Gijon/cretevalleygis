@@ -39,6 +39,7 @@ import {
   BASE_MAP_WMS_LAYERS,
   GEOGRAPHIC_OVERLAYS,
   HIGH_RESOLUTION_IMAGERY,
+  highResolutionImageryLoadStatus,
   type CartographicLayerId,
   type HighResolutionImagerySourceId,
   type HighResolutionImageryStatus,
@@ -1236,7 +1237,7 @@ export default function MapView({
         layers.highResolutionImagery = pending;
         layers.highResolutionImageryPending = oldPrimary;
         onHighResolutionImageryDisplayedSourceChange(highResolutionImagerySource);
-        onHighResolutionImageryStatusChange(hadError ? "partial" : "available");
+        onHighResolutionImageryStatusChange(highResolutionImageryLoadStatus(loadedAny, hadError));
       }, 120);
     };
     const onStart = () => {
