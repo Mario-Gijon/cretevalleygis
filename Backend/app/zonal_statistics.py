@@ -30,6 +30,14 @@ FLAT_SLOPE_THRESHOLD_PERCENT = 1e-6
 
 gdal.UseExceptions()
 
+MAX_ANALYSIS_GEOMETRY_VERTICES = 50_000
+
+
+def _vertex_count(geometry: ogr.Geometry) -> int:
+    if geometry.GetGeometryCount():
+        return sum(_vertex_count(geometry.GetGeometryRef(index)) for index in range(geometry.GetGeometryCount()))
+    return int(geometry.GetPointCount())
+
 
 def _make_wgs84_geometry(geojson_geometry: dict[str, Any]) -> ogr.Geometry:
     if not isinstance(geojson_geometry, dict):
@@ -41,10 +49,14 @@ def _make_wgs84_geometry(geojson_geometry: dict[str, Any]) -> ogr.Geometry:
         geometry = ogr.CreateGeometryFromJson(json.dumps(geojson_geometry, allow_nan=False))
     except (TypeError, ValueError, RuntimeError) as error:
         raise ValueError("geometry is not valid GeoJSON") from error
-    if geometry is None or geometry.IsEmpty():
+    if geometry is None:
         raise ValueError("geometry is empty or invalid")
     if geometry.GetGeometryName().upper() not in {"POLYGON", "MULTIPOLYGON"}:
         raise ValueError("geometry type must be Polygon or MultiPolygon")
+    if _vertex_count(geometry) > MAX_ANALYSIS_GEOMETRY_VERTICES:
+        raise ValueError(f"geometry exceeds the {MAX_ANALYSIS_GEOMETRY_VERTICES:,}-vertex analysis limit")
+    if geometry.IsEmpty():
+        raise ValueError("geometry is empty or invalid")
     envelope = geometry.GetEnvelope()
     min_x, max_x, min_y, max_y = envelope
     if not all(math.isfinite(value) for value in envelope):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 import copy
@@ -392,6 +393,8 @@ class TerrainJob:
     job_id: str
     area_name: str
     bbox_wgs84: tuple[float, float, float, float]
+    cache_id: str | None = None
+    owner_user_id: str | None = None
     status: str = "queued"
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     started_at: str | None = None
@@ -435,6 +438,7 @@ class TerrainAnalysisJob:
 
 
 jobs: dict[str, TerrainJob] = {}
+user_terrain_jobs: OrderedDict[str, TerrainJob] = OrderedDict()
 analysis_jobs: dict[str, TerrainAnalysisJob] = {}
 jobs_lock = threading.Lock()
 analysis_manifest_locks_guard = threading.Lock()
@@ -442,12 +446,13 @@ analysis_manifest_locks: dict[str, threading.RLock] = {}
 terrain_model_lock = threading.Lock()
 active_job_id: str | None = None
 executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="terrain-preparation")
+MAX_USER_TERRAIN_JOB_HANDLES = 1024
 
 logger = logging.getLogger("cretevalleygis.analysis")
 
 
-class ProjectRequestBodyLimit:
-    """Bound request buffering for persistence endpoints before JSON parsing."""
+class ApiRequestBodyLimit:
+    """Bound request buffering for GIS API mutations before JSON parsing."""
 
     def __init__(self, app, maximum_bytes: int = 8 * 1024 * 1024):
         self.app = app
@@ -456,7 +461,7 @@ class ProjectRequestBodyLimit:
     async def __call__(self, scope, receive, send):
         if (
             scope.get("type") != "http"
-            or not scope.get("path", "").startswith("/api/projects")
+            or not scope.get("path", "").startswith("/api/")
             or scope.get("method") not in {"POST", "PATCH", "PUT"}
         ):
             await self.app(scope, receive, send)
@@ -468,7 +473,7 @@ class ProjectRequestBodyLimit:
             try:
                 if int(raw_length) > self.maximum_bytes:
                     await JSONResponse(
-                        {"detail": "Request body exceeds the 8 MiB persistence API limit."},
+                        {"detail": "Request body exceeds the 8 MiB GIS API limit."},
                         status_code=413,
                     )(scope, receive, send)
                     return
@@ -488,7 +493,7 @@ class ProjectRequestBodyLimit:
             size += len(chunk)
             if size > self.maximum_bytes:
                 await JSONResponse(
-                    {"detail": "Request body exceeds the 8 MiB persistence API limit."},
+                    {"detail": "Request body exceeds the 8 MiB GIS API limit."},
                     status_code=413,
                 )(scope, receive, send)
                 return
@@ -540,7 +545,7 @@ app.include_router(analysis_persistence_router)
 app.include_router(objective_comparisons_router)
 app.include_router(issue_preparation_router)
 app.include_router(dss_issue_view_router)
-app.add_middleware(ProjectRequestBodyLimit)
+app.add_middleware(ApiRequestBodyLimit)
 
 
 @app.exception_handler(DatabaseUnavailable)
@@ -553,10 +558,14 @@ async def database_unavailable_handler(_: Request, __: DatabaseUnavailable) -> J
 
 @app.exception_handler(RequestValidationError)
 async def request_validation_handler(request: Request, error: RequestValidationError) -> JSONResponse:
-    if request.url.path.startswith("/api/projects"):
+    if request.url.path.startswith("/api/projects") or request.url.path in {
+        "/api/analysis/jobs",
+        "/api/geometry/buffer",
+        "/api/geometry/overlay",
+    }:
         # Do not echo submitted geometry fragments or parser internals.
         return JSONResponse(
-            {"detail": "Request body or parameters are invalid for the project API."},
+            {"detail": "Request body or parameters are invalid for this GIS operation."},
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
         )
     return await request_validation_exception_handler(request, error)
@@ -573,6 +582,60 @@ def request_id_for(area_name: str, bbox_wgs84: tuple[float, float, float, float]
 
 def request_id(request: TerrainPreparationRequest) -> str:
     return request_id_for(request.area_name, request.bbox_wgs84)
+
+
+def user_terrain_job_id(owner_user_id: str, cache_id: str) -> str:
+    identity = f"terrain-job:{owner_user_id}:{cache_id}".encode("utf-8")
+    return hashlib.sha256(identity).hexdigest()[:32]
+
+
+def remember_user_terrain_job(job: TerrainJob) -> None:
+    if job.owner_user_id is None:
+        return
+    user_terrain_jobs[job.job_id] = job
+    user_terrain_jobs.move_to_end(job.job_id)
+    while len(user_terrain_jobs) > MAX_USER_TERRAIN_JOB_HANDLES:
+        expired_id = next(
+            (
+                candidate_id for candidate_id, candidate in user_terrain_jobs.items()
+                if candidate.status in {"completed", "failed"} and candidate_id != active_job_id
+            ),
+            None,
+        )
+        if expired_id is None:
+            break
+        del user_terrain_jobs[expired_id]
+
+
+def user_job_from_cache(
+    cached: TerrainJob,
+    request: TerrainPreparationRequest,
+    owner_user_id: str,
+) -> TerrainJob:
+    cache_id = cached.cache_id or cached.job_id
+    job = copy.deepcopy(cached)
+    job.job_id = user_terrain_job_id(owner_user_id, cache_id)
+    job.cache_id = cache_id
+    job.owner_user_id = owner_user_id
+    job.area_name = request.area_name
+    job.bbox_wgs84 = request.bbox_wgs84
+    now = datetime.now(timezone.utc).isoformat()
+    job.created_at = now
+    job.started_at = None
+    job.completed_at = now
+    job.reused = True
+    job.error = None
+    job.derivatives_started_at = None
+    job.derivatives_completed_at = now if derivatives_are_ready(job.result) else None
+    job.derivatives_error = None
+    job.derivatives_status = "completed" if derivatives_are_ready(job.result) else "idle"
+    if isinstance(job.result, dict):
+        coverage = job.result.get("coverage")
+        if isinstance(coverage, dict):
+            coverage["area_name"] = request.area_name
+            coverage["extent_wgs84"] = list(request.bbox_wgs84)
+        job.result.setdefault("preparation", {})["reused"] = True
+    return job
 
 
 def region_directory(job_id: str) -> Path:
@@ -700,6 +763,59 @@ def job_response(job: TerrainJob) -> dict[str, Any]:
     return body
 
 
+def owned_terrain_job(request: Request, job_id: str) -> TerrainJob:
+    principal = current_principal(request)
+    if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="terrain job not found")
+    with jobs_lock:
+        job = user_terrain_jobs.get(job_id)
+        if job is None or job.owner_user_id != principal.user_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="terrain job not found")
+        user_terrain_jobs.move_to_end(job_id)
+        return job
+
+
+def sync_user_job_derivatives(job: TerrainJob) -> None:
+    if job.status != "completed" or job.derivatives_status in {"queued", "running"} or not job.cache_id:
+        return
+    cached = load_persisted_job(job.cache_id)
+    if cached is None or not derivatives_are_ready(cached.result):
+        return
+    with jobs_lock:
+        current = user_terrain_jobs.get(job.job_id)
+        if current is not job or current.derivatives_status in {"queued", "running"}:
+            return
+        result = copy.deepcopy(cached.result)
+        coverage = result.get("coverage")
+        if isinstance(coverage, dict):
+            coverage["area_name"] = current.area_name
+            coverage["extent_wgs84"] = list(current.bbox_wgs84)
+        preparation = result.setdefault("preparation", {})
+        preparation["reused"] = True
+        preparation["derivatives_reused"] = True
+        result["derivatives"]["reused"] = True
+        current.result = result
+        current.derivatives_status = "completed"
+        current.derivatives_completed_at = datetime.now(timezone.utc).isoformat()
+        current.derivatives_error = None
+
+
+def sync_internal_terrain_cache(job: TerrainJob) -> None:
+    """Keep the shared analysis cache aligned when a user handle updates its public DEM cache."""
+    cache_id = job.cache_id or job.job_id
+    shared = jobs.get(cache_id)
+    if shared is None or shared is job:
+        return
+    shared.result = copy.deepcopy(job.result)
+    shared.status = job.status
+    shared.completed_at = job.completed_at
+    shared.reused = job.reused
+    shared.derivatives_status = job.derivatives_status
+    shared.derivatives_started_at = job.derivatives_started_at
+    shared.derivatives_completed_at = job.derivatives_completed_at
+    shared.derivatives_error = job.derivatives_error
+
+
 def load_persisted_job(job_id: str) -> TerrainJob | None:
     if not re.fullmatch(r"[0-9a-f]{16}", job_id):
         return None
@@ -722,6 +838,7 @@ def load_persisted_job(job_id: str) -> TerrainJob | None:
             job_id=job_id,
             area_name=area_name,
             bbox_wgs84=bbox,
+            cache_id=job_id,
             status="completed",
             created_at=saved.get("created_at", datetime.now(timezone.utc).isoformat()),
             completed_at=saved.get("completed_at", datetime.now(timezone.utc).isoformat()),
@@ -734,12 +851,13 @@ def load_persisted_job(job_id: str) -> TerrainJob | None:
 
 
 def write_persisted_job(job: TerrainJob) -> None:
-    path = persist_path(job.job_id)
+    cache_id = job.cache_id or job.job_id
+    path = persist_path(cache_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(
         json.dumps({
-            "job_id": job.job_id,
+            "job_id": cache_id,
             "created_at": job.created_at,
             "completed_at": job.completed_at,
             "result": job.result,
@@ -755,7 +873,8 @@ def execute_job(job: TerrainJob) -> None:
         job.status = "running"
         job.started_at = datetime.now(timezone.utc).isoformat()
 
-    project_path = region_directory(job.job_id) / "terrain.qgs"
+    cache_id = job.cache_id or job.job_id
+    project_path = region_directory(cache_id) / "terrain.qgs"
     command = [
         "/usr/bin/python3",
         str(SCRIPT_PATH),
@@ -796,6 +915,7 @@ def execute_job(job: TerrainJob) -> None:
             job.status = "completed"
             job.completed_at = datetime.now(timezone.utc).isoformat()
             write_persisted_job(job)
+            sync_internal_terrain_cache(job)
     except subprocess.TimeoutExpired:
         with jobs_lock:
             job.status = "failed"
@@ -870,6 +990,7 @@ def refresh_cached_job_style(job: TerrainJob) -> None:
             job.reused = True
             job.completed_at = datetime.now(timezone.utc).isoformat()
             write_persisted_job(job)
+            sync_internal_terrain_cache(job)
     except subprocess.TimeoutExpired:
         with jobs_lock:
             job.status = "failed"
@@ -965,6 +1086,7 @@ def execute_derivative_job(job: TerrainJob) -> None:
             job.derivatives_completed_at = datetime.now(timezone.utc).isoformat()
             job.derivatives_error = None
             write_persisted_job(job)
+            sync_internal_terrain_cache(job)
     except subprocess.TimeoutExpired:
         with jobs_lock:
             job.derivatives_status = "failed"
@@ -974,12 +1096,14 @@ def execute_derivative_job(job: TerrainJob) -> None:
                 "The prepared elevation and hillshade remain available."
             )
             write_persisted_job(job)
+            sync_internal_terrain_cache(job)
     except Exception as error:  # Preserve the completed base terrain on derivative failures.
         with jobs_lock:
             job.derivatives_status = "failed"
             job.derivatives_completed_at = datetime.now(timezone.utc).isoformat()
             job.derivatives_error = f"{str(error)[:2800]} The prepared elevation and hillshade remain available."
             write_persisted_job(job)
+            sync_internal_terrain_cache(job)
     finally:
         with jobs_lock:
             if active_job_id == job.job_id:
@@ -1632,11 +1756,13 @@ def create_geometry_overlay_endpoint(request: GeometryOverlayRequest) -> dict[st
 
 
 @app.post("/api/terrain/jobs")
-def create_terrain_job(request: TerrainPreparationRequest) -> JSONResponse:
+def create_terrain_job(payload: TerrainPreparationRequest, request: Request) -> JSONResponse:
     global active_job_id
-    job_id = request_id(request)
+    principal = current_principal(request)
+    cache_id = request_id(payload)
+    job_id = user_terrain_job_id(principal.user_id, cache_id)
     with jobs_lock:
-        existing = jobs.get(job_id)
+        existing = user_terrain_jobs.get(job_id)
         if existing is not None:
             if existing.status != "failed":
                 if existing.status == "completed":
@@ -1647,61 +1773,73 @@ def create_terrain_job(request: TerrainPreparationRequest) -> JSONResponse:
                     status_code=status.HTTP_200_OK if existing.status == "completed" else status.HTTP_202_ACCEPTED,
                     content=job_response(existing),
                 )
-            del jobs[job_id]
+            del user_terrain_jobs[job_id]
 
-        persisted = load_persisted_job(job_id)
-        if persisted is not None:
-            jobs[job_id] = persisted
-            style = persisted.result["coverage"].get("elevation_style") if persisted.result else None
+        shared = jobs.get(cache_id)
+        if shared is not None and shared.status in {"queued", "running"}:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"message": "Another terrain preparation or analysis is currently running."},
+            )
+        if shared is not None and shared.status == "failed":
+            del jobs[cache_id]
+            shared = None
+        cached = copy.deepcopy(shared) if shared and shared.status == "completed" and result_is_ready(shared.result) else None
+        if cached is None:
+            cached = load_persisted_job(cache_id)
+        if cached is not None:
+            job = user_job_from_cache(cached, payload, principal.user_id)
+            style = job.result["coverage"].get("elevation_style") if job.result else None
             if isinstance(style, dict) and style.get("version") == REGIONAL_ELEVATION_STYLE_VERSION:
-                return JSONResponse(status_code=status.HTTP_200_OK, content=job_response(persisted))
+                remember_user_terrain_job(job)
+                return JSONResponse(status_code=status.HTTP_200_OK, content=job_response(job))
             if active_job_id is not None:
-                del jobs[job_id]
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
-                    detail={"message": "Only one terrain preparation can run at a time.", "active_job_id": active_job_id},
+                    detail={"message": "Another terrain preparation or analysis is currently running."},
                 )
             if not STYLE_REFRESH_SCRIPT_PATH.is_file():
-                del jobs[job_id]
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail="regional terrain style refresh script is unavailable",
                 )
-            persisted.status = "queued"
-            persisted.started_at = None
-            persisted.completed_at = None
-            persisted.error = None
+            job.status = "queued"
+            job.started_at = None
+            job.completed_at = None
+            job.error = None
+            remember_user_terrain_job(job)
             active_job_id = job_id
-            executor.submit(refresh_cached_job_style, persisted)
-            return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=job_response(persisted))
+            executor.submit(refresh_cached_job_style, job)
+            return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=job_response(job))
 
         if active_job_id is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail={"message": "Only one terrain preparation can run at a time.", "active_job_id": active_job_id},
+                detail={"message": "Another terrain preparation or analysis is currently running."},
             )
 
         if not SCRIPT_PATH.is_file():
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="terrain preparation script is unavailable")
-        job = TerrainJob(job_id=job_id, area_name=request.area_name, bbox_wgs84=request.bbox_wgs84)
-        jobs[job_id] = job
+        job = TerrainJob(
+            job_id=job_id,
+            area_name=payload.area_name,
+            bbox_wgs84=payload.bbox_wgs84,
+            cache_id=cache_id,
+            owner_user_id=principal.user_id,
+        )
+        remember_user_terrain_job(job)
         active_job_id = job_id
         executor.submit(execute_job, job)
         return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=job_response(job))
 
 
 @app.post("/api/terrain/jobs/{job_id}/derivatives")
-def create_terrain_derivatives_job(job_id: str) -> JSONResponse:
+def create_terrain_derivatives_job(job_id: str, request: Request) -> JSONResponse:
     """Generate slope/aspect from an existing region's stored elevation raster."""
     global active_job_id
+    job = owned_terrain_job(request, job_id)
+    sync_user_job_derivatives(job)
     with jobs_lock:
-        job = jobs.get(job_id)
-        if job is None:
-            job = load_persisted_job(job_id)
-            if job is not None:
-                jobs[job_id] = job
-        if job is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="terrain job not found")
         if job.status != "completed" or not result_is_ready(job.result):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
@@ -1719,7 +1857,7 @@ def create_terrain_derivatives_job(job_id: str) -> JSONResponse:
         if active_job_id is not None:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail={"message": "Only one terrain processing job can run at a time.", "active_job_id": active_job_id},
+                detail={"message": "Another terrain preparation or analysis is currently running."},
             )
         if not SCRIPT_PATH.is_file():
             raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="terrain processing script is unavailable")
@@ -1734,28 +1872,18 @@ def create_terrain_derivatives_job(job_id: str) -> JSONResponse:
 
 
 @app.get("/api/terrain/jobs/{job_id}")
-def get_terrain_job(job_id: str) -> dict[str, Any]:
+def get_terrain_job(job_id: str, request: Request) -> dict[str, Any]:
+    job = owned_terrain_job(request, job_id)
+    sync_user_job_derivatives(job)
     with jobs_lock:
-        job = jobs.get(job_id)
-        if job is None:
-            job = load_persisted_job(job_id)
-            if job is not None:
-                jobs[job_id] = job
-        if job is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="terrain job not found")
         return job_response(job)
 
 
 @app.get("/api/terrain/jobs/{job_id}/result")
-def get_terrain_job_result(job_id: str) -> dict[str, Any]:
+def get_terrain_job_result(job_id: str, request: Request) -> dict[str, Any]:
+    job = owned_terrain_job(request, job_id)
+    sync_user_job_derivatives(job)
     with jobs_lock:
-        job = jobs.get(job_id)
-        if job is None:
-            job = load_persisted_job(job_id)
-            if job is not None:
-                jobs[job_id] = job
-        if job is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="terrain job not found")
         if job.status in {"queued", "running"}:
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="terrain job is still running")
         if job.status == "failed":
