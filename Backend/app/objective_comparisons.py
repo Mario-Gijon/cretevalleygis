@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from typing import Any
 from uuid import UUID, uuid4
@@ -211,12 +212,17 @@ def _quality(variable: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     return {
         "valid_coverage_percent": quality.get("valid_coverage_percent"),
+        "valid_pixel_fraction_of_included_percent": quality.get("valid_pixel_fraction_of_included_percent"),
         "valid_pixel_count": quality.get("valid_pixel_count"),
         "included_pixel_count": quality.get("included_pixel_count"),
         "valid_surface_area_m2": quality.get("valid_surface_area_m2"),
+        "raster_footprint_coverage_percent": quality.get("raster_footprint_coverage_percent"),
         "resolution_m": quality.get("resolution_m"),
         "crs": quality.get("crs"),
         "source": quality.get("source"),
+        "source_version": quality.get("source_version"),
+        "source_date": quality.get("source_date"),
+        "nodata": quality.get("nodata"),
         "denominator_pixel_count": (
             distribution.get("denominator_pixel_count") if isinstance(distribution, dict) else None
         ),
@@ -257,6 +263,9 @@ def _cell(
         cell_status = "insufficient_data"
         value = None
         quality = _quality(variable)
+    elif isinstance(variable, dict) and variable.get("status") == "partial_data":
+        cell_status = "partial_data"
+        quality = _quality(variable)
     else:
         cell_status = "available"
         quality = _quality(variable)
@@ -277,6 +286,7 @@ def _cell(
             "analysis_result_fingerprint": analysis["result_fingerprint"].strip(),
             "analysis_schema_version": analysis["analysis_schema_version"],
             "analysis_algorithm_version": analysis["analysis_algorithm_version"],
+            "calculated_at": _iso(analysis.get("calculated_at")),
             "source": analysis["source"],
             "resolution_m": analysis["resolution_m"],
             "crs": analysis["horizontal_crs"],
@@ -293,6 +303,69 @@ def _cell(
         "quality": quality,
         "provenance": provenance,
     }
+
+
+def _resolution_signature(value: Any) -> tuple[float, float] | None:
+    if not isinstance(value, dict):
+        return None
+    x, y = value.get("x"), value.get("y")
+    if (isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x)
+        or isinstance(y, bool) or not isinstance(y, (int, float)) or not math.isfinite(y)):
+        return None
+    return round(float(x), 6), round(float(y), 6)
+
+
+def _mark_cross_alternative_incomparability(
+    alternatives: list[dict[str, Any]], criterion_ids: list[str]
+) -> None:
+    """Prevent automatic evaluation when one criterion mixes known source scales."""
+    compared_fields = {
+        "resolution_m": lambda cell: _resolution_signature((cell.get("quality") or {}).get("resolution_m")),
+        "source": lambda cell: (cell.get("quality") or {}).get("source"),
+        "source_version": lambda cell: (cell.get("quality") or {}).get("source_version"),
+        "source_date": lambda cell: (cell.get("quality") or {}).get("source_date"),
+    }
+    for criterion_id in criterion_ids:
+        definition = CRITERION_BY_ID[criterion_id]
+        if not definition.dependencies:
+            continue
+        cells = [
+            cell
+            for alternative in alternatives
+            for cell in alternative.get("cells", [])
+            if cell.get("criterion_id") == criterion_id
+            and cell.get("status") in {"available", "partial_data"}
+            and isinstance(cell.get("value"), (int, float))
+            and not isinstance(cell.get("value"), bool)
+            and math.isfinite(cell["value"])
+        ]
+        if len(cells) < 2:
+            continue
+        different_fields = []
+        for field, read_value in compared_fields.items():
+            values = [read_value(cell) for cell in cells]
+            known_values = [value for value in values if value is not None]
+            if len(known_values) > 1 and len(set(known_values)) > 1:
+                different_fields.append(field)
+        if not different_fields:
+            continue
+        warning = (
+            "Selected alternatives use different " + ", ".join(different_fields)
+            + "; inspect the source scales before comparing these values automatically."
+        )
+        for cell in cells:
+            cell["status"] = "partial_data"
+            quality = cell.get("quality")
+            if isinstance(quality, dict):
+                quality["comparability"] = {
+                    "status": "different_source_scale",
+                    "different_properties": different_fields,
+                }
+                quality.setdefault("warnings", []).append(warning)
+            provenance = cell.get("provenance")
+            if isinstance(provenance, dict):
+                provenance["comparability"] = "different_source_scale"
+                provenance["warnings"] = [*provenance.get("warnings", []), warning]
 
 
 async def _calculate(
@@ -340,8 +413,9 @@ async def _calculate(
                 for criterion_id in payload.criteria
             ],
         })
+    _mark_cross_alternative_incomparability(alternatives, payload.criteria)
     return {
-        "schema_version": "objective-comparison-1.0",
+        "schema_version": "objective-comparison-1.1",
         "catalog_version": OBJECTIVE_CRITERIA_CATALOG_VERSION,
         "project_id": str(project_id),
         "criteria": [CRITERION_BY_ID[criterion_id].as_dict() for criterion_id in payload.criteria],
@@ -523,12 +597,14 @@ def publication_document(
     analyses: list[dict[str, Any]],
 ) -> dict[str, Any]:
     cells = [cell for alternative in document["alternatives"] for cell in alternative["cells"]]
-    partial_cells = sum(cell.get("value") is None for cell in cells)
+    null_value_count = sum(cell.get("value") is None for cell in cells)
+    partial_value_count = sum(cell.get("status") == "partial_data" for cell in cells)
     completeness = {
         "alternative_count": len(document["alternatives"]),
         "criterion_count": len(document["selection"]["criteria"]),
         "cell_count": len(cells),
-        "null_value_count": partial_cells,
+        "null_value_count": null_value_count,
+        "partial_value_count": partial_value_count,
         "analysis_count": len(analyses),
         "analysis_results_available": sum(item["availability"] == "available" for item in analyses),
         "analysis_results_unavailable": sum(item["availability"] != "available" for item in analyses),
@@ -536,7 +612,7 @@ def publication_document(
         or any(item["availability"] != "available" for item in analyses),
     }
     return {
-        "publication_schema_version": "objective-comparison-publication-1.0",
+        "publication_schema_version": "objective-comparison-publication-1.1",
         "source": source,
         "criteria": _publication_criteria(document),
         "comparison": document,

@@ -1400,7 +1400,7 @@ def analysis_data_status(result: dict[str, Any] | None) -> str | None:
         return None
     if all(state == "no_data" for state in states):
         return "no_valid_data"
-    if any(state == "no_data" for state in states):
+    if any(state in {"no_data", "partial_data"} for state in states):
         return "partial_data"
     return "available"
 

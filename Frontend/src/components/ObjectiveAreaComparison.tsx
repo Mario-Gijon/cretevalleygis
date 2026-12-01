@@ -1335,7 +1335,9 @@ export function ObjectiveAreaComparison({
                     <div className="objective-publication-detail__meta">
                       <strong>{selectedPublication.completeness.partial ? "Publicación parcial" : "Publicación completa"}</strong>
                       <span>{new Date(selectedPublication.created_at).toLocaleString("es-ES")} · comparación v{selectedPublication.source.comparison_version}</span>
-                      <span>{selectedPublication.completeness.null_value_count} valores sin dato · {selectedPublication.analyses.length} resultados analíticos archivados</span>
+                      <span>{selectedPublication.completeness.partial_value_count !== undefined
+                        ? `${selectedPublication.completeness.partial_value_count} mediciones parciales · `
+                        : ""}{selectedPublication.completeness.null_value_count} celdas sin valor · {selectedPublication.analyses.length} resultados analíticos archivados</span>
                       <code>{selectedPublication.id}</code>
                     </div>
                     <div className="objective-publication-table-scroll">

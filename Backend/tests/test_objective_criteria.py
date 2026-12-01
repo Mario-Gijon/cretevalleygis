@@ -5,9 +5,17 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import unittest
+from datetime import datetime, timezone
+from uuid import UUID
 from pydantic import ValidationError
 
-from app.objective_comparisons import ObjectiveComparisonRequest
+from app.objective_comparisons import (
+    ObjectiveAlternative,
+    ObjectiveComparisonRequest,
+    _cell,
+    _mark_cross_alternative_incomparability,
+    publication_document,
+)
 
 from app.objective_criteria import (
     CRITERION_BY_ID,
@@ -70,6 +78,129 @@ class ObjectiveCriteriaTests(unittest.TestCase):
         ]
         self.assertIsNone(criterion_value(CRITERION_BY_ID["aspect-flat-percent"], geometry, result))
         self.assertEqual(result["elevation"]["quality"]["valid_coverage_percent"], 70)
+
+    def test_partial_measurement_keeps_its_value_and_quality_in_the_published_cell(self) -> None:
+        geometry = FIXTURE["geometries"]["polygon_with_hole"]
+        row = {"geometry_object": geometry, "geometry_fingerprint": "a" * 64}
+        analysis = {
+            "id": UUID("11111111-1111-4111-8111-111111111111"),
+            "analysis_job_id": "synthetic-job",
+            "analysis_schema_version": "terrain-zonal-1.1-style-v1",
+            "analysis_algorithm_version": "synthetic-zonal-v1",
+            "source": "Synthetic terrain fixture",
+            "resolution_m": 30,
+            "horizontal_crs": "EPSG:32635",
+            "data_status": "partial_data",
+            "result_fingerprint": "b" * 64,
+            "calculated_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+            "result_payload": {
+                "elevation": {
+                    "status": "partial_data",
+                    "statistics": {"mean": 0},
+                    "quality": {
+                        "valid_pixel_count": 3,
+                        "included_pixel_count": 4,
+                        "valid_coverage_percent": 75,
+                        "raster_footprint_coverage_percent": 100,
+                        "resolution_m": {"x": 30, "y": 30},
+                        "crs": "EPSG:32635",
+                        "source": "Synthetic terrain fixture",
+                        "source_version": "fixture-v1",
+                    },
+                    "warnings": ["One pixel is NoData."],
+                },
+            },
+        }
+
+        cell = _cell(
+            ObjectiveAlternative(
+                geometry_id=UUID("22222222-2222-4222-8222-222222222222"),
+                geometry_revision=1,
+            ),
+            "elevation-mean-m",
+            row,
+            analysis,
+            False,
+        )
+
+        self.assertEqual(cell["status"], "partial_data")
+        self.assertEqual(cell["value"], 0)
+        self.assertEqual(cell["unit"], "m")
+        self.assertEqual(cell["quality"]["valid_pixel_count"], 3)
+        self.assertEqual(cell["provenance"]["calculated_at"], "2026-12-01T00:00:00+00:00")
+
+    def test_different_known_resolutions_require_manual_review(self) -> None:
+        alternatives = [
+            {"cells": [{
+                "criterion_id": "elevation-mean-m", "value": 10.0, "status": "available",
+                "quality": {"resolution_m": {"x": resolution, "y": resolution}, "source": "DEM"},
+                "provenance": {},
+            }]}
+            for resolution in (30, 90)
+        ]
+
+        _mark_cross_alternative_incomparability(alternatives, ["elevation-mean-m"])
+
+        self.assertEqual([item["cells"][0]["status"] for item in alternatives], ["partial_data", "partial_data"])
+        self.assertEqual(
+            alternatives[0]["cells"][0]["quality"]["comparability"],
+            {"status": "different_source_scale", "different_properties": ["resolution_m"]},
+        )
+
+    def test_identical_source_scales_remain_available(self) -> None:
+        alternatives = [
+            {"cells": [{
+                "criterion_id": "elevation-mean-m", "value": 10.0, "status": "available",
+                "quality": {"resolution_m": {"x": 30, "y": 30}, "source": "DEM", "crs": crs},
+                "provenance": {},
+            }]}
+            for crs in ("EPSG:32635", "EPSG:32636")
+        ]
+
+        _mark_cross_alternative_incomparability(alternatives, ["elevation-mean-m"])
+
+        self.assertEqual([item["cells"][0]["status"] for item in alternatives], ["available", "available"])
+
+    def test_different_known_source_dates_require_manual_review(self) -> None:
+        alternatives = [
+            {"cells": [{
+                "criterion_id": "elevation-mean-m", "value": 10.0, "status": "available",
+                "quality": {
+                    "resolution_m": {"x": 30, "y": 30}, "source": "DEM",
+                    "source_date": source_date,
+                },
+                "provenance": {},
+            }]}
+            for source_date in ("2025-01-01", "2026-01-01")
+        ]
+
+        _mark_cross_alternative_incomparability(alternatives, ["elevation-mean-m"])
+
+        self.assertEqual([item["cells"][0]["status"] for item in alternatives], ["partial_data", "partial_data"])
+        self.assertEqual(
+            alternatives[0]["cells"][0]["quality"]["comparability"]["different_properties"],
+            ["source_date"],
+        )
+
+    def test_publication_summary_separates_partial_values_from_empty_cells(self) -> None:
+        geometry_id = UUID("33333333-3333-4333-8333-333333333333")
+        document = {
+            "alternatives": [{
+                "geometry_id": str(geometry_id),
+                "geometry_revision": 1,
+                "cells": [
+                    {"criterion_id": "elevation-mean-m", "value": 0, "status": "partial_data"},
+                    {"criterion_id": "elevation-maximum-m", "value": None, "status": "insufficient_data"},
+                ],
+            }],
+            "selection": {"criteria": ["elevation-mean-m", "elevation-maximum-m"]},
+        }
+
+        result = publication_document(document, {}, {geometry_id: {"geometry_revision": 1}}, [])
+
+        self.assertEqual(result["completeness"]["partial_value_count"], 1)
+        self.assertEqual(result["completeness"]["null_value_count"], 1)
+        self.assertTrue(result["completeness"]["partial"])
 
     def test_comparison_selection_rejects_duplicates_unknown_ids_and_client_values(self) -> None:
         geometry_id = "11111111-1111-4111-8111-111111111111"

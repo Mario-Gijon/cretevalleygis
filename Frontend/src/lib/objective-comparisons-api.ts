@@ -124,6 +124,7 @@ export type ObjectiveComparisonPublicationSummary = {
     criterion_count: number;
     cell_count: number;
     null_value_count: number;
+    partial_value_count?: number;
     analysis_count: number;
     analysis_results_available: number;
     analysis_results_unavailable: number;
@@ -474,6 +475,10 @@ function parsePublicationSummary(value: unknown): ObjectiveComparisonPublication
   }
   for (const field of ["alternative_count", "criterion_count", "cell_count", "null_value_count", "analysis_count", "analysis_results_available", "analysis_results_unavailable"]) {
     if (!Number.isSafeInteger(value.completeness[field]) || Number(value.completeness[field]) < 0) fail("El resumen de integridad de publicación no es válido.");
+  }
+  if (value.completeness.partial_value_count !== undefined
+    && (!Number.isSafeInteger(value.completeness.partial_value_count) || Number(value.completeness.partial_value_count) < 0)) {
+    fail("El resumen de mediciones parciales no es válido.");
   }
   if (typeof value.completeness.partial !== "boolean") fail("El estado parcial de la publicación no es válido.");
   return value as unknown as ObjectiveComparisonPublicationSummary;
