@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, BookOpenCheck, Check, Cloud, Database, FilePlus2, Info, LoaderCircle, Play, RefreshCw, Save, Square, X } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, BookOpenCheck, Check, Cloud, Database, Download, FilePlus2, Info, LoaderCircle, Play, RefreshCw, Save, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatTerrainAnalysisWarning } from "@/components/TerrainAnalysisPanel";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
@@ -55,7 +55,8 @@ type ObjectiveAreaComparisonProps = {
   onOpenArea: (areaId: string) => void;
   onCalculate: (areas: DrawnElement[], criterionIds: string[], needsTerrainAnalysis: boolean) => void;
   onStopCalculation: () => void;
-  onPublicationChange?: (publication: ObjectiveComparisonPublication | null) => void;
+  dssImportMode?: boolean;
+  onImportToDss?: (publicationId: string) => void;
   onUnsavedChange: (dirty: boolean) => void;
   onBusyChange: (busy: boolean) => void;
   onRegisterSaveHandler: (handler: (() => Promise<boolean>) | null) => void;
@@ -214,7 +215,8 @@ export function ObjectiveAreaComparison({
   onOpenArea,
   onCalculate,
   onStopCalculation,
-  onPublicationChange,
+  dssImportMode = false,
+  onImportToDss,
   onUnsavedChange,
   onBusyChange,
   onRegisterSaveHandler,
@@ -255,9 +257,6 @@ export function ObjectiveAreaComparison({
   const publicationControllerRef = useRef<AbortController | null>(null);
   const publicationListControllerRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    onPublicationChange?.(selectedPublication);
-  }, [onPublicationChange, selectedPublication]);
   const actionControllerRef = useRef<AbortController | null>(null);
   const requestGenerationRef = useRef(0);
   const actionStateRef = useRef<"idle" | "loading-preview" | "saving" | "refreshing">("idle");
@@ -411,6 +410,10 @@ export function ObjectiveAreaComparison({
       requestAnimationFrame(() => closeButtonRef.current?.focus());
     } else if (!open && dialog.open) dialog.close();
   }, [open]);
+
+  useEffect(() => {
+    if (open && dssImportMode) setMode("persistent");
+  }, [open, dssImportMode]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -854,10 +857,10 @@ export function ObjectiveAreaComparison({
     setAnalysisSelections((current) => ({ ...current, [geometryId]: value || null }));
   };
 
-  const publishSavedComparison = async () => {
+  const publishSavedComparison = async (): Promise<ObjectiveComparisonPublication | null> => {
     if (!canPublish || !projectId || !saved) {
       setPublicationError("Guarda y confirma la comparación actual antes de publicarla.");
-      return;
+      return null;
     }
     const requestedProjectId = projectId;
     setPublicationBusy(true);
@@ -868,37 +871,45 @@ export function ObjectiveAreaComparison({
     publicationControllerRef.current = controller;
     try {
       const publication = await createObjectiveComparisonPublication(projectId, saved.etag, controller.signal);
-      if (controller.signal.aborted || currentProjectRef.current !== requestedProjectId) return;
+      if (controller.signal.aborted || currentProjectRef.current !== requestedProjectId) return null;
       setSelectedPublication(publication);
       setShowPublications(true);
       setPublicationMessage("Publicación inmutable creada.");
       setPublicationRefreshVersion((value) => value + 1);
+      return publication;
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return null;
       if (error instanceof ObjectiveComparisonApiError && error.outcomeUncertain) {
         try {
           const result = await listObjectiveComparisonPublications(requestedProjectId);
-          if (currentProjectRef.current !== requestedProjectId) return;
+          if (currentProjectRef.current !== requestedProjectId) return null;
           setPublications(result.items);
           const existing = result.items.find((item) => item.source.comparison_id === saved.id
             && item.source.comparison_version === saved.version
             && item.source.comparison_fingerprint === saved.content_fingerprint);
           if (existing) {
             const confirmed = await getObjectiveComparisonPublication(existing.id);
-            if (currentProjectRef.current !== requestedProjectId) return;
+            if (currentProjectRef.current !== requestedProjectId) return null;
             setSelectedPublication(confirmed);
             setShowPublications(true);
             setPublicationMessage("La publicación se confirmó al consultar el listado.");
-            return;
+            return confirmed;
           }
         } catch { /* Keep the explicit uncertain result below. */ }
         setPublicationError("No se pudo confirmar la publicación. Consulta el listado antes de volver a intentarlo.");
       } else {
         setPublicationError(error instanceof Error ? error.message : "No se pudo crear la publicación.");
       }
+      return null;
     } finally {
       setPublicationBusy(false);
     }
+  };
+
+  const importToDss = async () => {
+    if (!dssImportMode || !onImportToDss || publicationBusy) return;
+    const publication = selectedPublication ?? await publishSavedComparison();
+    if (publication) onImportToDss(publication.id);
   };
 
   const openPublication = async (publicationId: string) => {
@@ -1166,7 +1177,10 @@ export function ObjectiveAreaComparison({
                     <Button variant="outline" size="small" disabled={!previewMatchesSelection || !preview || actionState !== "idle" || !persistedDirty} onClick={() => { void saveServerMatrix(); }}>
                       <Save size={13} aria-hidden="true" /> {saved ? "Guardar actualización" : "Guardar comparación"}
                     </Button>
-                    {saved && <Button variant="outline" size="small" disabled={!canPublish} title={canPublish ? "Crear una instantánea inmutable" : "Guarda y confirma la comparación seleccionada antes de publicarla"} onClick={() => { void publishSavedComparison(); }}>
+                    {dssImportMode && <Button variant="primary" size="small" disabled={publicationBusy || (!selectedPublication && !canPublish)} title={selectedPublication ? "Importar la publicación inmutable seleccionada" : canPublish ? "Publicar una instantánea inmutable e importarla en el DSS" : "Guarda y confirma la comparación actual antes de importarla"} onClick={() => { void importToDss(); }}>
+                      {publicationBusy ? <LoaderCircle size={13} className="spinner" aria-hidden="true" /> : <Download size={13} aria-hidden="true" />} Importar al DSS
+                    </Button>}
+                    {!dssImportMode && saved && <Button variant="outline" size="small" disabled={!canPublish} title={canPublish ? "Crear una instantánea inmutable" : "Guarda y confirma la comparación seleccionada antes de publicarla"} onClick={() => { void publishSavedComparison(); }}>
                       {publicationBusy ? <LoaderCircle size={13} className="spinner" aria-hidden="true" /> : <FilePlus2 size={13} aria-hidden="true" />} Publicar
                     </Button>}
                     {projectId && <Button variant="ghost" size="small" disabled={publicationsState === "loading"} onClick={() => { setShowPublications((current) => !current); setPublicationRefreshVersion((value) => value + 1); }}>

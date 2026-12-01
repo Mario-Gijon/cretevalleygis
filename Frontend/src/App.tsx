@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import {
+  AlertTriangle,
   Check,
   CornerUpLeft,
   Layers,
@@ -14,6 +15,7 @@ import {
   Plus,
   Play,
   Sun,
+  UserRound,
   X,
 } from "lucide-react";
 import { fromLonLat, toLonLat, transformExtent } from "ol/proj.js";
@@ -59,7 +61,6 @@ import { savePendingSequentially } from "@/lib/project-switch-saves";
 import { OBJECTIVE_CRITERIA } from "@/lib/objective-criteria";
 import { CRETE_CENTER } from "@/lib/map-config";
 import type { SearchSelection } from "@/lib/place-search";
-import { formatCoordinate } from "@/lib/geometry-metrics";
 import { buildDssIssueReturnUrl, buildDssReturnUrl, isDssIntegrationConfigured, readDssIntegrationState } from "@/lib/dss-integration";
 import { useGISSession } from "@/auth/GISSessionContext";
 import { workspaceFitExtent } from "@/lib/workspace-extent";
@@ -261,6 +262,7 @@ export default function App() {
   const issueViewParams = new URLSearchParams(window.location.search);
   const requestedIssueId = issueViewParams.get("dss_issue_id")?.trim() ?? "";
   const dssIssueId = /^[a-f0-9]{24}$/i.test(requestedIssueId) ? requestedIssueId : null;
+  const hasDssDraftContext = !dssIssueId && Boolean(issueViewParams.get("dss_state"));
   const dssIssueReturnView = issueViewParams.get("dss_return_view");
   const dssIssueReturnTab = Number(issueViewParams.get("dss_return_tab"));
   const issueAlternatives = useDssIssueAlternatives(dssIssueId);
@@ -289,12 +291,11 @@ export default function App() {
   const [comparisonHasUnsaved, setComparisonHasUnsaved] = useState(false);
   const [comparisonWriteBusy, setComparisonWriteBusy] = useState(false);
   const [dssIntegrationState, setDssIntegrationState] = useState<string | null>(null);
-  const [dssPublicationId, setDssPublicationId] = useState<string | null>(null);
   const dssIntegrationInitializedRef = useRef(false);
   const integrationLeavingRef = useRef(false);
   const [geometryOperationsOpen, setGeometryOperationsOpen] = useState(false);
   const [projectLoadBusy, setProjectLoadBusy] = useState(false);
-  const [projectManagerOpen, setProjectManagerOpen] = useState(false);
+  const [projectManagerOpen, setProjectManagerOpen] = useState(() => hasDssDraftContext || !dssIssueId);
   const [workspaceFitMessage, setWorkspaceFitMessage] = useState<string | null>(null);
   const [projectActionError, setProjectActionError] = useState<string | null>(null);
   const [missingSavedProject, setMissingSavedProject] = useState(false);
@@ -303,7 +304,6 @@ export default function App() {
   const [failedProjectOpenId, setFailedProjectOpenId] = useState<string | null>(null);
   const projectReadControllerRef = useRef<AbortController | null>(null);
   const projectReadGenerationRef = useRef(0);
-  const restoreProjectAttemptedRef = useRef(false);
   const projectSwitchRequestRef = useRef<typeof projectSwitchRequest>(null);
   const projectSwitchSavingRef = useRef(false);
   const projectLoadBusyRef = useRef(projectLoadBusy);
@@ -331,9 +331,6 @@ export default function App() {
   const registerComparisonSaveAction = useCallback((handler: (() => Promise<boolean>) | null) => {
     comparisonSaveActionRef.current = handler;
   }, []);
-  const handleSelectedPublicationChange = useCallback((publication: { id: string } | null) => {
-    setDssPublicationId(publication?.id ?? null);
-  }, []);
   const returnToDss = useCallback((publicationId?: string) => {
     if (!dssIntegrationState) return;
     const returnUrl = buildDssReturnUrl(dssIntegrationState, publicationId);
@@ -346,7 +343,37 @@ export default function App() {
     dssIntegrationInitializedRef.current = true;
     if (isDssIntegrationConfigured()) setDssIntegrationState(readDssIntegrationState());
   }, []);
-  const [panelWidth, setPanelWidth] = useState(320);
+  const [panelWidth, setPanelWidth] = useState(460);
+  const [confirmationRequest, setConfirmationRequest] = useState<{ title: string; message: string; confirmLabel: string; danger: boolean } | null>(null);
+  const confirmationResolverRef = useRef<((confirmed: boolean) => void) | null>(null);
+  const requestConfirmation = useCallback((message: string, options: { title?: string; confirmLabel?: string; danger?: boolean } = {}) => new Promise<boolean>((resolve) => {
+    confirmationResolverRef.current?.(false);
+    confirmationResolverRef.current = resolve;
+    setConfirmationRequest({
+      title: options.title ?? (options.danger ? "¿Eliminar elemento?" : "¿Confirmar acción?"),
+      message,
+      confirmLabel: options.confirmLabel ?? (options.danger ? "Eliminar" : "Continuar"),
+      danger: options.danger ?? false,
+    });
+  }), []);
+  const resolveConfirmation = (confirmed: boolean) => {
+    confirmationResolverRef.current?.(confirmed);
+    confirmationResolverRef.current = null;
+    setConfirmationRequest(null);
+  };
+  const returnToDssWithoutImport = async () => {
+    if (!dssIntegrationState) return;
+    const hasPendingGeometry = projectCatalog.activeProjectId
+      ? geometryPersistence.hasPendingFor(drawingTools.elements, projectCatalog.activeProjectId)
+      : drawingTools.elements.length > 0;
+    const hasPendingChanges = hasPendingGeometry || comparisonHasUnsaved || projectLoadBusy
+      || projectSwitchSaving || comparisonWriteBusy || geometryPersistence.hasInFlightOperations;
+    if (hasPendingChanges && !await requestConfirmation(
+      "Hay cambios u operaciones pendientes en el GIS. Si vuelves ahora sin importar, esos cambios no se transferirán al borrador del DSS.",
+      { title: "Volver al DSS sin importar", confirmLabel: "Volver sin importar" },
+    )) return;
+    returnToDss();
+  };
   const panelResizeRef = useRef<{ pointerId: number; startX: number; startWidth: number } | null>(null);
   const [baseMap, setBaseMap] = useState<BaseMapId>(initialBaseMap);
   const baseMapRef = useRef<BaseMapId>(baseMap);
@@ -1414,21 +1441,6 @@ export default function App() {
     setProjectActionError(null);
   };
 
-  useEffect(() => {
-    if (dssIssueId) return;
-    if (projectCatalog.loading || restoreProjectAttemptedRef.current) return;
-    if (projectCatalog.error) return;
-    restoreProjectAttemptedRef.current = true;
-    const rememberedId = projectCatalog.restoreProjectId;
-    if (!rememberedId) return;
-    if (!projectCatalog.projects.some((project) => project.id === rememberedId)) {
-      projectCatalog.setActiveProjectId(null);
-      setMissingSavedProject(true);
-      return;
-    }
-    void performProjectSelection(rememberedId, { restore: true });
-  }, [dssIssueId, performProjectSelection, projectCatalog.restoreProjectId, projectCatalog.loading, projectCatalog.error, projectCatalog.projects, projectCatalog.setActiveProjectId]);
-
   useEffect(() => () => projectReadControllerRef.current?.abort(), []);
 
   useEffect(() => {
@@ -1510,7 +1522,8 @@ export default function App() {
     if (!current) return false;
     if (!alreadyConfirmed) {
       const state = geometryPersistence.viewFor(current, projectCatalog.activeProjectId);
-      if (!window.confirm(`¿Eliminar «${current.name}»${state.label === "Guardado" ? " del proyecto y del mapa" : " del mapa"}? Esta acción no se puede deshacer.`)) return false;
+      const location = state.label === "Guardado" ? " del proyecto y del mapa" : " del mapa";
+      if (!await requestConfirmation(`Se eliminará «${current.name}»${location}. Esta acción no se puede deshacer.`, { title: "Eliminar geometría", confirmLabel: "Eliminar", danger: true })) return false;
     }
     if (geometryPersistence.viewFor(current, projectCatalog.activeProjectId).busy) return false;
     return geometryPersistence.deleteElement(current, projectCatalog.activeProjectId, () => drawingTools.deleteElement(current.id));
@@ -1521,11 +1534,11 @@ export default function App() {
     if (element) void deleteElementWithPersistence(element);
   };
 
-  const handleDeleteSelected = () => {
+  const handleDeleteSelected = async () => {
     const selectedIds = [...drawingTools.selectedIds];
     const selected = drawingElementsRef.current.filter((element) => selectedIds.includes(element.id));
     if (selected.length === 0 || selected.some((element) => geometryPersistence.viewFor(element, projectCatalog.activeProjectId).busy)) return;
-    if (!window.confirm(`¿Eliminar ${selected.length === 1 ? `«${selected[0].name}»` : `${selected.length} elementos seleccionados`}? Los elementos guardados se eliminarán del proyecto con confirmación del servidor.`)) return;
+    if (!await requestConfirmation(`Se eliminarán ${selected.length === 1 ? `«${selected[0].name}»` : `${selected.length} elementos seleccionados`}. Los elementos guardados se quitarán del proyecto tras la confirmación del servidor.`, { title: "Eliminar geometrías", confirmLabel: "Eliminar", danger: true })) return;
     const workspace = geometryPersistence.captureWorkspace();
     void (async () => {
       for (const selectedElement of selected) {
@@ -1545,20 +1558,20 @@ export default function App() {
       onUseRemote={() => geometryPersistence.useRemoteVersion(element.id, drawingTools.replaceElementFromGeoJSON, drawingTools.renameElement)}
       onKeepLocal={() => { void geometryPersistence.keepLocalAndReapply(element, projectCatalog.activeProjectId); }}
       onSaveAsNew={() => {
-        if (window.confirm("Se creará un nuevo registro; el elemento remoto anterior ya no existe. ¿Continuar?")) {
-          void geometryPersistence.saveElement(element, projectCatalog.activeProjectId, true);
-        }
+        void requestConfirmation("El registro remoto anterior ya no existe. Se creará un nuevo registro para esta geometría.", { title: "Guardar como nuevo", confirmLabel: "Crear registro" }).then((confirmed) => {
+          if (confirmed) void geometryPersistence.saveElement(element, projectCatalog.activeProjectId, true);
+        });
       }}
       onRetryUncertain={() => {
-        if (window.confirm("El servidor pudo haber creado ya esta geometría. Repetir el envío puede generar un duplicado. ¿Reintentar expresamente?")) {
-          void geometryPersistence.saveElement(element, projectCatalog.activeProjectId, true);
-        }
+        void requestConfirmation("El servidor pudo haber creado ya esta geometría. Repetir el envío puede generar un duplicado.", { title: "Reintentar guardado", confirmLabel: "Reintentar" }).then((confirmed) => {
+          if (confirmed) void geometryPersistence.saveElement(element, projectCatalog.activeProjectId, true);
+        });
       }}
       onRetryDelete={() => { void deleteElementWithPersistence(element); }}
       onConfirmRemoteDelete={() => {
-        if (window.confirm(`«${element.name}» cambió en otro cliente. ¿Eliminar la versión actual del servidor?`)) {
-          void geometryPersistence.deleteRemoteVersion(element, projectCatalog.activeProjectId, () => drawingTools.deleteElement(element.id));
-        }
+        void requestConfirmation(`«${element.name}» cambió en otro cliente. Se eliminará su versión actual del servidor.`, { title: "Eliminar versión del servidor", confirmLabel: "Eliminar", danger: true }).then((confirmed) => {
+          if (confirmed) void geometryPersistence.deleteRemoteVersion(element, projectCatalog.activeProjectId, () => drawingTools.deleteElement(element.id));
+        });
       }}
       onAssociateCandidate={(candidate) => { void geometryPersistence.associateCandidate(element, projectCatalog.activeProjectId, candidate); }}
       onRemoveLocal={() => geometryPersistence.removeMissingLocal(element.id, () => drawingTools.deleteElement(element.id))}
@@ -1647,9 +1660,7 @@ export default function App() {
             <Map size={20} strokeWidth={1.8} />
           </div>
           <div className="brand-name">
-            <span>Crete Valley</span>
-            <span className="brand-divider" aria-hidden="true">/</span>
-            <span className="brand-product">GIS</span>
+            <span>Crete Valley GIS</span>
           </div>
         </div>
 
@@ -1659,11 +1670,6 @@ export default function App() {
           {dssIssueId && <Button variant="ghost" size="small" onClick={returnFromIssueView} aria-label="Volver al DSS">
             <CornerUpLeft size={15} aria-hidden="true" /> Volver al DSS
           </Button>}
-          <div className="gis-session-context" aria-label={`Sesión DSS: ${sessionUser.email}`}>
-            <span className="gis-session-context__identity" title={sessionUser.email}>{sessionUser.email}</span>
-            <a className="gis-session-context__return" href={dssReturnUrl}>DSS</a>
-            <button className="gis-session-context__logout" type="button" onClick={() => { void logoutDssSession(); }} aria-label="Cerrar sesión DSS" title="Cerrar sesión">Salir</button>
-          </div>
           <div className="map-mode-switch" role="group" aria-label="Modo de visualización">
             <Button
               variant="ghost"
@@ -1702,6 +1708,18 @@ export default function App() {
           >
             {theme === "light" ? <Moon size={18} /> : <Sun size={18} />}
           </Button>
+          <details className="gis-account-menu">
+            <summary aria-label={`Cuenta de ${sessionUser.email}`} title="Cuenta">
+              <UserRound size={18} aria-hidden="true" />
+            </summary>
+            <div className="gis-account-menu__panel" role="menu">
+              <span className="gis-account-menu__identity" title={sessionUser.email}>{sessionUser.email}</span>
+              {dssIntegrationState
+                ? <button role="menuitem" type="button" onClick={() => { void returnToDssWithoutImport(); }}>Volver al DSS sin importar</button>
+                : !dssIssueId && <a role="menuitem" href={dssReturnUrl}>Ir al DSS</a>}
+              <button role="menuitem" type="button" onClick={() => { void logoutDssSession(); }}>Cerrar sesión</button>
+            </div>
+          </details>
         </div>
       </header>
 
@@ -1858,6 +1876,7 @@ export default function App() {
             fitMessage={workspaceFitMessage}
             onRefreshCatalog={() => { void projectCatalog.refresh(); }}
             onRetryUncertainCreate={() => { void projectCatalog.retryUncertainCreate(); }}
+            onConfirmAction={requestConfirmation}
             onRetryOpen={() => {
               if (!failedProjectOpenId) return;
               requestProjectSelection(failedProjectOpenId, failedProjectOpenId === projectCatalog.activeProjectId);
@@ -1884,20 +1903,20 @@ export default function App() {
               onUseRemote={(element) => geometryPersistence.useRemoteVersion(element.id, drawingTools.replaceElementFromGeoJSON, drawingTools.renameElement)}
               onKeepLocal={(element) => { void geometryPersistence.keepLocalAndReapply(element, projectCatalog.activeProjectId); }}
               onSaveAsNew={(element) => {
-                if (window.confirm("Se creará un nuevo registro; el elemento remoto anterior ya no existe. ¿Continuar?")) {
-                  void geometryPersistence.saveElement(element, projectCatalog.activeProjectId, true);
-                }
+                void requestConfirmation("El registro remoto anterior ya no existe. Se creará un nuevo registro para esta geometría.", { title: "Guardar como nuevo", confirmLabel: "Crear registro" }).then((confirmed) => {
+                  if (confirmed) void geometryPersistence.saveElement(element, projectCatalog.activeProjectId, true);
+                });
               }}
               onRetryUncertain={(element) => {
-                if (window.confirm("El servidor pudo haber creado ya esta geometría. Repetir el envío puede generar un duplicado. ¿Reintentar expresamente?")) {
-                  void geometryPersistence.saveElement(element, projectCatalog.activeProjectId, true);
-                }
+                void requestConfirmation("El servidor pudo haber creado ya esta geometría. Repetir el envío puede generar un duplicado.", { title: "Reintentar guardado", confirmLabel: "Reintentar" }).then((confirmed) => {
+                  if (confirmed) void geometryPersistence.saveElement(element, projectCatalog.activeProjectId, true);
+                });
               }}
               onRetryDelete={(element) => { void deleteElementWithPersistence(element); }}
               onConfirmRemoteDelete={(element) => {
-                if (window.confirm(`«${element.name}» cambió en otro cliente. ¿Eliminar la versión actual del servidor?`)) {
-                  void geometryPersistence.deleteRemoteVersion(element, projectCatalog.activeProjectId, () => drawingTools.deleteElement(element.id));
-                }
+                void requestConfirmation(`«${element.name}» cambió en otro cliente. Se eliminará su versión actual del servidor.`, { title: "Eliminar versión del servidor", confirmLabel: "Eliminar", danger: true }).then((confirmed) => {
+                  if (confirmed) void geometryPersistence.deleteRemoteVersion(element, projectCatalog.activeProjectId, () => drawingTools.deleteElement(element.id));
+                });
               }}
               onAssociateCandidate={(element, candidate) => { void geometryPersistence.associateCandidate(element, projectCatalog.activeProjectId, candidate); }}
               onRemoveLocal={(element) => geometryPersistence.removeMissingLocal(element.id, () => drawingTools.deleteElement(element.id))}
@@ -2037,8 +2056,8 @@ export default function App() {
             role="separator"
             aria-label="Redimensionar panel lateral"
             aria-orientation="vertical"
-            aria-valuemin={260}
-            aria-valuemax={460}
+            aria-valuemin={460}
+            aria-valuemax={600}
             aria-valuenow={panelWidth}
             tabIndex={0}
             onPointerDown={(event) => {
@@ -2048,14 +2067,14 @@ export default function App() {
             onPointerMove={(event) => {
               const drag = panelResizeRef.current;
               if (!drag || drag.pointerId !== event.pointerId) return;
-              setPanelWidth(Math.max(320, Math.min(460, Math.min(window.innerWidth * 0.44, drag.startWidth + event.clientX - drag.startX))));
+              setPanelWidth(Math.max(460, Math.min(600, Math.min(window.innerWidth * 0.44, drag.startWidth + event.clientX - drag.startX))));
             }}
             onPointerUp={() => { panelResizeRef.current = null; }}
             onPointerCancel={() => { panelResizeRef.current = null; }}
             onKeyDown={(event) => {
               if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
               event.preventDefault();
-              setPanelWidth((width) => Math.max(320, Math.min(460, width + (event.key === "ArrowRight" ? 16 : -16))));
+              setPanelWidth((width) => Math.max(460, Math.min(600, width + (event.key === "ArrowRight" ? 16 : -16))));
             }}
           />
         </aside>
@@ -2110,26 +2129,6 @@ export default function App() {
             onMapReady={handleMapReady}
             onCenterChange={handleMapCenterChange}
           />
-          {dssIntegrationState && <div className="dss-integration-banner" role="region" aria-label="Integración con Crete Valley DSS">
-            <div className="dss-integration-banner__copy">
-              <strong>Crete Valley DSS</strong>
-              <span>{dssPublicationId ? "Publicación lista para devolver." : "Prepara o abre una publicación de comparación para devolver las alternativas."}</span>
-            </div>
-            <div className="dss-integration-banner__actions">
-              {projectCatalog.activeProjectId && <Button variant="ghost" size="small" onClick={openAreaComparison}>
-                <Layers size={14} aria-hidden="true" /> Abrir comparaciones
-              </Button>}
-              <Button variant="ghost" size="small" onClick={() => returnToDss()}>
-                <X size={14} aria-hidden="true" /> Volver sin importar
-              </Button>
-              <Button size="small" disabled={!dssPublicationId || comparisonWriteBusy} onClick={() => returnToDss(dssPublicationId ?? undefined)}>
-                <Check size={14} aria-hidden="true" /> Confirmar y volver al DSS
-              </Button>
-              {!projectCatalog.activeProjectId && <Button variant="ghost" size="small" onClick={() => setProjectManagerOpen(true)}>
-                <Plus size={14} aria-hidden="true" /> Crear proyecto GIS
-              </Button>}
-            </div>
-          </div>}
           {projectLoadBusy && <div className="project-load-shield" role="status" aria-live="polite">
             <LoaderCircle size={16} className="spinner" aria-hidden="true" />
             <span>Abriendo proyecto. El mapa está protegido mientras se recuperan sus geometrías…</span>
@@ -2244,14 +2243,6 @@ export default function App() {
             </div>
           )}
 
-          <div className={`map-location-chip${viewMode === "3d" ? " map-location-chip--3d" : ""}`}>
-            <MapPin size={15} aria-hidden="true" />
-            <span>Centro del mapa</span>
-            <span className="map-center-coordinates">
-              {formatCoordinate(mapCenter[1], "N", "S")}, {formatCoordinate(mapCenter[0], "E", "O")}
-            </span>
-          </div>
-
           {viewMode === "2d" && <div className="map-controls" aria-label="Controles del mapa">
             <Button
               variant="map"
@@ -2334,6 +2325,26 @@ export default function App() {
           )}
         </section>
       </main>
+      {confirmationRequest && <div className="app-confirm-overlay" onMouseDown={(event) => { if (event.target === event.currentTarget) resolveConfirmation(false); }}>
+        <section
+          className="app-confirm-dialog"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="app-confirm-title"
+          aria-describedby="app-confirm-message"
+          onKeyDown={(event) => { if (event.key === "Escape") resolveConfirmation(false); }}
+        >
+          <div className={`app-confirm-dialog__icon${confirmationRequest.danger ? " app-confirm-dialog__icon--danger" : ""}`} aria-hidden="true"><AlertTriangle size={19} /></div>
+          <div className="app-confirm-dialog__copy">
+            <h2 id="app-confirm-title">{confirmationRequest.title}</h2>
+            <p id="app-confirm-message">{confirmationRequest.message}</p>
+          </div>
+          <div className="app-confirm-dialog__actions">
+            <Button variant="ghost" size="small" autoFocus onClick={() => resolveConfirmation(false)}>Cancelar</Button>
+            <Button size="small" className={confirmationRequest.danger ? "app-confirm-dialog__confirm app-confirm-dialog__confirm--danger" : "app-confirm-dialog__confirm"} onClick={() => resolveConfirmation(true)}>{confirmationRequest.confirmLabel}</Button>
+          </div>
+        </section>
+      </div>}
       <ProjectManagerDialog
         open={projectManagerOpen}
         projects={projectCatalog.projects}
@@ -2344,6 +2355,7 @@ export default function App() {
         createError={projectCatalog.createError}
         uncertainCreateName={projectCatalog.uncertainCreate?.name ?? null}
         onRetryUncertainCreate={() => { void projectCatalog.retryUncertainCreate(); }}
+      onConfirmAction={requestConfirmation}
         onClose={() => setProjectManagerOpen(false)}
         onRefresh={() => projectCatalog.refresh()}
         onCreate={createProjectFromManager}
@@ -2390,7 +2402,8 @@ export default function App() {
           );
         }}
         onStopCalculation={terrainAnalysis.stopAnalysisBatch}
-        onPublicationChange={handleSelectedPublicationChange}
+        dssImportMode={Boolean(dssIntegrationState)}
+        onImportToDss={(publicationId) => returnToDss(publicationId)}
       />
       {isolatedTerrainTarget && isolatedTerrainTargetIsCurrent && isolatedTerrainArea?.geometryInfo?.kind === "Area" && isolatedTerrainArea.geoJsonGeometry && (
         <Suspense fallback={(

@@ -14,6 +14,7 @@ type ProjectManagerDialogProps = {
   createError?: string | null;
   uncertainCreateName?: string | null;
   onRetryUncertainCreate?: () => void;
+  onConfirmAction: (message: string, options?: { title?: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   onClose: () => void;
   onRefresh: () => Promise<unknown> | void;
   onCreate: (name: string, description: string) => Promise<GISProject | null>;
@@ -44,7 +45,7 @@ function patchMatches(project: GISProject, patch: ProjectPatch): boolean {
 }
 
 export function ProjectManagerDialog({
-  projects, activeProjectId, open, loading, error, creating, createError = null, uncertainCreateName = null, onRetryUncertainCreate, onClose, onRefresh, onCreate,
+  projects, activeProjectId, open, loading, error, creating, createError = null, uncertainCreateName = null, onRetryUncertainCreate, onConfirmAction, onClose, onRefresh, onCreate,
   onUpdate, onGet, onDelete, onOpen, onObserved, onMissing, canDeleteActive, closeBlocked = false,
 }: ProjectManagerDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -308,7 +309,7 @@ export function ProjectManagerDialog({
         {(error || formError || (formMode === "create" && createError)) && <p className="project-manager-message project-manager-message--error" role="alert"><AlertTriangle size={15} /> {formError ?? (formMode === "create" ? createError : null) ?? error}</p>}
         {formMode === "create" && uncertainCreateName && onRetryUncertainCreate && <div className="project-manager-message project-manager-message--error" role="alert"><AlertTriangle size={15} /> La solicitud para «{uncertainCreateName}» pudo confirmarse en el servidor. Consultar el catálogo no permite identificarla de forma segura porque los nombres no son únicos.
           <Button variant="outline" size="small" disabled={creating || working} onClick={() => {
-            if (window.confirm(`La solicitud original para «${uncertainCreateName}» pudo haberse confirmado. Repetirla puede crear un duplicado. ¿Enviar otra vez?`)) onRetryUncertainCreate();
+            void onConfirmAction(`La solicitud original para «${uncertainCreateName}» pudo haberse confirmado. Repetirla puede crear un duplicado.`, { title: "Reintentar creación", confirmLabel: "Enviar otra vez" }).then((confirmed) => { if (confirmed) onRetryUncertainCreate(); });
           }}>Reintentar creación con riesgo de duplicado</Button>
         </div>}
         {notice && <p className="project-manager-message project-manager-message--success" role="status"><Check size={15} /> {notice}</p>}

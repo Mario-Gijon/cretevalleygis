@@ -536,6 +536,7 @@ def _publication_summary(row: dict[str, Any]) -> dict[str, Any]:
 async def create_objective_comparison_publication(
     project_id: UUID,
     response: Response,
+    request: Request,
     if_match: str | None = Header(default=None, alias="If-Match"),
     connection: AsyncConnection = Depends(get_database),
 ) -> dict[str, Any]:
@@ -553,6 +554,7 @@ async def create_objective_comparison_publication(
             project_row = await project_cursor.fetchone()
             if project_row is None:
                 raise HTTPException(status_code=404, detail="Project not found.")
+            principal: Principal = request.state.principal
             cursor = await connection.execute(
                 "SELECT id, catalog_version, comparison_payload, content_fingerprint, version, created_at, updated_at "
                 "FROM gis.objective_comparisons WHERE project_id = %s FOR SHARE", (project_id,)
@@ -609,7 +611,7 @@ async def create_objective_comparison_publication(
                 "INSERT INTO gis.objective_comparison_publications "
                 "(id, source_project_id, source_comparison_id, source_comparison_version, content_fingerprint, publication_payload, owner_user_id) "
                 "VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING created_at",
-                (publication_id, project_id, saved["id"], saved["version"], fingerprint, Jsonb(publication_payload), project_row["owner_user_id"]),
+                (publication_id, project_id, saved["id"], saved["version"], fingerprint, Jsonb(publication_payload), project_row["owner_user_id"] or principal.user_id),
             )
             created_at = _iso((await insert.fetchone())["created_at"])
             body = {"id": str(publication_id), "created_at": created_at,

@@ -20,13 +20,14 @@ type ProjectWorkspaceControlProps = {
   onRetryOpen?: () => void;
   onReloadActive?: () => void;
   onRetryUncertainCreate?: () => void;
+  onConfirmAction: (message: string, options?: { title?: string; confirmLabel?: string; danger?: boolean }) => Promise<boolean>;
   onManage: () => void;
   elementCount: number;
   onFitWorkspace?: () => void;
   fitMessage?: string | null;
 };
 
-export function ProjectWorkspaceControl({ projects, activeProjectId, loading, creating = false, switching = false, error, createError = null, uncertainCreateName = null, missingProject = false, failedProjectOpenId = null, onChoose, onCreate, onRefreshCatalog, onRetryOpen, onReloadActive, onRetryUncertainCreate, onManage, elementCount, onFitWorkspace, fitMessage }: ProjectWorkspaceControlProps) {
+export function ProjectWorkspaceControl({ projects, activeProjectId, loading, creating = false, switching = false, error, createError = null, uncertainCreateName = null, missingProject = false, failedProjectOpenId = null, onChoose, onCreate, onRefreshCatalog, onRetryOpen, onReloadActive, onRetryUncertainCreate, onConfirmAction, onManage, elementCount, onFitWorkspace, fitMessage }: ProjectWorkspaceControlProps) {
   const [creatingProject, setCreatingProject] = useState(false);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -88,7 +89,7 @@ export function ProjectWorkspaceControl({ projects, activeProjectId, loading, cr
           </div>
           {createError && <p className="project-workspace-error" role="alert">{createError}</p>}
           {uncertainCreateName && onRetryUncertainCreate && <Button type="button" variant="ghost" size="small" disabled={creating || loading} onClick={() => {
-            if (window.confirm(`La solicitud original para «${uncertainCreateName}» pudo haberse confirmado. Repetirla puede crear un duplicado. ¿Enviar otra vez?`)) onRetryUncertainCreate();
+            void onConfirmAction(`La solicitud original para «${uncertainCreateName}» pudo haberse confirmado. Repetirla puede crear un duplicado.`, { title: "Reintentar creación", confirmLabel: "Enviar otra vez" }).then((confirmed) => { if (confirmed) onRetryUncertainCreate(); });
           }}><AlertTriangle size={13} /> Reintentar con riesgo de duplicado</Button>}
         </form>
       )}
