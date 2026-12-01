@@ -131,7 +131,10 @@ export function resolveHighResolutionImagery(
   currentSource: HighResolutionImagerySourceId | null = null,
 ): HighResolutionImagerySourceId | null {
   const inPnoaCoverage = PNOA_COVERAGE_RINGS.some((ring) => pointInRing(longitude, latitude, ring));
-  if (mode === "pnoa") return inPnoaCoverage ? "pnoa" : null;
+  // Keep the map covered when PNOA is selected outside Spain. The IGN WMS
+  // layer returns blank tiles beyond its actual imagery footprint, so use the
+  // global Sentinel mosaic there and return to PNOA inside the region.
+  if (mode === "pnoa") return inPnoaCoverage ? "pnoa" : "sentinel2024";
   if (mode === "sentinel2024") return "sentinel2024";
   // Keep the regional source through a narrow zoom band to prevent source flapping.
   if (inPnoaCoverage && zoom >= PNOA_MIN_ZOOM) return "pnoa";
