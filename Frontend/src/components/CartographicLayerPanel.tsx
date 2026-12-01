@@ -8,11 +8,13 @@ import { Switch } from "@/components/ui/switch";
 import { OPEN_FREE_MAP_STYLES, type BaseMapId, type OpenFreeMapId, type OpenFreeMapStatus } from "@/lib/base-maps";
 import {
   GEOGRAPHIC_OVERLAYS, HIGH_RESOLUTION_IMAGERY, highResolutionImageryResolution,
+  GLOBAL_CONTOUR_LAYER,
   SATELLITE_IMAGERY_SOURCES, type CartographicLayerId, type GeographicOverlayId,
   type GeographicOverlayVisibility, type HighResolutionImageryMode,
   type HighResolutionImagerySourceId, type HighResolutionImageryStatus, type SatelliteImageryStatus,
 } from "@/lib/cartographic-layers";
 import { NASA_GIBS_PRODUCTS, type NasaGibsProductId } from "@/lib/nasa-gibs";
+import type { TerrainModelTheme } from "@/lib/terrain-model-styles";
 import {
   ASPECT_CLASSES, ASPECT_FLAT_COLOR, ABSOLUTE_ELEVATION_MAX_M,
   ABSOLUTE_ELEVATION_MIN_M, ABSOLUTE_ELEVATION_STOPS, ADAPTIVE_LAND_STOPS,
@@ -20,6 +22,7 @@ import {
   type ExplorationElevationScale, type ExplorationTerrainStatus,
 } from "@/lib/exploration-terrain";
 import { TOPOGRAPHIC_LAYERS, type TopographicLayerId, type TopographicOpacity, type TopographicVisibility } from "@/lib/topographic-layers";
+import type { GlobalContourInterval } from "@/lib/global-terrain-contours";
 
 const BASE_OPTIONS: Array<{ id: BaseMapId; title: string; description: string }> = [
   { id: "positron", title: "Minimalista", description: "Cartografía clara" },
@@ -30,7 +33,7 @@ const BASE_OPTIONS: Array<{ id: BaseMapId; title: string; description: string }>
   { id: "none", title: "Sin fondo", description: "Solo capas activas" },
 ];
 
-type Props = {
+type GlobalProps = {
   mode?: "2d" | "3d";
   baseMap: BaseMapId;
   openFreeMapStatus: Record<OpenFreeMapId, OpenFreeMapStatus>;
@@ -80,7 +83,59 @@ type Props = {
   layerOrder: CartographicLayerId[];
   onMoveLayer: (id: CartographicLayerId, direction: -1 | 1) => void;
   onReorderLayer: (from: CartographicLayerId, to: CartographicLayerId) => void;
+  contoursVisible: boolean;
+  onContoursVisibleChange: (visible: boolean) => void;
+  contourInterval: GlobalContourInterval;
+  onContourIntervalChange: (interval: GlobalContourInterval) => void;
+  contourOpacity: number;
+  onContourOpacityChange: (opacity: number) => void;
+  contourMajorLines: boolean;
+  onContourMajorLinesChange: (visible: boolean) => void;
+  contourLabels: boolean;
+  onContourLabelsChange: (visible: boolean) => void;
+  contourLineWidth: number;
+  onContourLineWidthChange: (width: number) => void;
+  contourLineColor: string;
+  onContourLineColorChange: (color: string) => void;
+  contourStatus: "disabled" | "loading" | "available" | "partial" | "no-data" | "error";
+  contourResolution: string | null;
 };
+
+type IsolatedProps = {
+  mode: "isolated";
+  isolated: {
+    imageryVisible: boolean;
+    imageryMode: HighResolutionImageryMode;
+    imagerySource: HighResolutionImagerySourceId | null;
+    imageryOpacity: number;
+    imageryStatus: HighResolutionImageryStatus;
+    onImageryVisibleChange: (visible: boolean) => void;
+    onImageryModeChange: (mode: HighResolutionImageryMode) => void;
+    onImageryOpacityChange: (opacity: number) => void;
+    nasaVisible: boolean;
+    nasaProduct: NasaGibsProductId;
+    nasaDate: string;
+    nasaOpacity: number;
+    nasaStatus: "idle" | "loading" | "available" | "partial" | "unavailable" | "error";
+    onNasaVisibleChange: (visible: boolean) => void;
+    onNasaProductChange: (id: NasaGibsProductId) => void;
+    onNasaDateChange: (date: string) => void;
+    onNasaOpacityChange: (opacity: number) => void;
+    overlayVisibility: GeographicOverlayVisibility;
+    overlayOpacities: Record<GeographicOverlayId, number>;
+    overlayStatus: Record<GeographicOverlayId, "idle" | "loading" | "available" | "partial" | "unavailable" | "error">;
+    onOverlayVisibilityChange: (id: GeographicOverlayId, visible: boolean) => void;
+    onOverlayOpacityChange: (id: GeographicOverlayId, opacity: number) => void;
+    layerOrder: CartographicLayerId[];
+    onMoveLayer: (id: CartographicLayerId, direction: -1 | 1) => void;
+    onReorderLayer: (from: CartographicLayerId, to: CartographicLayerId) => void;
+    terrainTheme: TerrainModelTheme;
+    thematicAvailability: { slope: boolean; aspect: boolean };
+    onTerrainThemeChange: (theme: TerrainModelTheme) => void;
+  };
+};
+
+type Props = GlobalProps | IsolatedProps;
 
 function InfoTip({ label, children }: { label: string; children: string }) {
   return <details className="layer-info">
@@ -99,12 +154,14 @@ function elevationGradient(stops: readonly { valueM: number; color: string }[], 
 function activeLabel(id: CartographicLayerId): string {
   if (id === "high-resolution-imagery") return "Satélite";
   if (id === "nasa-observation") return "Observación NASA";
+  if (id === GLOBAL_CONTOUR_LAYER.id) return GLOBAL_CONTOUR_LAYER.title;
   if (id.startsWith("topography:")) return TOPOGRAPHIC_LAYERS[id.slice(11) as TopographicLayerId].title;
   return GEOGRAPHIC_OVERLAYS[id.slice(11) as GeographicOverlayId].title;
 }
 
 export function CartographicLayerPanel(props: Props) {
   const [dragging, setDragging] = useState<CartographicLayerId | null>(null);
+  if (props.mode === "isolated") return <IsolatedTerrainLayerPanel props={props} />;
   const mode = props.mode ?? "2d";
   const { baseMap, openFreeMapStatus, qgisUnavailable, baseMapNotice } = props;
   const layerNames = Object.keys(TOPOGRAPHIC_LAYERS) as TopographicLayerId[];
@@ -115,16 +172,19 @@ export function CartographicLayerPanel(props: Props) {
       ? props.nasaVisible
       : id.startsWith("topography:")
         ? props.topographicVisibility[id.slice(11) as TopographicLayerId]
-        : props.overlayVisibility[id.slice(11) as GeographicOverlayId];
+        : id === GLOBAL_CONTOUR_LAYER.id
+          ? props.contoursVisible
+          : props.overlayVisibility[id.slice(11) as GeographicOverlayId];
   const setVisible = (id: CartographicLayerId, visible: boolean) => {
     if (id === "high-resolution-imagery") props.onHighResolutionVisibleChange(visible);
     else if (id === "nasa-observation") props.onNasaVisibleChange(visible);
     else if (id.startsWith("topography:")) props.onTopographicVisibilityChange(id.slice(11) as TopographicLayerId, visible);
+    else if (id === GLOBAL_CONTOUR_LAYER.id) props.onContoursVisibleChange(visible);
     else props.onOverlayVisibilityChange(id.slice(11) as GeographicOverlayId, visible);
   };
   const visibleForMode = (id: CartographicLayerId) => mode === "2d"
     ? isVisible(id)
-    : id === "high-resolution-imagery" || id === "nasa-observation" ? isVisible(id) : false;
+    : id === "high-resolution-imagery" || id === "nasa-observation" || id === GLOBAL_CONTOUR_LAYER.id ? isVisible(id) : false;
   const activeLayers = props.layerOrder.filter((id) => visibleForMode(id));
   const latestAvailableIndex = props.nasaDates.length - 1;
   const currentDateIndex = props.effectiveNasaDate ? props.nasaDates.indexOf(props.effectiveNasaDate) : -1;
@@ -156,7 +216,7 @@ export function CartographicLayerPanel(props: Props) {
         </select>
       </label>
       <span className={"topography-state topography-state--" + props.highResolutionStatus} role="status">
-        {props.highResolutionStatus === "loading" ? "Cargando imagen…" : props.highResolutionStatus === "available" ? "Disponible" : props.highResolutionStatus === "no-coverage" ? "Sin cobertura en esta zona" : props.highResolutionStatus === "error" ? "La fuente falló; se conserva la imagen anterior" : "Desactivada"}
+        {props.highResolutionStatus === "loading" ? "Cargando imagen…" : props.highResolutionStatus === "available" ? "Disponible" : props.highResolutionStatus === "partial" ? "Cobertura parcial" : props.highResolutionStatus === "no-coverage" ? "Sin cobertura en esta zona" : props.highResolutionStatus === "error" ? "La fuente falló; se conserva la imagen anterior" : "Desactivada"}
       </span>
       <span className="map-source-attribution">Fuente visible: {sourceName} · {sourceResolution}{visibleSource === "pnoa" ? " · " + HIGH_RESOLUTION_IMAGERY.pnoa.period : visibleSource ? " · " + HIGH_RESOLUTION_IMAGERY.sentinel2024.period : ""}</span>
       {sourceAttribution && <span className="map-source-attribution">{sourceAttribution}</span>}
@@ -213,6 +273,32 @@ export function CartographicLayerPanel(props: Props) {
         <InfoTip label={"Información de " + TOPOGRAPHIC_LAYERS[layerId].title}>{TOPOGRAPHIC_LAYERS[layerId].description + " · Fuente mundial Mapzen Terrain Tiles; el detalle real está disponible hasta zoom 15."}</InfoTip>
       </div>;
     }
+
+    if (id === GLOBAL_CONTOUR_LAYER.id) return <div className="layer-active-settings">
+      <label className="exploration-elevation-mode" htmlFor="global-contour-interval"><span>Equidistancia</span>
+        <select id="global-contour-interval" value={props.contourInterval} onChange={(event) => props.onContourIntervalChange(event.currentTarget.value === "auto" ? "auto" : Number(event.currentTarget.value) as Exclude<GlobalContourInterval, "auto">)}>
+          <option value="auto">Automática</option><option value="5">5 m</option><option value="10">10 m</option>
+          <option value="20">20 m</option><option value="50">50 m</option><option value="100">100 m</option><option value="200">200 m</option>
+        </select>
+      </label>
+      <span className="topography-state" role="status">{props.contourStatus === "loading" ? "Calculando en la vista actual…"
+        : props.contourStatus === "available" ? "Disponible" : props.contourStatus === "partial" ? "Cobertura parcial"
+          : props.contourStatus === "no-data" ? "Sin elevación válida en esta zona" : props.contourStatus === "error" ? "No se pudieron calcular"
+            : "Desactivadas"}{props.contourResolution ? ` · ${props.contourResolution}` : ""}</span>
+      <label className="exploration-elevation-mode" htmlFor="global-contour-color"><span>Color</span>
+        <select id="global-contour-color" value={props.contourLineColor} onChange={(event) => props.onContourLineColorChange(event.currentTarget.value)}>
+          <option value="#263b45">Grafito</option><option value="#f6f0dc">Marfil</option><option value="#d65b42">Terracota</option>
+        </select>
+      </label>
+      {renderOpacity("Opacidad", "global-contour-opacity", props.contourOpacity, props.onContourOpacityChange)}
+      <label className="topographic-opacity" htmlFor="global-contour-width"><span>Grosor</span><output>{props.contourLineWidth.toFixed(1)} px</output>
+        <input id="global-contour-width" type="range" min="0.5" max="3" step="0.25" value={props.contourLineWidth} onChange={(event) => props.onContourLineWidthChange(Number(event.currentTarget.value))} />
+      </label>
+      <label className="layer-check-setting"><input type="checkbox" checked={props.contourMajorLines} onChange={(event) => props.onContourMajorLinesChange(event.currentTarget.checked)} /><span>Resaltar curvas maestras</span></label>
+      <label className="layer-check-setting"><input type="checkbox" checked={props.contourLabels} onChange={(event) => props.onContourLabelsChange(event.currentTarget.checked)} /><span>Etiquetas de cota</span></label>
+      <span className="map-source-attribution">{GLOBAL_CONTOUR_LAYER.source} · DEM visual generalizado hasta zoom 15.</span>
+      <InfoTip label="Procedencia de las curvas">Las líneas se calculan para las teselas visibles desde el DEM del visor; el intervalo automático cambia con la escala. Los huecos sin elevación quedan sin curva y no se extrapola detalle.</InfoTip>
+    </div>;
 
     const overlayId = id.slice(11) as GeographicOverlayId;
     const overlay = GEOGRAPHIC_OVERLAYS[overlayId];
@@ -285,7 +371,13 @@ export function CartographicLayerPanel(props: Props) {
           {!props.overlayAvailability[id] && <span className="layer-unavailable">No disponible</span>}
           <Switch checked={props.overlayVisibility[id]} onCheckedChange={(visible) => props.onOverlayVisibilityChange(id, visible)} aria-label={(props.overlayVisibility[id] ? "Ocultar " : "Mostrar ") + layer.title} />
         </div>;
-      })}</div>
+      })}
+        <div className="overlay-layer-row">
+          <span className="overlay-symbol overlay-symbol--contours" aria-hidden="true"><ScanLine size={15} /></span>
+          <span className="layer-copy"><span className="layer-title">{GLOBAL_CONTOUR_LAYER.title}</span></span>
+          <Switch checked={props.contoursVisible} onCheckedChange={props.onContoursVisibleChange} aria-label={(props.contoursVisible ? "Ocultar " : "Mostrar ") + GLOBAL_CONTOUR_LAYER.title} />
+        </div>
+      </div>
     </section>}
 
     <section className="layer-section active-layer-order" aria-labelledby="active-layers-title">
@@ -303,6 +395,120 @@ export function CartographicLayerPanel(props: Props) {
           </div>
         </div>)}</div>
       </>}
+    </section>
+  </div>;
+}
+
+function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
+  const [dragging, setDragging] = useState<CartographicLayerId | null>(null);
+  const layers = props.isolated;
+  const geographicIds = Object.keys(GEOGRAPHIC_OVERLAYS) as GeographicOverlayId[];
+  const visible = (id: CartographicLayerId) => id === "high-resolution-imagery"
+    ? layers.imageryVisible
+    : id === "nasa-observation"
+      ? layers.nasaVisible
+      : layers.overlayVisibility[id.slice(11) as GeographicOverlayId];
+  const setVisible = (id: CartographicLayerId, value: boolean) => {
+    if (id === "high-resolution-imagery") layers.onImageryVisibleChange(value);
+    else if (id === "nasa-observation") layers.onNasaVisibleChange(value);
+    else layers.onOverlayVisibilityChange(id.slice(11) as GeographicOverlayId, value);
+  };
+  const activeLayers = layers.layerOrder.filter((id) =>
+    id === "high-resolution-imagery" || id === "nasa-observation"
+      ? visible(id)
+      : id.startsWith("geographic:") && id !== GLOBAL_CONTOUR_LAYER.id && visible(id));
+  const renderOpacity = (label: string, id: string, value: number, onChange: (value: number) => void) => (
+    <label className="topographic-opacity" htmlFor={id}>
+      <span>{label}</span><output>{value}%</output>
+      <input id={id} type="range" min="0" max="100" step="5" value={value} onChange={(event) => onChange(Number(event.currentTarget.value))} />
+    </label>
+  );
+  const statusLabel = (status: IsolatedProps["isolated"]["nasaStatus"] | HighResolutionImageryStatus) => status === "loading" ? "Cargando…"
+    : status === "available" ? "Disponible" : status === "partial" ? "Cobertura parcial"
+      : status === "unavailable" ? "Sin cobertura" : status === "error" ? "No disponible" : "Desactivada";
+  const renderSettings = (id: CartographicLayerId) => {
+    if (id === "high-resolution-imagery") return <div className="layer-active-settings">
+      <label className="exploration-elevation-mode" htmlFor="isolated-imagery-mode"><span>Fuente</span>
+        <select id="isolated-imagery-mode" value={layers.imageryMode} onChange={(event) => layers.onImageryModeChange(event.currentTarget.value as HighResolutionImageryMode)}>
+          <option value="automatic">Automática · mejor disponible</option><option value="sentinel2024">Sentinel-2 · mundial</option><option value="pnoa">PNOA · España</option>
+        </select>
+      </label>
+      <span className="topography-state" role="status">{statusLabel(layers.imageryStatus)}</span>
+      <span className="map-source-attribution">{layers.imagerySource ? HIGH_RESOLUTION_IMAGERY[layers.imagerySource].title + " · " + HIGH_RESOLUTION_IMAGERY[layers.imagerySource].resolution : "Fuente según cobertura y escala"}</span>
+      {renderOpacity("Opacidad", "isolated-imagery-opacity", layers.imageryOpacity, layers.onImageryOpacityChange)}
+      <InfoTip label="Fuente de imagen">La imagen es una representación visual y no sustituye los datos originales para análisis.</InfoTip>
+    </div>;
+    if (id === "nasa-observation") return <div className="layer-active-settings">
+      <label className="exploration-elevation-mode" htmlFor="isolated-nasa-product"><span>Producto</span>
+        <select id="isolated-nasa-product" value={layers.nasaProduct} onChange={(event) => layers.onNasaProductChange(event.currentTarget.value as NasaGibsProductId)}>
+          <option value="viirs">NASA VIIRS · 375 m</option><option value="modis">NASA MODIS · 250 m</option>
+        </select>
+      </label>
+      <label className="exploration-elevation-mode" htmlFor="isolated-nasa-date"><span>Fecha</span>
+        <input id="isolated-nasa-date" type="date" value={layers.nasaDate} max={new Date().toISOString().slice(0, 10)} onChange={(event) => layers.onNasaDateChange(event.currentTarget.value)} />
+      </label>
+      <span className="topography-state" role="status">{statusLabel(layers.nasaStatus)}</span>
+      <span className="map-source-attribution">NASA GIBS · ESDIS · fecha observada seleccionada</span>
+      {renderOpacity("Opacidad", "isolated-nasa-opacity", layers.nasaOpacity, layers.onNasaOpacityChange)}
+      <InfoTip label="Observación NASA">Las imágenes diarias pueden contener nubes y huecos orbitales. No se combinan fechas.</InfoTip>
+    </div>;
+    const overlayId = id.slice(11) as GeographicOverlayId;
+    return <div className="layer-active-settings">
+      <span className="topography-state" role="status">{statusLabel(layers.overlayStatus[overlayId])}</span>
+      <span className="map-source-attribution">Natural Earth · QGIS Server local · escala variable</span>
+      {renderOpacity("Opacidad", `isolated-${overlayId}-opacity`, layers.overlayOpacities[overlayId], (value) => layers.onOverlayOpacityChange(overlayId, value))}
+      <InfoTip label={"Información de " + GEOGRAPHIC_OVERLAYS[overlayId].title}>{`${GEOGRAPHIC_OVERLAYS[overlayId].description} · Made with Natural Earth.`}</InfoTip>
+    </div>;
+  };
+  const title = (id: CartographicLayerId) => id === "high-resolution-imagery" ? "Satélite"
+    : id === "nasa-observation" ? "NASA"
+      : GEOGRAPHIC_OVERLAYS[id.slice(11) as GeographicOverlayId].title;
+
+  return <div className="cartographic-layer-panel cartographic-layer-panel--isolated">
+    <section className="layer-section visual-layer-section" aria-labelledby="isolated-visual-layers-title">
+      <div className="layer-section-heading"><h2 className="eyebrow" id="isolated-visual-layers-title">CAPAS VISUALES</h2>
+        <InfoTip label="Capas visuales">Las imágenes se combinan con el modelo y respetan su recorte. Cada fuente se puede ajustar por separado.</InfoTip>
+      </div>
+      <div className="visual-layer-grid">
+        {([
+          ["high-resolution-imagery", "Satélite", layers.imagerySource ? HIGH_RESOLUTION_IMAGERY[layers.imagerySource].title : "PNOA / Sentinel-2"],
+          ["nasa-observation", "NASA", layers.nasaProduct === "viirs" ? "VIIRS · 375 m" : "MODIS · 250 m"],
+        ] as Array<[CartographicLayerId, string, string]>).map(([id, label, subtitle]) => <div className="visual-layer-card-wrap" key={id}>
+          <button type="button" className={"visual-layer-card" + (visible(id) ? " is-active" : "")} aria-pressed={visible(id)} aria-label={(visible(id) ? "Desactivar " : "Activar ") + label} onClick={() => setVisible(id, !visible(id))}>
+            <span className={"base-map-preview base-map-preview--" + (id === "nasa-observation" ? "nasa" : "satellite")} aria-hidden="true" />
+            <span className="visual-layer-card__copy"><strong>{label}</strong><small>{subtitle}</small></span><span className="visual-layer-card__state" aria-hidden="true">{visible(id) ? "●" : ""}</span>
+          </button>
+        </div>)}
+      </div>
+      <div className="isolated-terrain-theme-control" role="group" aria-label="Representación temática">
+        <div className="layer-section-heading"><h3 className="eyebrow">RELIEVE</h3><InfoTip label="Representación del terreno">Cambiar el tema solo modifica la apariencia; la geometría y los resultados analíticos permanecen iguales.</InfoTip></div>
+        <div className="isolated-terrain-theme-options">
+          {([
+            ["natural", "Natural", true], ["elevation", "Elevación", true], ["hillshade", "Sombreado", true],
+            ["slope", "Pendientes", layers.thematicAvailability.slope], ["aspect", "Orientación", layers.thematicAvailability.aspect],
+          ] as Array<[TerrainModelTheme, string, boolean]>).map(([theme, label, available]) => <button key={theme} type="button" disabled={!available} aria-pressed={layers.terrainTheme === theme} onClick={() => layers.onTerrainThemeChange(theme)}>{label}</button>)}
+        </div>
+      </div>
+    </section>
+    <section className="layer-section geographic-layer-section" aria-labelledby="isolated-geographic-layers-title">
+      <div className="layer-section-heading"><h2 className="eyebrow" id="isolated-geographic-layers-title">INFORMACIÓN GEOGRÁFICA</h2>
+        <InfoTip label="Capas geográficas">Las capas transparentes se combinan de forma independiente sobre la superficie.</InfoTip>
+      </div>
+      <div className="overlay-layer-list">{geographicIds.map((id) => <div className="overlay-layer-row" key={id}>
+        <span className={"overlay-symbol overlay-symbol--" + id} aria-hidden="true"><ScanLine size={15} /></span>
+        <span className="layer-copy"><span className="layer-title">{GEOGRAPHIC_OVERLAYS[id].title}</span></span>
+        <Switch checked={layers.overlayVisibility[id]} onCheckedChange={(value) => layers.onOverlayVisibilityChange(id, value)} aria-label={(layers.overlayVisibility[id] ? "Ocultar " : "Mostrar ") + GEOGRAPHIC_OVERLAYS[id].title} />
+      </div>)}</div>
+    </section>
+    <section className="layer-section active-layer-order" aria-labelledby="isolated-active-layers-title">
+      <div className="layer-section-heading"><h2 className="eyebrow" id="isolated-active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
+      {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list">{activeLayers.map((id, index) => <div key={id} className="active-layer-card" draggable onDragStart={() => setDragging(id)} onDragOver={(event) => event.preventDefault()} onDrop={() => { if (dragging && dragging !== id) layers.onReorderLayer(dragging, id); setDragging(null); }} onDragEnd={() => setDragging(null)}>
+        <details className="active-layer-accordion"><summary><GripVertical size={13} aria-hidden="true" /><span>{title(id)}</span></summary>{renderSettings(id)}</details>
+        <div className="active-layer-actions"><Switch checked={visible(id)} onCheckedChange={(value) => setVisible(id, value)} aria-label={"Desactivar " + title(id)} />
+          <Button variant="ghost" size="icon" aria-label={"Bajar " + title(id)} disabled={index === 0} onClick={() => layers.onMoveLayer(id, -1)}><ChevronDown size={14} /></Button>
+          <Button variant="ghost" size="icon" aria-label={"Subir " + title(id)} disabled={index === activeLayers.length - 1} onClick={() => layers.onMoveLayer(id, 1)}><ChevronUp size={14} /></Button>
+        </div>
+      </div>)}</div>}
     </section>
   </div>;
 }

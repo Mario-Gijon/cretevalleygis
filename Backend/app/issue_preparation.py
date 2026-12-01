@@ -175,6 +175,8 @@ def _draft_publication_result(publication_id: UUID, payload: dict[str, Any]) -> 
                 "geometryId": item["geometry_id"],
                 "name": item["name"],
                 "type": item["geometry_type"],
+                "geometryRevision": item["geometry_revision"],
+                "geometryFingerprint": item["geometry_fingerprint"],
             }
             for item in payload["comparison"]["alternatives"]
         ],

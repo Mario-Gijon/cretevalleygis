@@ -16,12 +16,17 @@ import OlMap from "ol/Map.js";
 import LayerGroup from "ol/layer/Group.js";
 import WebGLTileLayer from "ol/layer/WebGLTile.js";
 import VectorTileLayer from "ol/layer/VectorTile.js";
-import type VectorLayer from "ol/layer/Vector.js";
 import type Geometry from "ol/geom/Geometry.js";
 import TileLayer from "ol/layer/Tile.js";
 import ImageLayer from "ol/layer/Image.js";
+import VectorLayer from "ol/layer/Vector.js";
+import VectorSource from "ol/source/Vector.js";
+import GeoJSON from "ol/format/GeoJSON.js";
+import Style from "ol/style/Style.js";
+import Stroke from "ol/style/Stroke.js";
+import Fill from "ol/style/Fill.js";
+import Text from "ol/style/Text.js";
 import TileWMS from "ol/source/TileWMS.js";
-import type VectorSource from "ol/source/Vector.js";
 import View from "ol/View.js";
 import {
   OPEN_FREE_MAP_ATTRIBUTION_HTML,
@@ -62,6 +67,8 @@ import {
   type ExplorationTerrainStatus,
 } from "@/lib/exploration-terrain";
 import { getSharedTerrariumDataTileSource, TERRARIUM_DATA_GUTTER } from "@/lib/terrarium-data-tile";
+import { loadGlobalContourCollections } from "@/lib/global-terrain-contour-source";
+import { resolveGlobalContourInterval, visibleDemTiles, type GlobalContourInterval } from "@/lib/global-terrain-contours";
 
 export type MapStatus = {
   ready: boolean;
@@ -78,6 +85,7 @@ export type BaseMapLayers = {
   qgis: ImageLayer<ImageWMS>;
   vector: VectorBaseMapLayers;
   overlays: OverlayLayers;
+  contours: VectorLayer<VectorSource<Feature<Geometry>>>;
   topography: Record<TopographicLayerId, WebGLTileLayer> | null;
   nasaObservation: TileLayer<XYZ>;
   highResolutionImagery: TileLayer<XYZ | TileWMS>;
@@ -93,6 +101,37 @@ function supportsWebGL(): boolean {
   if (!context) return false;
   (context as WebGLRenderingContext).getExtension("WEBGL_lose_context")?.loseContext();
   return true;
+}
+
+const contourStyleCache = new globalThis.Map<string, Style[]>();
+
+function globalContourStyles(
+  feature: Feature<Geometry>,
+  resolution: number,
+  settings: { majorLines: boolean; labels: boolean; width: number; color: string },
+): Style[] {
+  const major = settings.majorLines && feature.get("major") === true;
+  const showLabel = settings.labels && major && resolution < 650;
+  const key = `${major}:${showLabel}:${settings.width}:${settings.color}:${feature.get("label") ?? ""}`;
+  const cached = contourStyleCache.get(key);
+  if (cached) return cached;
+  const styles = [new Style({ stroke: new Stroke({ color: settings.color, width: settings.width * (major ? 1.65 : 1) }) })];
+  if (showLabel) styles.push(new Style({ text: new Text({
+    text: String(feature.get("label") ?? ""),
+    placement: "line",
+    repeat: 320,
+    overflow: true,
+    font: "600 10px Inter, sans-serif",
+    fill: new Fill({ color: settings.color }),
+    stroke: new Stroke({ color: "rgba(255,255,255,0.78)", width: 3 }),
+  }) }));
+  contourStyleCache.set(key, styles);
+  while (contourStyleCache.size > 160) {
+    const first = contourStyleCache.keys().next().value;
+    if (first === undefined) break;
+    contourStyleCache.delete(first);
+  }
+  return styles;
 }
 
 function colorChannel(color: string, channel: number): number {
@@ -313,6 +352,14 @@ type MapViewProps = {
   topographicVisibility: TopographicVisibility;
   topographicOpacities: TopographicOpacity;
   cartographicLayerOrder: CartographicLayerId[];
+  contoursVisible: boolean;
+  contourInterval: GlobalContourInterval;
+  contourOpacity: number;
+  contourMajorLines: boolean;
+  contourLabels: boolean;
+  contourLineWidth: number;
+  contourLineColor: string;
+  onContourStatusChange: (status: "disabled" | "loading" | "available" | "partial" | "no-data" | "error", resolution: string | null) => void;
   overlayOpacities: Record<GeographicOverlayId, number>;
   satelliteImageryVisible: boolean;
   satelliteImageryOpacity: number;
@@ -363,6 +410,14 @@ export default function MapView({
   topographicVisibility,
   topographicOpacities,
   cartographicLayerOrder,
+  contoursVisible,
+  contourInterval,
+  contourOpacity,
+  contourMajorLines,
+  contourLabels,
+  contourLineWidth,
+  contourLineColor,
+  onContourStatusChange,
   overlayOpacities,
   satelliteImageryVisible,
   satelliteImageryOpacity,
@@ -404,6 +459,15 @@ export default function MapView({
   const activeBaseMapRef = useRef<BaseMapId | null>(null);
   const disposedRef = useRef(false);
   const suspendedRef = useRef(false);
+  const activeRef = useRef(active);
+  const contourSettingsRef = useRef({ visible: contoursVisible, interval: contourInterval, opacity: contourOpacity,
+    majorLines: contourMajorLines, labels: contourLabels, width: contourLineWidth, color: contourLineColor });
+  const contourRefreshRef = useRef<(() => void) | null>(null);
+  const contourStatusCallbackRef = useRef(onContourStatusChange);
+  contourSettingsRef.current = { visible: contoursVisible, interval: contourInterval, opacity: contourOpacity,
+    majorLines: contourMajorLines, labels: contourLabels, width: contourLineWidth, color: contourLineColor };
+  contourStatusCallbackRef.current = onContourStatusChange;
+  activeRef.current = active;
   const centerRef = useRef(center);
   const zoomRef = useRef(zoom);
   centerRef.current = center;
@@ -502,6 +566,16 @@ export default function MapView({
         new ImageLayer({ source, visible: ["boundaries", "localities"].includes(id), opacity: overlayOpacities[id as GeographicOverlayId] / 100, zIndex: 20 }),
       ]),
     ) as OverlayLayers;
+    const contourSource = new VectorSource<Feature<Geometry>>({ wrapX: true });
+    const contourLayer = new VectorLayer({
+      source: contourSource,
+      visible: false,
+      opacity: contourSettingsRef.current.opacity / 100,
+      zIndex: 22,
+      style: (feature, resolution) => globalContourStyles(
+        feature as Feature<Geometry>, resolution, contourSettingsRef.current,
+      ),
+    });
     const webglAvailable = supportsWebGL();
     const terrainDataSource = webglAvailable ? getSharedTerrariumDataTileSource() : null;
     const explorationSource: DataTileSource | null = terrainDataSource?.source ?? null;
@@ -537,6 +611,7 @@ export default function MapView({
         overlayLayers.localities,
         overlayLayers.rivers,
         overlayLayers.lakes,
+        contourLayer,
         drawingsLayer,
         measurementsLayer,
         pointInspectorLayer,
@@ -562,6 +637,59 @@ export default function MapView({
         enableRotation: false,
       }),
     });
+
+    let contourController: AbortController | null = null;
+    let contourRequestKey = "";
+    const contourFormat = new GeoJSON();
+    const reportContourStatus = (status: "disabled" | "loading" | "available" | "partial" | "no-data" | "error", resolution: string | null) => {
+      contourStatusCallbackRef.current(status, resolution);
+    };
+    const refreshGlobalContours = () => {
+      const settings = contourSettingsRef.current;
+      if (!activeRef.current || !settings.visible) {
+        contourController?.abort();
+        contourController = null;
+        contourRequestKey = "";
+        contourSource.clear(true);
+        contourLayer.setVisible(false);
+        reportContourStatus("disabled", null);
+        return;
+      }
+      const size = map.getSize();
+      if (!size) return;
+      const view = map.getView();
+      const extent = view.calculateExtent(size) as [number, number, number, number];
+      const { zoom: tileZoom, tiles } = visibleDemTiles(
+        extent, view.getZoom() ?? 0, 36, EXPLORATION_TERRAIN.mapMinimumZoom, EXPLORATION_TERRAIN.maxDataZoom,
+      );
+      const intervalM = resolveGlobalContourInterval(settings.interval, view.getZoom() ?? 0);
+      const requestKey = `${tileZoom}:${intervalM}:${tiles.map((tile) => `${tile.x}/${tile.y}`).join(",")}`;
+      contourLayer.setVisible(true);
+      contourLayer.setOpacity(settings.opacity / 100);
+      contourLayer.changed();
+      if (requestKey === contourRequestKey && contourController && !contourController.signal.aborted) return;
+      contourController?.abort();
+      contourRequestKey = requestKey;
+      const controller = new AbortController();
+      contourController = controller;
+      reportContourStatus("loading", `${intervalM} m · DEM z${tileZoom}`);
+      void loadGlobalContourCollections(tiles, intervalM, controller.signal).then(({ collection, failedTiles }) => {
+        if (controller.signal.aborted || contourController !== controller) return;
+        contourSource.clear(true);
+        contourSource.addFeatures(contourFormat.readFeatures(collection, { featureProjection: "EPSG:3857" }));
+        const status = failedTiles === tiles.length && tiles.length > 0 ? "error"
+          : failedTiles > 0 ? "partial" : collection.features.length > 0 ? "available" : "no-data";
+        reportContourStatus(status, `${intervalM} m · DEM z${tileZoom}`);
+      }).catch((error: unknown) => {
+        if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
+        if (contourController !== controller) return;
+        contourSource.clear(true);
+        reportContourStatus("error", `DEM z${tileZoom}`);
+      });
+    };
+    contourRefreshRef.current = refreshGlobalContours;
+    map.on("moveend", refreshGlobalContours);
+    map.on("change:size", refreshGlobalContours);
 
     const sampledTiles = new globalThis.Map<string, Float32Array>();
     const explorationTileStates = new globalThis.Map<string, {
@@ -890,6 +1018,7 @@ export default function MapView({
       nasaObservation: nasaObservationLayer,
       highResolutionImagery: highResolutionLayer,
       highResolutionImageryPending: highResolutionPendingLayer,
+      contours: contourLayer,
     };
     setMapGeneration((generation) => generation + 1);
     const updateCenter = () => {
@@ -910,6 +1039,7 @@ export default function MapView({
     map.on("moveend", updateCenter);
     map.on("change:size", updateCenter);
     updateCenter();
+    refreshGlobalContours();
     const detachDrawingTools = onMapReady(map);
 
     return () => {
@@ -943,6 +1073,10 @@ export default function MapView({
       map.un("rendercomplete", firstRender);
       map.un("moveend", updateCenter);
       map.un("change:size", updateCenter);
+      map.un("moveend", refreshGlobalContours);
+      map.un("change:size", refreshGlobalContours);
+      contourController?.abort();
+      contourRefreshRef.current = null;
       detachDrawingTools?.();
       map.setTarget(undefined);
       mapRef.current = null;
@@ -1089,7 +1223,7 @@ export default function MapView({
       settleTimer = window.setTimeout(() => {
         if (failureTimer !== null) window.clearTimeout(failureTimer);
         failureTimer = null;
-        if (hadError || !loadedAny || baseLayersRef.current !== layers) {
+        if (!loadedAny || baseLayersRef.current !== layers) {
           pending.setVisible(false);
           primary.setVisible(primary.get("imageryLoaded") === true);
           onHighResolutionImageryStatusChange("error");
@@ -1102,7 +1236,7 @@ export default function MapView({
         layers.highResolutionImagery = pending;
         layers.highResolutionImageryPending = oldPrimary;
         onHighResolutionImageryDisplayedSourceChange(highResolutionImagerySource);
-        onHighResolutionImageryStatusChange("available");
+        onHighResolutionImageryStatusChange(hadError ? "partial" : "available");
       }, 120);
     };
     const onStart = () => {
@@ -1141,6 +1275,16 @@ export default function MapView({
   }, [active, baseLayersRef, overlayOpacities, overlayVisibility]);
 
   useEffect(() => {
+    const layer = baseLayersRef.current?.contours;
+    if (!layer) return;
+    layer.setOpacity(contourOpacity / 100);
+    layer.setVisible(active && contoursVisible);
+    layer.changed();
+    contourRefreshRef.current?.();
+  }, [active, baseLayersRef, contoursVisible, contourInterval, contourOpacity, contourMajorLines, contourLabels,
+    contourLineWidth, contourLineColor, mapGeneration]);
+
+  useEffect(() => {
     const layers = baseLayersRef.current;
     if (!layers) return;
     const indexById = new globalThis.Map(cartographicLayerOrder.map((id, index) => [id, index] as const));
@@ -1148,6 +1292,7 @@ export default function MapView({
     layers.highResolutionImagery.setZIndex(order("high-resolution-imagery"));
     layers.highResolutionImageryPending.setZIndex(order("high-resolution-imagery") + 0.01);
     layers.nasaObservation.setZIndex(order("nasa-observation"));
+    layers.contours.setZIndex(order("geographic:contours"));
     (Object.keys(layers.overlays) as GeographicOverlayId[]).forEach((id) => layers.overlays[id].setZIndex(order(`geographic:${id}`)));
     if (layers.topography) (Object.keys(layers.topography) as TopographicLayerId[]).forEach((id) => layers.topography?.[id].setZIndex(order(`topography:${id}`)));
     // Drawings and interaction overlays always stay above cartographic layers.

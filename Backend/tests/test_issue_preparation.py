@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 from app.auth import Principal
-from app.issue_preparation import IssuePreparationSelection, prepare_issue_comparisons
+from app.issue_preparation import IssuePreparationSelection, _draft_publication_result, prepare_issue_comparisons
 from app.routers.projects import _version
 
 
@@ -46,6 +46,24 @@ def cursor(rows: list) -> SimpleNamespace:
 
 
 class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
+    def test_draft_publication_returns_geometry_revision_and_fingerprint(self):
+        publication_id = UUID("c0000000-0000-0000-0000-000000000003")
+        geometry_id = UUID("c1000000-0000-0000-0000-000000000004")
+        result = _draft_publication_result(publication_id, {
+            "source": {"project_id": str(PROJECT_A), "project_name": "Project A"},
+            "criteria": [],
+            "comparison": {"alternatives": [{
+                "geometry_id": geometry_id,
+                "name": "Area",
+                "geometry_type": "Polygon",
+                "geometry_revision": 7,
+                "geometry_fingerprint": "a" * 64,
+            }]},
+        })
+
+        self.assertEqual(result["alternatives"][0]["geometryRevision"], 7)
+        self.assertEqual(result["alternatives"][0]["geometryFingerprint"], "a" * 64)
+
     async def test_real_surface_value_missing_analysis_and_point_incompatibility(self):
         points = geometry(PROJECT_A, 1, POINT)
         area = geometry(PROJECT_B, 2, AREA)

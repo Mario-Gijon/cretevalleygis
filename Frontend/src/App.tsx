@@ -70,6 +70,7 @@ import { getPersistentAnalysis, getPersistentModelAvailability, listPersistentAn
 import type { GeoJSONDrawingGeometry } from "@/lib/geometry-types";
 import {
   DEFAULT_OVERLAY_VISIBILITY,
+  GLOBAL_CONTOUR_LAYER,
   resolveHighResolutionImagery,
   type CartographicLayerId,
   type HighResolutionImageryMode,
@@ -80,6 +81,7 @@ import {
   type SatelliteImagerySourceId,
   type SatelliteImageryStatus,
 } from "@/lib/cartographic-layers";
+import type { GlobalContourInterval } from "@/lib/global-terrain-contours";
 import { useNasaGibsDates } from "@/hooks/useNasaGibsDates";
 import type { NasaGibsProductId } from "@/lib/nasa-gibs";
 import {
@@ -227,6 +229,7 @@ function initialLayerOrder(): CartographicLayerId[] {
     "high-resolution-imagery", "nasa-observation",
     "topography:elevation", "topography:slope", "topography:aspect", "topography:hillshade",
     "geographic:boundaries", "geographic:localities", "geographic:rivers", "geographic:lakes",
+    GLOBAL_CONTOUR_LAYER.id,
   ];
   try {
     const saved = JSON.parse(window.localStorage.getItem("cv-gis-cartographic-layer-order") ?? "null") as unknown;
@@ -238,6 +241,26 @@ function initialLayerOrder(): CartographicLayerId[] {
     // Use the stable default stack if storage is unavailable.
   }
   return fallback;
+}
+
+function initialGlobalContourInterval(): GlobalContourInterval {
+  try {
+    const stored = window.localStorage.getItem("cv-gis-global-contour-interval");
+    if (stored === "5" || stored === "10" || stored === "20" || stored === "50" || stored === "100" || stored === "200") return Number(stored) as Exclude<GlobalContourInterval, "auto">;
+  } catch { /* use the automatic interval */ }
+  return "auto";
+}
+
+function initialGlobalContourNumber(key: string, fallback: number, minimum: number, maximum: number): number {
+  try {
+    const stored = Number(window.localStorage.getItem(key));
+    return Number.isFinite(stored) ? Math.max(minimum, Math.min(maximum, stored)) : fallback;
+  } catch { return fallback; }
+}
+
+function initialGlobalContourBoolean(key: string, fallback = false): boolean {
+  try { return window.localStorage.getItem(key) === null ? fallback : window.localStorage.getItem(key) === "true"; }
+  catch { return fallback; }
 }
 
 function initialTerrain3DStyle(): OpenFreeMapId {
@@ -397,6 +420,18 @@ export default function App() {
     rivers: true,
     lakes: true,
   });
+  const [contoursVisible, setContoursVisible] = useState(() => initialGlobalContourBoolean("cv-gis-global-contours-visible"));
+  const [contourInterval, setContourInterval] = useState<GlobalContourInterval>(initialGlobalContourInterval);
+  const [contourOpacity, setContourOpacity] = useState(() => initialGlobalContourNumber("cv-gis-global-contour-opacity", 82, 0, 100));
+  const [contourMajorLines, setContourMajorLines] = useState(() => initialGlobalContourBoolean("cv-gis-global-contour-major-lines", true));
+  const [contourLabels, setContourLabels] = useState(() => initialGlobalContourBoolean("cv-gis-global-contour-labels", true));
+  const [contourLineWidth, setContourLineWidth] = useState(() => initialGlobalContourNumber("cv-gis-global-contour-line-width", 1.25, 0.5, 3));
+  const [contourLineColor, setContourLineColor] = useState(() => {
+    try { return window.localStorage.getItem("cv-gis-global-contour-line-color") || "#263b45"; }
+    catch { return "#263b45"; }
+  });
+  const [contourStatus, setContourStatus] = useState<"disabled" | "loading" | "available" | "partial" | "no-data" | "error">("disabled");
+  const [contourResolution, setContourResolution] = useState<string | null>(null);
   const [satelliteImageryVisible, setSatelliteImageryVisible] = useState(false);
   const [satelliteImagerySourceId, setSatelliteImagerySourceId] = useState(initialSatelliteImagerySource);
   const [satelliteImageryOpacity, setSatelliteImageryOpacity] = useState(initialSatelliteImageryOpacity);
@@ -452,6 +487,18 @@ export default function App() {
   baseMapRef.current = baseMap;
   viewModeRef.current = viewMode;
   terrainCameraRef.current = terrainCamera;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem("cv-gis-global-contours-visible", String(contoursVisible));
+      window.localStorage.setItem("cv-gis-global-contour-interval", String(contourInterval));
+      window.localStorage.setItem("cv-gis-global-contour-opacity", String(contourOpacity));
+      window.localStorage.setItem("cv-gis-global-contour-major-lines", String(contourMajorLines));
+      window.localStorage.setItem("cv-gis-global-contour-labels", String(contourLabels));
+      window.localStorage.setItem("cv-gis-global-contour-line-width", String(contourLineWidth));
+      window.localStorage.setItem("cv-gis-global-contour-line-color", contourLineColor);
+    } catch { /* retain the layer settings for this session */ }
+  }, [contoursVisible, contourInterval, contourOpacity, contourMajorLines, contourLabels, contourLineWidth, contourLineColor]);
 
   useEffect(() => {
     elevationProfiles.syncElements(drawingTools.elements.map(({ id, geometryType, geometryRevision }) => ({
@@ -1011,7 +1058,8 @@ export default function App() {
     imageryOpacity: highResolutionImageryOpacity,
     nasaOpacity: satelliteImageryOpacity,
     cartographyOpacity: 85,
-  }), [baseMap, effectiveObservationDate, highResolutionImageryMode, highResolutionImageryOpacity, highResolutionImageryVisible, overlayVisibility, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible]);
+    geographicOpacities: overlayOpacities,
+  }), [baseMap, effectiveObservationDate, highResolutionImageryMode, highResolutionImageryOpacity, highResolutionImageryVisible, overlayOpacities, overlayVisibility, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible]);
   const navigateIsolatedTerrain = useCallback((id: string) => {
     const area = areaElements.find((item) => item.id === id);
     const analysis = area ? terrainAnalysis.analyses[area.id] : undefined;
@@ -1910,6 +1958,22 @@ export default function App() {
             layerOrder={cartographicLayerOrder}
             onMoveLayer={moveCartographicLayer}
             onReorderLayer={reorderCartographicLayer}
+            contoursVisible={contoursVisible}
+            onContoursVisibleChange={setContoursVisible}
+            contourInterval={contourInterval}
+            onContourIntervalChange={setContourInterval}
+            contourOpacity={contourOpacity}
+            onContourOpacityChange={setContourOpacity}
+            contourMajorLines={contourMajorLines}
+            onContourMajorLinesChange={setContourMajorLines}
+            contourLabels={contourLabels}
+            onContourLabelsChange={setContourLabels}
+            contourLineWidth={contourLineWidth}
+            onContourLineWidthChange={setContourLineWidth}
+            contourLineColor={contourLineColor}
+            onContourLineColorChange={setContourLineColor}
+            contourStatus={contourStatus}
+            contourResolution={contourResolution}
           />
           </>}
 
@@ -2152,6 +2216,14 @@ export default function App() {
             topographicVisibility={topographicVisibility}
             topographicOpacities={topographicOpacities}
             cartographicLayerOrder={cartographicLayerOrder}
+            contoursVisible={contoursVisible}
+            contourInterval={contourInterval}
+            contourOpacity={contourOpacity}
+            contourMajorLines={contourMajorLines}
+            contourLabels={contourLabels}
+            contourLineWidth={contourLineWidth}
+            contourLineColor={contourLineColor}
+            onContourStatusChange={(status, resolution) => { if (viewMode === "2d") { setContourStatus(status); setContourResolution(resolution); } }}
             overlayVisibility={overlayVisibility}
             overlayOpacities={overlayOpacities}
             satelliteImageryVisible={satelliteImageryVisible}
@@ -2193,6 +2265,14 @@ export default function App() {
                 pitch={terrainCamera?.pitch ?? 58}
                 styleId={terrain3DStyle}
                 cartographicLayerOrder={cartographicLayerOrder}
+                contoursVisible={contoursVisible}
+                contourInterval={contourInterval}
+                contourOpacity={contourOpacity}
+                contourMajorLines={contourMajorLines}
+                contourLabels={contourLabels}
+                contourLineWidth={contourLineWidth}
+                contourLineColor={contourLineColor}
+                onContourStatusChange={(status, resolution) => { if (viewMode === "3d") { setContourStatus(status); setContourResolution(resolution); } }}
                 satelliteImageryVisible={satelliteImageryVisible}
                 satelliteImageryOpacity={satelliteImageryOpacity}
                 satelliteImagerySourceId={satelliteImagerySourceId}
@@ -2496,6 +2576,9 @@ export default function App() {
             navigationPosition={isolatedTerrainNavigationIndex >= 0 ? { current: isolatedTerrainNavigationIndex + 1, total: isolatedTerrainNavigationItems.length } : null}
             onNavigate={navigateIsolatedTerrain}
             imagePreferences={isolatedTerrainImagePreferences}
+            cartographicLayerOrder={cartographicLayerOrder}
+            onMoveCartographicLayer={moveCartographicLayer}
+            onReorderCartographicLayer={reorderCartographicLayer}
             onClose={() => setIsolatedTerrainTarget(null)}
           />
         </Suspense>
@@ -2518,6 +2601,9 @@ export default function App() {
             navigationPosition={dssTerrainNavigationIndex >= 0 ? { current: dssTerrainNavigationIndex + 1, total: dssTerrainNavigationItems.length } : null}
             onNavigate={(id) => dssIssueModelNavigatorRef.current?.(id)}
             imagePreferences={isolatedTerrainImagePreferences}
+            cartographicLayerOrder={cartographicLayerOrder}
+            onMoveCartographicLayer={moveCartographicLayer}
+            onReorderCartographicLayer={reorderCartographicLayer}
             modelContextLabel={dssIssueTerrainTarget.origin === "published_analysis"
               ? "Modelo recuperado del análisis publicado vinculado a esta geometría."
               : "Visualización topográfica actual; no es evidencia histórica del Issue."}

@@ -81,7 +81,7 @@ export const HIGH_RESOLUTION_IMAGERY = {
 
 export type HighResolutionImageryMode = "automatic" | "sentinel2024" | "pnoa";
 export type HighResolutionImagerySourceId = keyof typeof HIGH_RESOLUTION_IMAGERY;
-export type HighResolutionImageryStatus = "disabled" | "loading" | "available" | "no-coverage" | "error";
+export type HighResolutionImageryStatus = "disabled" | "loading" | "available" | "partial" | "no-coverage" | "error";
 export const PNOA_MIN_ZOOM = 13;
 
 export function highResolutionImageryResolution(
@@ -311,11 +311,19 @@ export const GEOGRAPHIC_OVERLAYS = {
 export type GeographicOverlayId = keyof typeof GEOGRAPHIC_OVERLAYS;
 export type GeographicOverlayVisibility = Record<GeographicOverlayId, boolean>;
 
+export const GLOBAL_CONTOUR_LAYER = {
+  id: "geographic:contours" as const,
+  title: "Curvas de nivel",
+  source: "Mapzen Terrain Tiles",
+  description: "Curvas calculadas bajo demanda desde el DEM visible; intervalo automático o configurable.",
+};
+
 export type CartographicLayerId =
   | "high-resolution-imagery"
   | "nasa-observation"
   | `topography:${import("@/lib/topographic-layers").TopographicLayerId}`
-  | `geographic:${GeographicOverlayId}`;
+  | `geographic:${GeographicOverlayId}`
+  | typeof GLOBAL_CONTOUR_LAYER.id;
 
 export const DEFAULT_OVERLAY_VISIBILITY: GeographicOverlayVisibility = {
   boundaries: true,

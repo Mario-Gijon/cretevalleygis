@@ -38,7 +38,8 @@ import {
   terrainTextureUvForMesh,
   type TerrainTextureRequest,
 } from "@/lib/terrain-map-textures";
-import { GEOGRAPHIC_OVERLAYS, type HighResolutionImageryMode } from "@/lib/cartographic-layers";
+import { CartographicLayerPanel } from "@/components/CartographicLayerPanel";
+import { GEOGRAPHIC_OVERLAYS, type CartographicLayerId, type GeographicOverlayId, type HighResolutionImageryMode } from "@/lib/cartographic-layers";
 import { type NasaGibsProductId } from "@/lib/nasa-gibs";
 import "@/components/IsolatedTerrainView.css";
 
@@ -51,6 +52,7 @@ type TerrainImagePreferences = {
   nasaDate: string;
   cartographyVisible: boolean;
   geographicVisibility: Record<keyof typeof GEOGRAPHIC_OVERLAYS, boolean>;
+  geographicOpacities: Record<keyof typeof GEOGRAPHIC_OVERLAYS, number>;
   imageryOpacity: number;
   nasaOpacity: number;
   cartographyOpacity: number;
@@ -69,6 +71,9 @@ type IsolatedTerrainViewProps = {
   navigationPosition?: { current: number; total: number } | null;
   onNavigate?: (id: string) => void;
   imagePreferences?: TerrainImagePreferences;
+  cartographicLayerOrder: CartographicLayerId[];
+  onMoveCartographicLayer: (id: CartographicLayerId, direction: -1 | 1) => void;
+  onReorderCartographicLayer: (from: CartographicLayerId, to: CartographicLayerId) => void;
   onClose: () => void;
 };
 
@@ -89,11 +94,18 @@ type ContourCache = {
   result: TerrainContourBuildResult;
 };
 
-type TerrainTextureLayer = "imagery" | "nasa" | "cartography";
+type TerrainTextureLayer = "imagery" | "nasa" | `geographic:${GeographicOverlayId}`;
 type TerrainTextureState = TerrainImagePreferences & {
   geographicVisibility: Record<keyof typeof GEOGRAPHIC_OVERLAYS, boolean>;
 };
 type TextureLayerStatus = "idle" | "loading" | "available" | "partial" | "unavailable" | "error";
+
+function idleTextureStatuses(): Record<TerrainTextureLayer, TextureLayerStatus> {
+  return {
+    imagery: "idle", nasa: "idle", "geographic:boundaries": "idle", "geographic:localities": "idle",
+    "geographic:rivers": "idle", "geographic:lakes": "idle",
+  };
+}
 const TERRAIN_TEXTURES_STORAGE_KEY = "cv-gis-isolated-terrain-textures";
 
 const MODEL_SHAPE_STORAGE_KEY = "cv-gis-isolated-terrain-shape";
@@ -150,6 +162,7 @@ function readTextureState(defaults?: TerrainImagePreferences): TerrainTextureSta
     imageryVisible: false, imageryMode: "automatic", nasaVisible: false, nasaProduct: "viirs",
     nasaDate: new Date().toISOString().slice(0, 10), cartographyVisible: false,
     geographicVisibility: { boundaries: true, localities: true, rivers: false, lakes: false },
+    geographicOpacities: { boundaries: 100, localities: 100, rivers: 100, lakes: 100 },
     imageryOpacity: 100, nasaOpacity: 85, cartographyOpacity: 85,
   };
   try {
@@ -170,6 +183,12 @@ function readTextureState(defaults?: TerrainImagePreferences): TerrainTextureSta
         localities: typeof storedVisibility?.localities === "boolean" ? storedVisibility.localities : fallback.geographicVisibility.localities,
         rivers: typeof storedVisibility?.rivers === "boolean" ? storedVisibility.rivers : fallback.geographicVisibility.rivers,
         lakes: typeof storedVisibility?.lakes === "boolean" ? storedVisibility.lakes : fallback.geographicVisibility.lakes,
+      },
+      geographicOpacities: {
+        boundaries: opacity((stored as Partial<TerrainTextureState>).geographicOpacities?.boundaries, fallback.geographicOpacities.boundaries),
+        localities: opacity((stored as Partial<TerrainTextureState>).geographicOpacities?.localities, fallback.geographicOpacities.localities),
+        rivers: opacity((stored as Partial<TerrainTextureState>).geographicOpacities?.rivers, fallback.geographicOpacities.rivers),
+        lakes: opacity((stored as Partial<TerrainTextureState>).geographicOpacities?.lakes, fallback.geographicOpacities.lakes),
       },
       imageryOpacity: opacity(stored.imageryOpacity, fallback.imageryOpacity),
       nasaOpacity: opacity(stored.nasaOpacity, fallback.nasaOpacity),
@@ -383,7 +402,7 @@ function scheduleSceneRender(
   });
 }
 
-export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, persistentIdentity, issueModelEndpoint, modelContextLabel, theme, navigationItems = [], navigationId, navigationPosition, onNavigate, imagePreferences, onClose }: IsolatedTerrainViewProps) {
+export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, persistentIdentity, issueModelEndpoint, modelContextLabel, theme, navigationItems = [], navigationId, navigationPosition, onNavigate, imagePreferences, cartographicLayerOrder, onMoveCartographicLayer, onReorderCartographicLayer, onClose }: IsolatedTerrainViewProps) {
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
   const [retryVersion, setRetryVersion] = useState(0);
   const [rendererVersion, setRendererVersion] = useState(0);
@@ -399,7 +418,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const [emphasizeMajorContours, setEmphasizeMajorContours] = useState(() => readSessionBoolean(MODEL_CONTOUR_MAJORS_STORAGE_KEY, true));
   const [contourOpacity, setContourOpacity] = useState(() => readSessionRatio(MODEL_CONTOUR_OPACITY_STORAGE_KEY, 0.78, 0.2, 1));
   const [textureState, setTextureState] = useState<TerrainTextureState>(() => readTextureState(imagePreferences));
-  const [textureStatus, setTextureStatus] = useState<Record<TerrainTextureLayer, TextureLayerStatus>>({ imagery: "idle", nasa: "idle", cartography: "idle" });
+  const [textureStatus, setTextureStatus] = useState<Record<TerrainTextureLayer, TextureLayerStatus>>(idleTextureStatuses);
   const [textureAttributions, setTextureAttributions] = useState<Partial<Record<TerrainTextureLayer, string>>>({});
   const [textureLabels, setTextureLabels] = useState<Partial<Record<TerrainTextureLayer, string>>>({});
   const [contourSummary, setContourSummary] = useState<TerrainContourBuildResult | null>(null);
@@ -430,6 +449,10 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const contourAttachedRef = useRef<{ model: TerrainModelResponse; meshData: TerrainMeshData; intervalM: number; rendererVersion: number } | null>(null);
   const textureGroupsRef = useRef<Partial<Record<TerrainTextureLayer, THREE.Group>>>({});
   const textureMaterialsRef = useRef<Partial<Record<TerrainTextureLayer, THREE.MeshBasicMaterial>>>({});
+  const textureRequestKeysRef = useRef<Partial<Record<TerrainTextureLayer, string>>>({});
+  const textureControllersRef = useRef<Partial<Record<TerrainTextureLayer, AbortController>>>({});
+  const textureLayerRunnerRef = useRef<((id: TerrainTextureLayer, request: TerrainTextureRequest | null, status?: TextureLayerStatus) => void) | null>(null);
+  const cartographicLayerOrderRef = useRef(cartographicLayerOrder);
   const surfaceColorAttributesRef = useRef<Partial<Record<ModelExtent, THREE.BufferAttribute>>>({});
   const modelShapeRef = useRef(modelShape);
   const modelExtentRef = useRef(modelExtent);
@@ -442,6 +465,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const resetViewRef = useRef<(() => void) | null>(null);
   const topViewRef = useRef<(() => void) | null>(null);
   const themeRef = useRef(theme);
+  cartographicLayerOrderRef.current = cartographicLayerOrder;
   const frameRequestRef = useRef<number | null>(null);
   const meshBuildResult = useMemo((): { variants: TerrainMeshVariants | null } => {
     if (loadState.status !== "ready") return { variants: null };
@@ -875,6 +899,9 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
           });
         });
       }
+      Object.values(textureControllersRef.current).forEach((controller) => controller?.abort());
+      textureControllersRef.current = {};
+      textureRequestKeysRef.current = {};
       textureGroupsRef.current = {};
       textureMaterialsRef.current = {};
       for (const supportGroup of Object.values(supportGroups)) {
@@ -917,44 +944,52 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   }, [textureState]);
 
   useEffect(() => {
-    const opacityByLayer: Record<TerrainTextureLayer, number> = {
-      imagery: textureState.imageryOpacity / 100,
-      nasa: textureState.nasaOpacity / 100,
-      cartography: textureState.cartographyOpacity / 100,
-    };
     for (const [id, group] of Object.entries(textureGroupsRef.current) as Array<[TerrainTextureLayer, THREE.Group]>) {
+      const opacity = id === "imagery" ? textureState.imageryOpacity / 100
+        : id === "nasa" ? textureState.nasaOpacity / 100
+          : textureState.geographicOpacities[id.slice(11) as GeographicOverlayId] / 100;
       group.traverse((child) => {
         if (!(child instanceof THREE.Mesh)) return;
         const materials = Array.isArray(child.material) ? child.material : [child.material];
-        materials.forEach((material) => {
-          if (material instanceof THREE.MeshBasicMaterial) material.opacity = opacityByLayer[id];
-        });
+        materials.forEach((material) => { if (material instanceof THREE.MeshBasicMaterial) material.opacity = opacity; });
       });
     }
     scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
-  }, [textureState.imageryOpacity, textureState.nasaOpacity, textureState.cartographyOpacity]);
+  }, [textureState.imageryOpacity, textureState.nasaOpacity, textureState.geographicOpacities]);
+
+  useEffect(() => {
+    for (const [id, group] of Object.entries(textureGroupsRef.current) as Array<[TerrainTextureLayer, THREE.Group]>) {
+      const layerId: CartographicLayerId = id === "imagery" ? "high-resolution-imagery" : id === "nasa" ? "nasa-observation" : id;
+      const stackIndex = cartographicLayerOrder.indexOf(layerId);
+      group.traverse((child) => { if (child instanceof THREE.Mesh) child.renderOrder = 1.2 + Math.max(0, stackIndex) * 0.01; });
+    }
+    scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
+  }, [cartographicLayerOrder]);
 
   useEffect(() => {
     const model = loadState.status === "ready" ? loadState.model : null;
     const terrainGroup = modelGroupRef.current;
     const variants = meshVariants;
     if (!model || !terrainGroup || !variants || !rendererRef.current || !sceneRef.current) return;
-    const controller = new AbortController();
     let active = true;
 
     const removeTextureLayer = (id: TerrainTextureLayer) => {
+      textureControllersRef.current[id]?.abort();
+      delete textureControllersRef.current[id];
+      delete textureRequestKeysRef.current[id];
       const old = textureGroupsRef.current[id];
-      if (!old) return;
-      terrainGroup.remove(old);
-      old.traverse((child) => {
-        if (!(child instanceof THREE.Mesh)) return;
-        child.geometry.dispose();
-        const materials = Array.isArray(child.material) ? child.material : [child.material];
-        materials.forEach((material) => {
-          if (material instanceof THREE.MeshBasicMaterial) material.map?.dispose();
-          material.dispose();
+      if (old) {
+        terrainGroup.remove(old);
+        old.traverse((child) => {
+          if (!(child instanceof THREE.Mesh)) return;
+          child.geometry.dispose();
+          const materials = Array.isArray(child.material) ? child.material : [child.material];
+          materials.forEach((material) => {
+            if (material instanceof THREE.MeshBasicMaterial) material.map?.dispose();
+            material.dispose();
+          });
         });
-      });
+      }
       delete textureGroupsRef.current[id];
       delete textureMaterialsRef.current[id];
       setTextureAttributions((current) => { const next = { ...current }; delete next[id]; return next; });
@@ -962,15 +997,22 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     };
 
     const showTextureLayer = async (id: TerrainTextureLayer, request: TerrainTextureRequest) => {
+      const { opacity: _opacity, ...requestSource } = request;
+      const requestKey = `${id}:${JSON.stringify(requestSource)}:${model.analysis_id}:${rendererVersion}`;
+      if (textureGroupsRef.current[id] && textureRequestKeysRef.current[id] === requestKey) return;
+      textureControllersRef.current[id]?.abort();
+      const controller = new AbortController();
+      textureControllersRef.current[id] = controller;
       setTextureStatus((current) => ({ ...current, [id]: "loading" }));
       const selectedData = variants[modelExtentRef.current].data ?? variants.isolated.data ?? variants.context.data;
       if (!selectedData) {
+        delete textureControllersRef.current[id];
         setTextureStatus((current) => ({ ...current, [id]: "unavailable" }));
         return;
       }
       try {
         const result = await buildTerrainMapTexture(model, request, controller.signal);
-        if (!active || controller.signal.aborted) return;
+        if (!active || controller.signal.aborted || textureControllersRef.current[id] !== controller) return;
         const texture = new THREE.CanvasTexture(result.canvas);
         texture.flipY = true;
         texture.channel = 2;
@@ -1012,7 +1054,8 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
           });
           const overlay = new THREE.Mesh(geometry, material);
           overlay.name = `${id} ${extent} texture`;
-          overlay.renderOrder = id === "cartography" ? 1.4 : id === "nasa" ? 1.3 : 1.2;
+          const stackIndex = cartographicLayerOrderRef.current.indexOf(id === "imagery" ? "high-resolution-imagery" : id === "nasa" ? "nasa-observation" : id);
+          overlay.renderOrder = 1.2 + Math.max(0, stackIndex) * 0.01;
           const extentGroup = new THREE.Group();
           extentGroup.name = extent;
           extentGroup.visible = extent === modelExtentRef.current;
@@ -1022,43 +1065,70 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
         }
         if (textureGroupsRef.current[id]) removeTextureLayer(id);
         textureGroupsRef.current[id] = root;
+        textureRequestKeysRef.current[id] = requestKey;
+        delete textureControllersRef.current[id];
         terrainGroup.add(root);
         setTextureAttributions((current) => ({ ...current, [id]: result.attribution.replace(/<[^>]*>/g, "") }));
         setTextureLabels((current) => ({ ...current, [id]: result.label }));
         setTextureStatus((current) => ({ ...current, [id]: result.partialCoverage ? "partial" : "available" }));
         scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
       } catch (reason) {
-        if (!active || controller.signal.aborted || (reason instanceof DOMException && reason.name === "AbortError")) return;
+        if (!active || controller.signal.aborted || textureControllersRef.current[id] !== controller
+          || (reason instanceof DOMException && reason.name === "AbortError")) return;
+        delete textureControllersRef.current[id];
         setTextureStatus((current) => ({ ...current, [id]: "error" }));
       }
     };
-
-    if (!textureState.imageryVisible) {
-      removeTextureLayer("imagery"); setTextureStatus((current) => ({ ...current, imagery: "idle" }));
-    } else {
-      const source = resolveTerrainImagerySource(model, textureState.imageryMode, 16);
-      if (!source) {
-        setTextureStatus((current) => ({ ...current, imagery: "unavailable" }));
-      } else {
-        void showTextureLayer("imagery", { id: source, opacity: textureState.imageryOpacity });
+    const runLayer = (id: TerrainTextureLayer, request: TerrainTextureRequest | null, status: TextureLayerStatus = "idle") => {
+      if (request) {
+        void showTextureLayer(id, request);
+        return;
       }
-    }
-    if (!textureState.nasaVisible) {
-      removeTextureLayer("nasa"); setTextureStatus((current) => ({ ...current, nasa: "idle" }));
-    } else if (!textureState.nasaDate) {
-      setTextureStatus((current) => ({ ...current, nasa: "error" }));
-    } else {
-      void showTextureLayer("nasa", { id: "nasa", opacity: textureState.nasaOpacity, product: textureState.nasaProduct, date: textureState.nasaDate });
-    }
-    const enabledOverlays = (Object.keys(GEOGRAPHIC_OVERLAYS) as Array<keyof typeof GEOGRAPHIC_OVERLAYS>).filter((id) => textureState.geographicVisibility[id]);
-    if (!textureState.cartographyVisible) {
-      removeTextureLayer("cartography"); setTextureStatus((current) => ({ ...current, cartography: "idle" }));
-    } else {
-      void showTextureLayer("cartography", { id: "cartography", opacity: textureState.cartographyOpacity, overlays: enabledOverlays });
-    }
+      if (status === "idle") removeTextureLayer(id);
+      else {
+        textureControllersRef.current[id]?.abort();
+        delete textureControllersRef.current[id];
+      }
+      setTextureStatus((current) => ({ ...current, [id]: status }));
+    };
+    textureLayerRunnerRef.current = runLayer;
 
-    return () => { active = false; controller.abort(); };
-  }, [loadState, meshVariants, modelExtent, rendererVersion, textureState]);
+    return () => {
+      active = false;
+      Object.values(textureControllersRef.current).forEach((controller) => controller?.abort());
+      textureControllersRef.current = {};
+      textureLayerRunnerRef.current = null;
+    };
+  }, [loadState, meshVariants, rendererVersion]);
+
+  useEffect(() => {
+    const runner = textureLayerRunnerRef.current;
+    if (!runner || loadState.status !== "ready") return;
+    if (!textureState.imageryVisible) runner("imagery", null);
+    else {
+      const source = resolveTerrainImagerySource(loadState.model, textureState.imageryMode, 16);
+      if (!source) runner("imagery", null, "unavailable");
+      else runner("imagery", { id: source, opacity: textureState.imageryOpacity });
+    }
+  }, [loadState, meshVariants, rendererVersion, textureState.imageryVisible, textureState.imageryMode, textureState.imageryOpacity]);
+
+  useEffect(() => {
+    const runner = textureLayerRunnerRef.current;
+    if (!runner || loadState.status !== "ready") return;
+    if (!textureState.nasaVisible) runner("nasa", null);
+    else if (!textureState.nasaDate) runner("nasa", null, "error");
+    else runner("nasa", { id: "nasa", opacity: textureState.nasaOpacity, product: textureState.nasaProduct, date: textureState.nasaDate });
+  }, [loadState, meshVariants, rendererVersion, textureState.nasaVisible, textureState.nasaDate, textureState.nasaOpacity, textureState.nasaProduct]);
+
+  useEffect(() => {
+    const runner = textureLayerRunnerRef.current;
+    if (!runner || loadState.status !== "ready") return;
+    (Object.keys(GEOGRAPHIC_OVERLAYS) as GeographicOverlayId[]).forEach((overlay) => {
+      const id = `geographic:${overlay}` as const;
+      if (!textureState.geographicVisibility[overlay]) runner(id, null);
+      else runner(id, { id: "geographic-overlay", opacity: textureState.geographicOpacities[overlay], overlay });
+    });
+  }, [loadState, meshVariants, rendererVersion, textureState.geographicVisibility, textureState.geographicOpacities]);
 
   useEffect(() => {
     modelShapeRef.current = modelShape;
@@ -1509,104 +1579,44 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
               )}
             </div>
 
-            <div className="isolated-terrain-theme-control" role="group" aria-label="Representación temática">
-              <span>REPRESENTACIÓN TEMÁTICA</span>
-              <div className="isolated-terrain-theme-options">
-                <button type="button" aria-pressed={activeTerrainTheme === "natural"} onClick={() => setTerrainTheme("natural")}>Relieve natural</button>
-                <button type="button" aria-pressed={activeTerrainTheme === "elevation"} onClick={() => setTerrainTheme("elevation")}>Elevación absoluta</button>
-                <button type="button" aria-pressed={activeTerrainTheme === "hillshade"} onClick={() => setTerrainTheme("hillshade")}>Relieve sombreado</button>
-                <button type="button" disabled={!themeAvailability.slope} aria-pressed={activeTerrainTheme === "slope"} onClick={() => setTerrainTheme("slope")}>Pendientes</button>
-                <button type="button" disabled={!themeAvailability.aspect} aria-pressed={activeTerrainTheme === "aspect"} onClick={() => setTerrainTheme("aspect")}>Orientación</button>
-              </div>
-              <small>{activeTerrainTheme === "natural"
-                ? "Paleta relativa al rango local; un mismo tono puede representar otra cota en otra alternativa."
-                : activeTerrainTheme === "elevation"
-                  ? "Colores fijos por cota en metros; las elevaciones negativas no se clasifican como agua."
-                  : activeTerrainTheme === "hillshade"
-                    ? "Iluminación gráfica para percibir el relieve; no representa el sol real ni una fecha y hora."
-                    : activeTerrainTheme === "slope"
-                      ? "Pendiente Horn en porcentaje, sin convertir a grados ni valorar idoneidad."
-                      : "Dirección descendente respecto al norte de cuadrícula; no es norte geográfico."}</small>
-            </div>
-
-            <section className="isolated-terrain-map-textures" aria-labelledby="isolated-texture-title">
-              <div className="isolated-terrain-subsection-title">
-                <strong id="isolated-texture-title">Capas cartográficas</strong>
-                <small>Texturas actuales · solo visuales</small>
-              </div>
-              <label className="isolated-terrain-wireframe-toggle">
-                <input type="checkbox" checked={textureState.imageryVisible} onChange={(event) => updateTextureState({ imageryVisible: event.target.checked })} />
-                <span>Imágenes satelitales</span>
-              </label>
-              {textureState.imageryVisible && (
-                <div className="isolated-terrain-texture-options">
-                  <label htmlFor="isolated-imagery-source">Fuente</label>
-                  <select id="isolated-imagery-source" value={textureState.imageryMode} onChange={(event) => updateTextureState({ imageryMode: event.target.value as HighResolutionImageryMode })}>
-                    <option value="automatic">Automática · PNOA / Sentinel-2</option>
-                    <option value="sentinel2024">Sentinel-2 Cloudless · mundial</option>
-                    <option value="pnoa">PNOA · España</option>
-                  </select>
-                  <label htmlFor="isolated-imagery-opacity">Opacidad</label>
-                  <div className="isolated-terrain-range-row">
-                    <input id="isolated-imagery-opacity" type="range" min="0" max="100" value={textureState.imageryOpacity} onChange={(event) => updateTextureState({ imageryOpacity: Number(event.target.value) })} />
-                    <strong>{textureState.imageryOpacity} %</strong>
-                  </div>
-                </div>
-              )}
-              <label className="isolated-terrain-wireframe-toggle">
-                <input type="checkbox" checked={textureState.nasaVisible} onChange={(event) => updateTextureState({ nasaVisible: event.target.checked })} />
-                <span>Observación NASA</span>
-              </label>
-              {textureState.nasaVisible && (
-                <div className="isolated-terrain-texture-options">
-                  <label htmlFor="isolated-nasa-product">Producto</label>
-                  <select id="isolated-nasa-product" value={textureState.nasaProduct} onChange={(event) => updateTextureState({ nasaProduct: event.target.value as NasaGibsProductId })}>
-                    <option value="viirs">VIIRS Suomi NPP · ~375 m</option>
-                    <option value="modis">MODIS Terra · ~250 m</option>
-                  </select>
-                  <label htmlFor="isolated-nasa-date">Fecha observada</label>
-                  <input id="isolated-nasa-date" type="date" value={textureState.nasaDate} max={new Date().toISOString().slice(0, 10)} required onChange={(event) => updateTextureState({ nasaDate: event.target.value })} />
-                  <label htmlFor="isolated-nasa-opacity">Opacidad</label>
-                  <div className="isolated-terrain-range-row">
-                    <input id="isolated-nasa-opacity" type="range" min="0" max="100" value={textureState.nasaOpacity} onChange={(event) => updateTextureState({ nasaOpacity: Number(event.target.value) })} />
-                    <strong>{textureState.nasaOpacity} %</strong>
-                  </div>
-                </div>
-              )}
-              <label className="isolated-terrain-wireframe-toggle">
-                <input type="checkbox" checked={textureState.cartographyVisible} onChange={(event) => updateTextureState({ cartographyVisible: event.target.checked })} />
-                <span>Capas vectoriales Natural Earth</span>
-              </label>
-              {textureState.cartographyVisible && (
-                <div className="isolated-terrain-texture-options">
-                  {(Object.keys(GEOGRAPHIC_OVERLAYS) as Array<keyof typeof GEOGRAPHIC_OVERLAYS>).map((id) => (
-                    <label className="isolated-terrain-texture-check" key={id}>
-                      <input type="checkbox" checked={textureState.geographicVisibility[id]} onChange={(event) => updateTextureState({ geographicVisibility: { ...textureState.geographicVisibility, [id]: event.target.checked } })} />
-                      <span>{GEOGRAPHIC_OVERLAYS[id].title}</span>
-                    </label>
-                  ))}
-                  <label htmlFor="isolated-cartography-opacity">Opacidad vectorial</label>
-                  <div className="isolated-terrain-range-row">
-                    <input id="isolated-cartography-opacity" type="range" min="0" max="100" value={textureState.cartographyOpacity} onChange={(event) => updateTextureState({ cartographyOpacity: Number(event.target.value) })} />
-                    <strong>{textureState.cartographyOpacity} %</strong>
-                  </div>
-                </div>
-              )}
-              {Object.entries(textureStatus).map(([id, status]) => status !== "idle" && (
-                <p className={`isolated-terrain-texture-status isolated-terrain-texture-status--${status}`} key={id} role={status === "error" ? "alert" : "status"}>
-                  {status === "loading" ? "Cargando textura georreferenciada…"
-                    : status === "partial" ? `${textureLabels[id as TerrainTextureLayer]} · cobertura parcial; los huecos de la fuente permanecen transparentes.`
-                    : status === "unavailable" ? textureAttributions[id as TerrainTextureLayer]
-                      ? "La fuente no tiene cobertura para esta zona; se conserva la textura anterior."
-                      : "No se encontró cobertura para esta capa en esta zona."
-                      : status === "error" ? "La fuente no respondió; se conserva cualquier textura que ya estuviera disponible."
-                        : textureLabels[id as TerrainTextureLayer]}
-                </p>
-              ))}
+            <section className="isolated-terrain-map-textures" aria-label="Capas cartográficas del terreno">
+              <CartographicLayerPanel mode="isolated" isolated={{
+                imageryVisible: textureState.imageryVisible,
+                imageryMode: textureState.imageryMode,
+                imagerySource: model ? resolveTerrainImagerySource(model, textureState.imageryMode, 16) : null,
+                imageryOpacity: textureState.imageryOpacity,
+                imageryStatus: textureStatus.imagery === "loading" ? "loading" : textureStatus.imagery === "available" ? "available" : textureStatus.imagery === "partial" ? "partial" : textureStatus.imagery === "error" ? "error" : textureStatus.imagery === "unavailable" ? "no-coverage" : "disabled",
+                onImageryVisibleChange: (value) => updateTextureState({ imageryVisible: value }),
+                onImageryModeChange: (value) => updateTextureState({ imageryMode: value }),
+                onImageryOpacityChange: (value) => updateTextureState({ imageryOpacity: value }),
+                nasaVisible: textureState.nasaVisible,
+                nasaProduct: textureState.nasaProduct,
+                nasaDate: textureState.nasaDate,
+                nasaOpacity: textureState.nasaOpacity,
+                nasaStatus: textureStatus.nasa,
+                onNasaVisibleChange: (value) => updateTextureState({ nasaVisible: value }),
+                onNasaProductChange: (value) => updateTextureState({ nasaProduct: value }),
+                onNasaDateChange: (value) => updateTextureState({ nasaDate: value }),
+                onNasaOpacityChange: (value) => updateTextureState({ nasaOpacity: value }),
+                overlayVisibility: textureState.geographicVisibility,
+                overlayOpacities: textureState.geographicOpacities,
+                overlayStatus: {
+                  boundaries: textureStatus["geographic:boundaries"], localities: textureStatus["geographic:localities"],
+                  rivers: textureStatus["geographic:rivers"], lakes: textureStatus["geographic:lakes"],
+                },
+                onOverlayVisibilityChange: (id, value) => updateTextureState({ geographicVisibility: { ...textureState.geographicVisibility, [id]: value } }),
+                onOverlayOpacityChange: (id, value) => updateTextureState({ geographicOpacities: { ...textureState.geographicOpacities, [id]: value } }),
+                layerOrder: cartographicLayerOrder,
+                onMoveLayer: onMoveCartographicLayer,
+                onReorderLayer: onReorderCartographicLayer,
+                terrainTheme: activeTerrainTheme,
+                thematicAvailability: themeAvailability,
+                onTerrainThemeChange: setTerrainTheme,
+              }} />
               {Object.entries(textureAttributions).map(([id, attribution]) => (
                 <small className="isolated-terrain-texture-attribution" key={id}>{textureLabels[id as TerrainTextureLayer]} · {attribution}</small>
               ))}
-              <small>La textura sigue el recorte real del terreno y no se reutiliza como evidencia histórica ni para análisis.</small>
+              <small>Las capas son visuales y se recortan al modelo. El análisis y sus resultados permanecen sin cambios.</small>
             </section>
 
             {derivativeUnavailableReason && model?.schema_version === "1.0" && (

@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { BASE_MAP_WMS_LAYERS, GEOGRAPHIC_OVERLAYS, HIGH_RESOLUTION_IMAGERY, resolveHighResolutionImagery, SATELLITE_IMAGERY_SOURCES, type HighResolutionImageryMode, type HighResolutionImagerySourceId } from "@/lib/cartographic-layers";
+import { GEOGRAPHIC_OVERLAYS, HIGH_RESOLUTION_IMAGERY, resolveHighResolutionImagery, SATELLITE_IMAGERY_SOURCES, type GeographicOverlayId, type HighResolutionImageryMode, type HighResolutionImagerySourceId } from "@/lib/cartographic-layers";
 import { buildGibsTileUrls, NASA_GIBS_PRODUCTS, type NasaGibsProductId } from "@/lib/nasa-gibs";
 import { terrainGridFrame, type TerrainMeshData } from "@/lib/terrain-model-mesh";
 import type { TerrainModelResponse } from "@/lib/terrain-model";
@@ -12,7 +12,7 @@ export type TerrainTextureRequest =
   | { id: "sentinel2024"; opacity: number }
   | { id: "pnoa"; opacity: number }
   | { id: "nasa"; opacity: number; product: NasaGibsProductId; date: string }
-  | { id: "cartography"; opacity: number; overlays: string[] };
+  | { id: "geographic-overlay"; opacity: number; overlay: GeographicOverlayId };
 
 export type TerrainTextureResult = {
   id: TerrainTextureRequest["id"];
@@ -155,8 +155,8 @@ export async function buildTerrainMapTexture(
   const extent = modelMercatorExtent(model);
   const cacheKey = request.id === "nasa"
     ? `nasa:${request.product}:${request.date}:${extent.map((value) => Math.round(value)).join(":")}`
-    : request.id === "cartography"
-      ? `cartography:${request.overlays.join(",")}:${extent.map((value) => Math.round(value)).join(":")}`
+    : request.id === "geographic-overlay"
+      ? `geographic:${request.overlay}:${extent.map((value) => Math.round(value)).join(":")}`
       : `${request.id}:${extent.map((value) => Math.round(value)).join(":")}`;
   let raster = sourceCache.get(cacheKey);
   if (!raster) {
@@ -169,10 +169,11 @@ export async function buildTerrainMapTexture(
       const urls = buildGibsTileUrls(request.product, request.date);
       raster = await xyzCanvas(extent, NASA_GIBS_PRODUCTS[request.product].maxZoom, urls, signal);
     } else {
-      const layers = request.overlays.length
-        ? [...BASE_MAP_WMS_LAYERS, ...request.overlays.flatMap((id) => GEOGRAPHIC_OVERLAYS[id as keyof typeof GEOGRAPHIC_OVERLAYS]?.layers ?? [])]
-        : [...BASE_MAP_WMS_LAYERS];
-      raster = { canvas: await wmsCanvas("/qgis/ogc/world", layers, extent, signal), extent, partialCoverage: false };
+      raster = {
+        canvas: await wmsCanvas("/qgis/ogc/world", [...GEOGRAPHIC_OVERLAYS[request.overlay].layers], extent, signal),
+        extent,
+        partialCoverage: false,
+      };
     }
     if (signal.aborted) throw new DOMException("Solicitud cancelada", "AbortError");
     cacheResult(cacheKey, raster);
@@ -185,7 +186,7 @@ export async function buildTerrainMapTexture(
   const label = request.id === "sentinel2024" ? HIGH_RESOLUTION_IMAGERY.sentinel2024.title
     : request.id === "pnoa" ? HIGH_RESOLUTION_IMAGERY.pnoa.title
       : request.id === "nasa" ? `${SATELLITE_IMAGERY_SOURCES[request.product].title} · ${request.date}`
-        : "Natural Earth · capas vectoriales";
+        : `${GEOGRAPHIC_OVERLAYS[request.overlay].title} · Natural Earth`;
   return { id: request.id, canvas: raster.canvas, mercatorExtent: raster.extent, attribution, label, partialCoverage: raster.partialCoverage };
 }
 

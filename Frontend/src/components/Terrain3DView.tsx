@@ -24,6 +24,8 @@ import { subscribeTerrariumDemTiles, TERRARIUM_DEM_TILE_TEMPLATE, type Terrarium
 import { EXPLORATION_TERRAIN } from "@/lib/exploration-terrain";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
+import { loadGlobalContourCollections } from "@/lib/global-terrain-contour-source";
+import { lonLatBoundsToWebMercatorExtent, resolveGlobalContourInterval, visibleDemTiles, type GlobalContourInterval } from "@/lib/global-terrain-contours";
 
 export type Terrain3DCamera = {
   center: [number, number];
@@ -39,6 +41,14 @@ type Terrain3DViewProps = {
   pitch: number;
   styleId: OpenFreeMapId;
   cartographicLayerOrder: CartographicLayerId[];
+  contoursVisible: boolean;
+  contourInterval: GlobalContourInterval;
+  contourOpacity: number;
+  contourMajorLines: boolean;
+  contourLabels: boolean;
+  contourLineWidth: number;
+  contourLineColor: string;
+  onContourStatusChange: (status: "disabled" | "loading" | "available" | "partial" | "no-data" | "error", resolution: string | null) => void;
   satelliteImageryVisible: boolean;
   satelliteImageryOpacity: number;
   satelliteImagerySourceId: NasaGibsProductId;
@@ -73,6 +83,9 @@ const SATELLITE_SOURCE_ID = "crete-valley-nasa-gibs";
 const SATELLITE_LAYER_ID = "crete-valley-nasa-gibs-imagery";
 const HIGH_RES_SOURCE_ID = "crete-valley-high-resolution-imagery";
 const HIGH_RES_LAYER_ID = "crete-valley-high-resolution-layer";
+const CONTOUR_SOURCE_ID = "crete-valley-global-contours";
+const CONTOUR_LINE_LAYER_ID = "crete-valley-global-contour-lines";
+const CONTOUR_LABEL_LAYER_ID = "crete-valley-global-contour-labels";
 const MAX_MAP_ZOOM = 18;
 const MIN_MAP_ZOOM = 1;
 const MAX_MAP_PITCH = 82;
@@ -189,6 +202,14 @@ export default function Terrain3DView({
   pitch,
   styleId,
   cartographicLayerOrder,
+  contoursVisible,
+  contourInterval,
+  contourOpacity,
+  contourMajorLines,
+  contourLabels,
+  contourLineWidth,
+  contourLineColor,
+  onContourStatusChange,
   satelliteImageryVisible,
   satelliteImageryOpacity,
   satelliteImagerySourceId,
@@ -216,6 +237,10 @@ export default function Terrain3DView({
   const themeRef = useRef(theme);
   const currentStyleRef = useRef(styleId);
   const cartographicLayerOrderRef = useRef(cartographicLayerOrder);
+  const contourSettingsRef = useRef({ visible: contoursVisible, interval: contourInterval, opacity: contourOpacity,
+    majorLines: contourMajorLines, labels: contourLabels, width: contourLineWidth, color: contourLineColor });
+  const contourStatusRef = useRef(onContourStatusChange);
+  const refreshContoursRef = useRef<(() => void) | null>(null);
   const satelliteImageryVisibleRef = useRef(satelliteImageryVisible);
   const satelliteImageryOpacityRef = useRef(satelliteImageryOpacity);
   const satelliteImagerySourceRef = useRef(satelliteImagerySourceId);
@@ -241,6 +266,9 @@ export default function Terrain3DView({
   onSelectElementRef.current = onSelectElement;
   geometryCollectionRef.current = geometryCollection;
   cartographicLayerOrderRef.current = cartographicLayerOrder;
+  contourSettingsRef.current = { visible: contoursVisible, interval: contourInterval, opacity: contourOpacity,
+    majorLines: contourMajorLines, labels: contourLabels, width: contourLineWidth, color: contourLineColor };
+  contourStatusRef.current = onContourStatusChange;
   satelliteImageryVisibleRef.current = satelliteImageryVisible;
   satelliteImageryOpacityRef.current = satelliteImageryOpacity;
   satelliteImagerySourceRef.current = satelliteImagerySourceId;
@@ -318,9 +346,75 @@ export default function Terrain3DView({
       updateVisibleTerrain();
     });
 
+    let contourController: AbortController | null = null;
+    let contourRequestKey = "";
+    const emptyContours: FeatureCollection = { type: "FeatureCollection", features: [] };
+    const reportContourStatus = (status: "disabled" | "loading" | "available" | "partial" | "no-data" | "error", resolution: string | null) => {
+      contourStatusRef.current(status, resolution);
+    };
+    const applyContourSettings = () => {
+      if (!map.isStyleLoaded() || !map.getLayer(CONTOUR_LINE_LAYER_ID)) return;
+      const settings = contourSettingsRef.current;
+      map.setLayoutProperty(CONTOUR_LINE_LAYER_ID, "visibility", settings.visible ? "visible" : "none");
+      map.setPaintProperty(CONTOUR_LINE_LAYER_ID, "line-color", settings.color);
+      map.setPaintProperty(CONTOUR_LINE_LAYER_ID, "line-width", settings.majorLines
+        ? ["case", ["==", ["get", "major"], true], settings.width * 1.65, settings.width]
+        : settings.width);
+      map.setPaintProperty(CONTOUR_LINE_LAYER_ID, "line-opacity", settings.opacity / 100);
+      if (map.getLayer(CONTOUR_LABEL_LAYER_ID)) {
+        map.setLayoutProperty(CONTOUR_LABEL_LAYER_ID, "visibility", settings.visible && settings.labels ? "visible" : "none");
+        map.setPaintProperty(CONTOUR_LABEL_LAYER_ID, "text-color", settings.color);
+        map.setPaintProperty(CONTOUR_LABEL_LAYER_ID, "text-halo-color", themeRef.current === "dark" ? "#17212c" : "#ffffff");
+        map.setPaintProperty(CONTOUR_LABEL_LAYER_ID, "text-opacity", settings.opacity / 100);
+      }
+    };
+    const refreshGlobalContours = () => {
+      if (!map.isStyleLoaded()) return;
+      const source = map.getSource(CONTOUR_SOURCE_ID) as GeoJSONSource | undefined;
+      if (!source) return;
+      const settings = contourSettingsRef.current;
+      if (!settings.visible) {
+        contourController?.abort();
+        contourController = null;
+        contourRequestKey = "";
+        source.setData(emptyContours);
+        applyContourSettings();
+        reportContourStatus("disabled", null);
+        return;
+      }
+      applyContourSettings();
+      const bounds = map.getBounds();
+      const extent = lonLatBoundsToWebMercatorExtent([bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()]);
+      const { zoom: tileZoom, tiles } = visibleDemTiles(
+        extent, map.getZoom(), 36, EXPLORATION_TERRAIN.mapMinimumZoom, EXPLORATION_TERRAIN.maxDataZoom,
+      );
+      const intervalM = resolveGlobalContourInterval(settings.interval, map.getZoom());
+      const key = `${tileZoom}:${intervalM}:${tiles.map((tile) => `${tile.x}/${tile.y}`).join(",")}`;
+      if (key === contourRequestKey && contourController && !contourController.signal.aborted) return;
+      contourController?.abort();
+      contourRequestKey = key;
+      const controller = new AbortController();
+      contourController = controller;
+      reportContourStatus("loading", `${intervalM} m · DEM z${tileZoom}`);
+      void loadGlobalContourCollections(tiles, intervalM, controller.signal).then(({ collection, failedTiles }) => {
+        if (controller.signal.aborted || contourController !== controller) return;
+        source.setData(collection as FeatureCollection);
+        const status = failedTiles === tiles.length && tiles.length > 0 ? "error"
+          : failedTiles > 0 ? "partial" : collection.features.length > 0 ? "available" : "no-data";
+        reportContourStatus(status, `${intervalM} m · DEM z${tileZoom}`);
+      }).catch((error: unknown) => {
+        if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
+        if (contourController !== controller) return;
+        source.setData(emptyContours);
+        reportContourStatus("error", `DEM z${tileZoom}`);
+      });
+    };
+    refreshContoursRef.current = refreshGlobalContours;
+
     let satelliteLoadedOnce = false;
     let satelliteSourceKey = "";
     let highResolutionLoadedOnce = false;
+    let highResolutionHadError = false;
     let highResolutionSourceKey = "";
     const updateSatelliteImagery = () => {
       if (!map.isStyleLoaded()) {
@@ -370,17 +464,17 @@ export default function Terrain3DView({
         : satelliteImageryVisibleRef.current && !date ? "error" : "disabled");
 
       const applyImageryOrder = () => {
-        const anchor = map.getLayer(HILLSHADE_LAYER_ID)?.id
-          ?? map.getLayer(GEOMETRY_FILL_LAYER_ID)?.id
+        const anchor = map.getLayer(GEOMETRY_FILL_LAYER_ID)?.id
           ?? map.getStyle().layers.find((layer) => layer.type === "symbol")?.id;
         if (!anchor) return;
         const order = cartographicLayerOrderRef.current;
         const overlays = [
-          { id: "nasa-observation" as const, layerId: SATELLITE_LAYER_ID },
-          { id: "high-resolution-imagery" as const, layerId: HIGH_RES_LAYER_ID },
+          { id: "nasa-observation" as const, layerIds: [SATELLITE_LAYER_ID] },
+          { id: "high-resolution-imagery" as const, layerIds: [HIGH_RES_LAYER_ID] },
+          { id: "geographic:contours" as CartographicLayerId, layerIds: [CONTOUR_LINE_LAYER_ID, CONTOUR_LABEL_LAYER_ID] },
         ].sort((left, right) => order.indexOf(left.id) - order.indexOf(right.id));
-        overlays.forEach(({ layerId }) => {
-          if (map.getLayer(layerId)) map.moveLayer(layerId, anchor);
+        overlays.forEach(({ layerIds }) => {
+          layerIds.forEach((layerId) => { if (map.getLayer(layerId)) map.moveLayer(layerId, anchor); });
         });
       };
       applyImageryOrder();
@@ -392,6 +486,7 @@ export default function Terrain3DView({
         if (map.getSource(HIGH_RES_SOURCE_ID)) map.removeSource(HIGH_RES_SOURCE_ID);
         highResolutionSourceKey = nextHighResolutionKey;
         highResolutionLoadedOnce = false;
+        highResolutionHadError = false;
       }
       if (!highResolutionVisibleRef.current || !highResolutionId) {
         highResolutionStatusRef.current(!highResolutionVisibleRef.current ? "disabled" : "no-coverage");
@@ -507,6 +602,54 @@ export default function Terrain3DView({
             },
           }, map.getLayer(GEOMETRY_FILL_LAYER_ID)?.id ?? firstSymbolLayer?.id);
         }
+        if (!map.getSource(CONTOUR_SOURCE_ID)) {
+          map.addSource(CONTOUR_SOURCE_ID, {
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] },
+            attribution: '<a href="https://github.com/tilezen/joerd/blob/master/docs/attribution.md" target="_blank" rel="noreferrer">Mapzen Terrain Tiles · DEM</a>',
+          });
+        }
+        if (!map.getLayer(CONTOUR_LINE_LAYER_ID)) {
+          map.addLayer({
+            id: CONTOUR_LINE_LAYER_ID,
+            type: "line",
+            source: CONTOUR_SOURCE_ID,
+            layout: { visibility: contourSettingsRef.current.visible ? "visible" : "none", "line-join": "round", "line-cap": "round" },
+            paint: {
+              "line-color": contourSettingsRef.current.color,
+              "line-width": contourSettingsRef.current.majorLines
+                ? ["case", ["==", ["get", "major"], true], contourSettingsRef.current.width * 1.65, contourSettingsRef.current.width]
+                : contourSettingsRef.current.width,
+              "line-opacity": contourSettingsRef.current.opacity / 100,
+            },
+          }, GEOMETRY_FILL_LAYER_ID);
+        }
+        if (!map.getLayer(CONTOUR_LABEL_LAYER_ID)) {
+          map.addLayer({
+            id: CONTOUR_LABEL_LAYER_ID,
+            type: "symbol",
+            source: CONTOUR_SOURCE_ID,
+            filter: ["==", ["get", "major"], true],
+            layout: {
+              visibility: contourSettingsRef.current.visible && contourSettingsRef.current.labels ? "visible" : "none",
+              "symbol-placement": "line",
+              "symbol-spacing": 220,
+              "text-field": ["get", "label"],
+              "text-font": ["Open Sans Regular"],
+              "text-size": 11,
+              "text-allow-overlap": false,
+              "text-ignore-placement": false,
+            },
+            paint: {
+              "text-color": contourSettingsRef.current.color,
+              "text-halo-color": themeRef.current === "dark" ? "#17212c" : "#ffffff",
+              "text-halo-width": 1.5,
+              "text-opacity": contourSettingsRef.current.opacity / 100,
+            },
+          }, GEOMETRY_FILL_LAYER_ID);
+        }
+        applyContourSettings();
+        refreshGlobalContours();
         updateSatelliteImagery();
         map.resize();
         setLoadError(null);
@@ -578,7 +721,8 @@ export default function Terrain3DView({
         return;
       }
       if (sourceId === HIGH_RES_SOURCE_ID) {
-        highResolutionStatusRef.current(highResolutionLoadedOnce ? "available" : "error");
+        highResolutionHadError = true;
+        highResolutionStatusRef.current(highResolutionLoadedOnce ? "partial" : "error");
         return;
       }
       if (sourceId === TERRAIN_SOURCE_ID || /webgl|context/i.test(message)) {
@@ -593,7 +737,7 @@ export default function Terrain3DView({
       }
       if (event.sourceId === HIGH_RES_SOURCE_ID && highResolutionVisibleRef.current) {
         highResolutionLoadedOnce = true;
-        highResolutionStatusRef.current("available");
+        highResolutionStatusRef.current(highResolutionHadError ? "partial" : "available");
       }
     };
     const handleContextLost = (event: Event) => {
@@ -606,6 +750,7 @@ export default function Terrain3DView({
     map.on("style.load", applyTerrain);
     map.on("click", handleGeometryClick);
     map.on("moveend", handleMoveEnd);
+    map.on("moveend", refreshGlobalContours);
     map.on("error", handleError);
     map.on("sourcedata", handleSatelliteSourceData);
     map.getCanvas().addEventListener("webglcontextlost", handleContextLost);
@@ -617,6 +762,7 @@ export default function Terrain3DView({
       map.off("style.load", applyTerrain);
       map.off("click", handleGeometryClick);
       map.off("moveend", handleMoveEnd);
+      map.off("moveend", refreshGlobalContours);
       map.off("error", handleError);
       map.off("sourcedata", handleSatelliteSourceData);
       map.getCanvas().removeEventListener("webglcontextlost", handleContextLost);
@@ -625,12 +771,17 @@ export default function Terrain3DView({
       map.remove();
       if (mapRef.current === map) mapRef.current = null;
       updateSatelliteImageryRef.current = null;
+      refreshContoursRef.current = null;
+      contourController?.abort();
     };
   }, [onCameraChange, onCameraReaderChange, onLocateElementReaderChange]);
 
   useEffect(() => {
     updateSatelliteImageryRef.current?.();
-  }, [cartographicLayerOrder, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate, highResolutionImageryVisible, highResolutionImageryOpacity, highResolutionImagerySource]);
+    refreshContoursRef.current?.();
+  }, [cartographicLayerOrder, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate,
+    highResolutionImageryVisible, highResolutionImageryOpacity, highResolutionImagerySource,
+    contoursVisible, contourInterval, contourOpacity, contourMajorLines, contourLabels, contourLineWidth, contourLineColor, theme]);
 
   useEffect(() => {
     const map = mapRef.current;
