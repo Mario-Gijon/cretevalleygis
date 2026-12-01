@@ -5843,3 +5843,43 @@ button {
   .issue-selector-body { padding: 10px; }
   .issue-selector-folder__items { padding-left: 12px; }
 }
+
+.issue-criteria-category {
+  overflow: visible;
+  padding: 6px 10px;
+}
+.issue-criteria-category summary,
+.issue-criteria-matrix summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.issue-criterion label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.criterion-help {
+  position: relative;
+  flex: 0 0 auto;
+}
+.criterion-help button { display: flex; padding: 4px; }
+.criterion-help [role="tooltip"] {
+  display: none;
+  position: absolute;
+  z-index: 1;
+  width: min(240px, 55vw);
+  inset: auto auto calc(100% + 4px) -24px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 3px 12px #0003;
+}
+.criterion-help:hover [role="tooltip"],
+.criterion-help:focus-within [role="tooltip"],
+.criterion-help [role="tooltip"].is-open { display: block; }
+.issue-criteria-matrix > div { max-width: 100%; overflow: auto; }
+.issue-criteria-matrix table { border-collapse: collapse; }
+.issue-criteria-matrix td,
+.issue-criteria-matrix th { border-bottom: 1px solid var(--border); padding: 6px; text-align: left; }

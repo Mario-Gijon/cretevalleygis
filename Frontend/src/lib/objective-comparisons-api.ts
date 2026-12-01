@@ -20,6 +20,7 @@ export type ObjectiveCatalogCriterion = {
   dependencies: string[];
   method: string;
   definition_version: string;
+  geometry_types?: GeoJSONDrawingGeometry["type"][];
 };
 export type ObjectiveCriteriaCatalog = {
   catalog_version: string;

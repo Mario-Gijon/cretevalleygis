@@ -28,6 +28,7 @@ class ObjectiveCriterionDefinition:
     dependencies: tuple[str, ...]
     method: str
     definition_version: str = OBJECTIVE_CRITERION_DEFINITION_VERSION
+    geometry_types: tuple[str, ...] = ("Polygon", "MultiPolygon")
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -98,7 +99,7 @@ def catalog_response() -> dict[str, Any]:
     return {
         "catalog_version": OBJECTIVE_CRITERIA_CATALOG_VERSION,
         "categories": [dict(item) for item in CATEGORIES],
-        "criteria": [criterion.as_dict() for criterion in OBJECTIVE_CRITERIA],
+        "criteria": [{**criterion.as_dict(), "geometry_types": list(criterion.geometry_types)} for criterion in OBJECTIVE_CRITERIA],
     }
 
 

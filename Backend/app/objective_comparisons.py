@@ -241,12 +241,17 @@ def _cell(
     incompatible: bool,
 ) -> dict[str, Any]:
     criterion = CRITERION_BY_ID[criterion_id]
+    geometry = geometry_row["geometry_object"]
+    geometry_compatible = geometry["type"] in criterion.geometry_types
     analysis_result = analysis["result_payload"] if analysis else None
-    value = criterion_value(criterion, geometry_row["geometry_object"], analysis_result)
+    value = criterion_value(criterion, geometry, analysis_result) if geometry_compatible else None
     dependency = criterion.dependencies[0] if criterion.dependencies else None
     variable = analysis_variable(analysis_result, dependency) if dependency else None
 
-    if dependency is None:
+    if not geometry_compatible:
+        cell_status = "incompatible"
+        quality = None
+    elif dependency is None:
         cell_status = "available" if value is not None else "insufficient_data"
         quality = None
     elif incompatible:
@@ -305,12 +310,14 @@ async def _calculate(
     payload: ObjectiveComparisonRequest,
     *,
     lock_geometries: bool,
+    geometries: dict[UUID, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     if len(payload.alternatives) * len(payload.criteria) > MAX_MATRIX_CELLS:
         raise HTTPException(status_code=413, detail=(
             f"The comparison exceeds the technical matrix limit of {MAX_MATRIX_CELLS} cells."
         ))
-    geometries = await _geometries(connection, project_id, payload.alternatives, lock=lock_geometries)
+    if geometries is None:
+        geometries = await _geometries(connection, project_id, payload.alternatives, lock=lock_geometries)
     needs_analyses = any(CRITERION_BY_ID[criterion_id].dependencies for criterion_id in payload.criteria)
     analyses_by_geometry = (
         await _analysis_rows(connection, project_id, payload.alternatives)

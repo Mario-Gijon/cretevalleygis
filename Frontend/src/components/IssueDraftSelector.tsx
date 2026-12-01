@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ChevronRight, Folder, MapPin, Pentagon, Route, X } from "lucide-react";
+import { IssueCriteriaStep, IssueCriteriaSummary, supportsSelection } from "@/components/IssueCriteriaStep";
+import { getObjectiveCriteria, type ObjectiveCriteriaCatalog } from "@/lib/objective-comparisons-api";
+import { previewIssuePreparation, type IssueCoverage } from "@/lib/issue-preparation-api";
 import { Button } from "@/components/ui/button";
 import {
   getActiveIssueDraft, getSharedIssueDraft, IssueDraftApiError, saveSharedIssueSelection,
@@ -109,10 +112,19 @@ export function IssueDraftSelector({
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
   const [query, setQuery] = useState("");
+  const [catalog, setCatalog] = useState<ObjectiveCriteriaCatalog | null>(null);
+  const [coverage, setCoverage] = useState<IssueCoverage | null>(null);
+  const [coverageError, setCoverageError] = useState("");
+  const [coverageRetry, setCoverageRetry] = useState(0);
   const alternatives = selection.alternatives ?? [];
+  const alternativesKey = JSON.stringify(alternatives);
+  const selectedCriteria = selection.criteria ?? [];
+  const usableCriteria = new Set(catalog?.criteria.filter((criterion) => supportsSelection(criterion, alternatives)).map((item) => item.id));
+  const incompatibleCriteria = selectedCriteria.filter((id) => !usableCriteria.has(id));
   const selected = new Set(alternatives.map(draftGeometryKey));
   const projectNames = new Map(projects.map((project) => [project.id, project.name]));
   const step = selection.step ?? 0;
+  const showCoverage = step > 0;
 
   const reload = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
@@ -141,6 +153,26 @@ export function IssueDraftSelector({
     void reload(controller.signal);
     return () => controller.abort();
   }, [reload]);
+
+  useEffect(() => {
+    if (!showCoverage || problems.length) return;
+    const controller = new AbortController();
+    const references = JSON.parse(alternativesKey) as DraftGeometry[];
+    setCoverage(null);
+    setCoverageError("");
+    void (async () => {
+      try {
+        const data = await getObjectiveCriteria(controller.signal);
+        if (!controller.signal.aborted) setCatalog(data);
+        if (!references.length) return;
+        const matrix = await previewIssuePreparation(references, data.criteria.map(({ id }) => id), controller.signal);
+        if (!controller.signal.aborted) setCoverage(matrix);
+      } catch (reason) {
+        if (!controller.signal.aborted) setCoverageError(reason instanceof Error ? reason.message : "No se pudieron consultar los criterios.");
+      }
+    })();
+    return () => controller.abort();
+  }, [alternativesKey, showCoverage, problems.length, coverageRetry]);
 
   const save = async (next: DraftSelection) => {
     if (writing.current || conflict || !abort.current) return false;
@@ -188,7 +220,7 @@ export function IssueDraftSelector({
     if (writing.current || pending.current) return;
     onVisitProject(id);
   };
-  const goToSummary = async () => {
+  const goToCriteria = async () => {
     if (!abort.current || writing.current || selection.alternatives?.length === 0) return;
     setBusy(true);
     writing.current = true;
@@ -203,7 +235,7 @@ export function IssueDraftSelector({
       writing.current = false;
       setBusy(false);
     }
-    await save({ ...selection, step: 2 });
+    await save({ ...selection, step: 1 });
   };
   const replace = async ({ previous, replacement }: SelectionProblem) => {
     const key = draftGeometryKey(previous);
@@ -225,7 +257,7 @@ export function IssueDraftSelector({
       </header>
       <div className="issue-selector-body">
         <div className="issue-selector-heading">
-          <h3>{step === 2 ? "Resumen" : "Alternativas"}</h3>
+          <h3>{["Alternativas", "Criterios", "Resumen"][step]}</h3>
           <span className="issue-selector-count" aria-live="polite">{alternatives.length} seleccionadas</span>
         </div>
         {(error || projectStatus.error) && <div className="project-manager-message project-manager-message--error" role="alert">
@@ -245,9 +277,23 @@ export function IssueDraftSelector({
             </Button>
           </li>)}
         </ul>}
-        {loading || projectStatus.loading ? <p role="status">Cargando…</p> : step === 2 ? <ol className="issue-selector-summary">
-          {alternatives.map((item) => <li key={draftGeometryKey(item)}>{item.name} <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"}</small></li>)}
-        </ol> : <>
+        {step > 0 && coverageError && <div className="project-manager-message project-manager-message--error" role="alert">
+          <AlertTriangle size={16} /> {coverageError}
+          <Button size="small" variant="ghost" onClick={() => setCoverageRetry((value) => value + 1)}>Reintentar cobertura</Button>
+        </div>}
+        {step > 0 && catalog && incompatibleCriteria.length > 0 && <div className="project-manager-message project-manager-message--error" role="alert">
+          <AlertTriangle size={16} /> Criterios incompatibles con la selección actual.
+          <Button size="small" variant="ghost" disabled={editBlocked} onClick={() => {
+            void save({ ...selection, criteria: selectedCriteria.filter((id) => usableCriteria.has(id)) });
+          }}>Quitar incompatibles</Button>
+        </div>}
+        {loading || projectStatus.loading ? <p role="status">Cargando…</p> : step === 2 ? <>
+          <ol className="issue-selector-summary">
+            {alternatives.map((item) => <li key={draftGeometryKey(item)}>{item.name} <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"}</small></li>)}
+          </ol>
+          {catalog && <IssueCriteriaSummary catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria} projectNames={projectNames} />}
+        </> : step === 1 ? (catalog ? <IssueCriteriaStep catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria} disabled={editBlocked}
+          onSelect={(criteria) => { void save({ ...selection, criteria }); }} /> : !coverageError && <p role="status">Cargando criterios…</p>) : <>
           <input type="search" aria-label="Buscar proyectos o geometrías" placeholder="Buscar proyectos o geometrías…" value={query} onChange={(event) => setQuery(event.target.value)} />
           {projects.length === 0 && !projectStatus.error && <p>No hay proyectos disponibles.</p>}
           <div className="issue-selector-tree">
@@ -264,11 +310,16 @@ export function IssueDraftSelector({
       </div>
       <footer className="project-manager-dialog__footer">
         {step === 2 ? <>
+          <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 1 }); }}>Atrás</Button>
+          <Button size="small" disabled={editBlocked || problems.length > 0 || incompatibleCriteria.length > 0 || !draft}
+            onClick={() => { if (draft) onReturnToDss(draft.id); }}>Abrir borrador en DSS</Button>
+        </> : step === 1 ? <>
           <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 0 }); }}>Atrás</Button>
-          <Button size="small" disabled={editBlocked || problems.length > 0 || !draft} onClick={() => { if (draft) onReturnToDss(draft.id); }}>Abrir borrador en DSS</Button>
+          <Button size="small" disabled={editBlocked || !catalog || problems.length > 0 || incompatibleCriteria.length > 0}
+            onClick={() => { void save({ ...selection, step: 2 }); }}>Continuar</Button>
         </> : <>
           <Button size="small" variant="outline" disabled={busy || savePending} onClick={close}>Cerrar</Button>
-          <Button size="small" disabled={editBlocked || !alternatives.length || problems.length > 0} onClick={() => { void goToSummary(); }}>Continuar</Button>
+          <Button size="small" disabled={editBlocked || !alternatives.length || problems.length > 0} onClick={() => { void goToCriteria(); }}>Continuar</Button>
         </>}
       </footer>
     </div>
