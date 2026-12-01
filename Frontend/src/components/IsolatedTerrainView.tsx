@@ -39,7 +39,7 @@ import {
   type TerrainTextureRequest,
 } from "@/lib/terrain-map-textures";
 import { CartographicLayerPanel } from "@/components/CartographicLayerPanel";
-import { GEOGRAPHIC_OVERLAYS, type CartographicLayerId, type GeographicOverlayId, type HighResolutionImageryMode } from "@/lib/cartographic-layers";
+import { GEOGRAPHIC_OVERLAYS, GLOBAL_CONTOUR_LAYER, type CartographicLayerId, type GeographicOverlayId, type HighResolutionImageryMode } from "@/lib/cartographic-layers";
 import { type NasaGibsProductId } from "@/lib/nasa-gibs";
 import "@/components/IsolatedTerrainView.css";
 
@@ -416,8 +416,10 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const [showContours, setShowContours] = useState(() => readSessionBoolean(MODEL_CONTOURS_STORAGE_KEY, false));
   const [contourIntervalChoice, setContourIntervalChoice] = useState<ContourIntervalChoice>(() => readChoice(MODEL_CONTOUR_INTERVAL_STORAGE_KEY, CONTOUR_INTERVAL_CHOICES, "auto"));
   const [emphasizeMajorContours, setEmphasizeMajorContours] = useState(() => readSessionBoolean(MODEL_CONTOUR_MAJORS_STORAGE_KEY, true));
-  const [contourOpacity, setContourOpacity] = useState(() => readSessionRatio(MODEL_CONTOUR_OPACITY_STORAGE_KEY, 0.78, 0.2, 1));
+  const [contourOpacity, setContourOpacity] = useState(() => readSessionRatio(MODEL_CONTOUR_OPACITY_STORAGE_KEY, 0.78, 0, 1));
   const [textureState, setTextureState] = useState<TerrainTextureState>(() => readTextureState(imagePreferences));
+  const textureStateRef = useRef(textureState);
+  textureStateRef.current = textureState;
   const [textureStatus, setTextureStatus] = useState<Record<TerrainTextureLayer, TextureLayerStatus>>(idleTextureStatuses);
   const [textureAttributions, setTextureAttributions] = useState<Partial<Record<TerrainTextureLayer, string>>>({});
   const [textureLabels, setTextureLabels] = useState<Partial<Record<TerrainTextureLayer, string>>>({});
@@ -963,6 +965,10 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       const stackIndex = cartographicLayerOrder.indexOf(layerId);
       group.traverse((child) => { if (child instanceof THREE.Mesh) child.renderOrder = 1.2 + Math.max(0, stackIndex) * 0.01; });
     }
+    const contourStackIndex = cartographicLayerOrder.indexOf(GLOBAL_CONTOUR_LAYER.id);
+    for (const line of [contourMinorRef.current, contourMajorRef.current]) {
+      if (line) line.renderOrder = 1.2 + Math.max(0, contourStackIndex) * 0.01;
+    }
     scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
   }, [cartographicLayerOrder]);
 
@@ -973,10 +979,12 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     if (!model || !terrainGroup || !variants || !rendererRef.current || !sceneRef.current) return;
     let active = true;
 
-    const removeTextureLayer = (id: TerrainTextureLayer) => {
-      textureControllersRef.current[id]?.abort();
-      delete textureControllersRef.current[id];
-      delete textureRequestKeysRef.current[id];
+    const removeTextureLayer = (id: TerrainTextureLayer, cancelPending = true) => {
+      if (cancelPending) {
+        textureControllersRef.current[id]?.abort();
+        delete textureControllersRef.current[id];
+        delete textureRequestKeysRef.current[id];
+      }
       const old = textureGroupsRef.current[id];
       if (old) {
         terrainGroup.remove(old);
@@ -994,19 +1002,23 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       delete textureMaterialsRef.current[id];
       setTextureAttributions((current) => { const next = { ...current }; delete next[id]; return next; });
       setTextureLabels((current) => { const next = { ...current }; delete next[id]; return next; });
+      scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
     };
 
     const showTextureLayer = async (id: TerrainTextureLayer, request: TerrainTextureRequest) => {
       const { opacity: _opacity, ...requestSource } = request;
       const requestKey = `${id}:${JSON.stringify(requestSource)}:${model.analysis_id}:${rendererVersion}`;
       if (textureGroupsRef.current[id] && textureRequestKeysRef.current[id] === requestKey) return;
+      if (textureControllersRef.current[id] && textureRequestKeysRef.current[id] === requestKey) return;
       textureControllersRef.current[id]?.abort();
       const controller = new AbortController();
       textureControllersRef.current[id] = controller;
+      textureRequestKeysRef.current[id] = requestKey;
       setTextureStatus((current) => ({ ...current, [id]: "loading" }));
       const selectedData = variants[modelExtentRef.current].data ?? variants.isolated.data ?? variants.context.data;
       if (!selectedData) {
         delete textureControllersRef.current[id];
+        delete textureRequestKeysRef.current[id];
         setTextureStatus((current) => ({ ...current, [id]: "unavailable" }));
         return;
       }
@@ -1023,6 +1035,9 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
         texture.magFilter = THREE.LinearFilter;
         texture.generateMipmaps = true;
         texture.needsUpdate = true;
+        const latestOpacity = id === "imagery" ? textureStateRef.current.imageryOpacity
+          : id === "nasa" ? textureStateRef.current.nasaOpacity
+            : textureStateRef.current.geographicOpacities[id.slice(11) as GeographicOverlayId];
         const root = new THREE.Group();
         root.name = `${id} georeferenced overlay`;
         for (const extent of ["isolated", "context"] as const) {
@@ -1043,7 +1058,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
           const material = new THREE.MeshBasicMaterial({
             map: texture,
             transparent: true,
-            opacity: request.opacity / 100,
+            opacity: latestOpacity / 100,
             depthWrite: false,
             depthTest: true,
             polygonOffset: true,
@@ -1063,7 +1078,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
           root.add(extentGroup);
           textureMaterialsRef.current[id] = material;
         }
-        if (textureGroupsRef.current[id]) removeTextureLayer(id);
+        if (textureGroupsRef.current[id]) removeTextureLayer(id, false);
         textureGroupsRef.current[id] = root;
         textureRequestKeysRef.current[id] = requestKey;
         delete textureControllersRef.current[id];
@@ -1076,6 +1091,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
         if (!active || controller.signal.aborted || textureControllersRef.current[id] !== controller
           || (reason instanceof DOMException && reason.name === "AbortError")) return;
         delete textureControllersRef.current[id];
+        delete textureRequestKeysRef.current[id];
         setTextureStatus((current) => ({ ...current, [id]: "error" }));
       }
     };
@@ -1084,7 +1100,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
         void showTextureLayer(id, request);
         return;
       }
-      if (status === "idle") removeTextureLayer(id);
+      if (status === "idle" || status === "unavailable") removeTextureLayer(id);
       else {
         textureControllersRef.current[id]?.abort();
         delete textureControllersRef.current[id];
@@ -1314,6 +1330,18 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       ? selectAutomaticContourInterval(meshData.minimumElevationM, meshData.maximumElevationM)
       : 20
     : Number(contourIntervalChoice);
+  const contourStatus = showContours
+    ? !contourSummary ? "Calculando…"
+      : contourSummary.status === "ready" && contourSummary.segmentCount > 0
+        ? `Equidistancia efectiva: ${formatMeters(contourSummary.intervalM)} · ${contourSummary.levels.length} niveles · ${contourSummary.majorLevelCount} cotas maestras.`
+        : contourSummary.status === "ready"
+          ? "Sin tramos de curva en esta cuadrícula."
+          : contourSummary.status === "no_data"
+            ? "La malla no contiene elevaciones válidas."
+            : contourSummary.status === "no_levels"
+              ? "No hay cotas de esta equidistancia en el rango del terreno."
+              : "Demasiados niveles o segmentos; elige una equidistancia mayor."
+    : null;
   const navigationIndex = navigationItems.findIndex((item) => item.id === navigationId);
   const navigateTerrain = (offset: -1 | 1) => {
     const next = navigationItems[navigationIndex + offset];
@@ -1377,7 +1405,8 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       const line = new THREE.LineSegments(geometry, material);
       line.name = name;
       line.visible = false;
-      line.renderOrder = 3;
+      const contourStackIndex = cartographicLayerOrderRef.current.indexOf(GLOBAL_CONTOUR_LAYER.id);
+      line.renderOrder = 1.2 + Math.max(0, contourStackIndex) * 0.01;
       group.add(line);
       return line;
     };
@@ -1612,6 +1641,15 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
                 terrainTheme: activeTerrainTheme,
                 thematicAvailability: themeAvailability,
                 onTerrainThemeChange: setTerrainTheme,
+                contoursVisible: showContours,
+                onContoursVisibleChange: setShowContours,
+                contourInterval: contourIntervalChoice,
+                onContourIntervalChange: (value) => setContourIntervalChoice(value as ContourIntervalChoice),
+                contourOpacity: Math.round(contourOpacity * 100),
+                onContourOpacityChange: (value) => setContourOpacity(value / 100),
+                contourMajorLines: emphasizeMajorContours,
+                onContourMajorLinesChange: setEmphasizeMajorContours,
+                contourStatus,
               }} />
               {Object.entries(textureAttributions).map(([id, attribution]) => (
                 <small className="isolated-terrain-texture-attribution" key={id}>{textureLabels[id as TerrainTextureLayer]} · {attribution}</small>
@@ -1725,8 +1763,8 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
               </div>
             )}
 
-            <div className="isolated-terrain-overlays" role="group" aria-label="Superposiciones">
-              <span>SUPERPOSICIONES</span>
+            <div className="isolated-terrain-overlays" role="group" aria-label="Herramientas del modelo 3D">
+              <span>MODELO 3D</span>
               {modelExtent === "context" && (
                 <>
                   <label>Límites de la alternativa</label>
@@ -1741,65 +1779,6 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
                 <input type="checkbox" checked={showTriangularMesh} onChange={(event) => setShowTriangularMesh(event.target.checked)} />
                 <span>Mostrar malla triangular</span>
               </label>
-              <label className="isolated-terrain-wireframe-toggle isolated-terrain-contour-toggle">
-                <input type="checkbox" checked={showContours} onChange={(event) => setShowContours(event.target.checked)} />
-                <span>Mostrar curvas de nivel</span>
-              </label>
-              <div className={`isolated-terrain-contour-controls${showContours ? "" : " is-disabled"}`} aria-disabled={!showContours}>
-                <label htmlFor="isolated-terrain-contour-interval">Equidistancia</label>
-                <select
-                  id="isolated-terrain-contour-interval"
-                  value={contourIntervalChoice}
-                  disabled={!showContours}
-                  onChange={(event) => setContourIntervalChoice(event.target.value as ContourIntervalChoice)}
-                >
-                  <option value="auto">Automática</option>
-                  <option value="5">5 m</option>
-                  <option value="10">10 m</option>
-                  <option value="20">20 m</option>
-                  <option value="50">50 m</option>
-                  <option value="100">100 m</option>
-                  <option value="200">200 m</option>
-                </select>
-                <label className="isolated-terrain-wireframe-toggle">
-                  <input
-                    type="checkbox"
-                    checked={emphasizeMajorContours}
-                    disabled={!showContours}
-                    onChange={(event) => setEmphasizeMajorContours(event.target.checked)}
-                  />
-                  <span>Destacar curvas maestras · cada 5 intervalos</span>
-                </label>
-                <div className="isolated-terrain-range-row">
-                  <label htmlFor="isolated-terrain-contour-opacity">Opacidad</label>
-                  <input
-                    id="isolated-terrain-contour-opacity"
-                    type="range"
-                    min="0.2"
-                    max="1"
-                    step="0.01"
-                    value={contourOpacity}
-                    disabled={!showContours}
-                    onChange={(event) => setContourOpacity(Number(event.target.value))}
-                    aria-valuetext={`${integerFormat.format(contourOpacity * 100)} %`}
-                  />
-                  <strong>{integerFormat.format(contourOpacity * 100)} %</strong>
-                </div>
-                {showContours && contourSummary && (
-                  <div className={`isolated-terrain-contour-status isolated-terrain-contour-status--${contourSummary.status}`} role="status">
-                    {contourSummary.status === "ready" && contourSummary.segmentCount > 0
-                      ? `Equidistancia efectiva: ${formatMeters(contourSummary.intervalM)} · ${contourSummary.levels.length} niveles · ${contourSummary.majorLevelCount} cotas maestras.`
-                      : contourSummary.status === "ready"
-                        ? "No hay tramos de curva en esta cuadrícula; una superficie plana no genera líneas decorativas."
-                        : contourSummary.status === "no_data"
-                          ? "La malla no contiene elevaciones válidas para generar curvas."
-                          : contourSummary.status === "no_levels"
-                            ? "No hay múltiplos absolutos de esta equidistancia dentro del rango del terreno."
-                            : "Esta equidistancia genera demasiados niveles o segmentos. Elige un intervalo mayor."}
-                  </div>
-                )}
-                <small className="isolated-terrain-contour-note">Curvas calculadas sobre la cuadrícula visual Copernicus ({model ? `${formatMeters(model.grid.sample_spacing_m.east)} × ${formatMeters(model.grid.sample_spacing_m.north)}` : "resolución no disponible"}). Son una ayuda de inspección, no cartografía topográfica de precisión.</small>
-              </div>
             </div>
 
             <div className="isolated-terrain-control">

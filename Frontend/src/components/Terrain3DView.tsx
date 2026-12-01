@@ -397,12 +397,13 @@ export default function Terrain3DView({
       const controller = new AbortController();
       contourController = controller;
       reportContourStatus("loading", `${intervalM} m · DEM z${tileZoom}`);
-      void loadGlobalContourCollections(tiles, intervalM, controller.signal).then(({ collection, failedTiles }) => {
+      void loadGlobalContourCollections(tiles, intervalM, controller.signal).then(({ collection, failedTiles, effectiveIntervalM }) => {
         if (controller.signal.aborted || contourController !== controller) return;
         source.setData(collection as FeatureCollection);
         const status = failedTiles === tiles.length && tiles.length > 0 ? "error"
           : failedTiles > 0 ? "partial" : collection.features.length > 0 ? "available" : "no-data";
-        reportContourStatus(status, `${intervalM} m · DEM z${tileZoom}`);
+        const effectiveLabel = effectiveIntervalM === intervalM ? `${intervalM} m` : `${effectiveIntervalM} m (ajustada desde ${intervalM} m)`;
+        reportContourStatus(status, `${effectiveLabel} · DEM z${tileZoom}`);
       }).catch((error: unknown) => {
         if (controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
         if (contourController !== controller) return;
