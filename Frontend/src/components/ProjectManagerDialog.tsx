@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { AlertTriangle, Check, Clock3, FilePlus2, FolderOpen, LoaderCircle, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { DssIssuesList } from "@/components/DssIssuesList";
 import { Button } from "@/components/ui/button";
 import { PersistenceApiError, type GISProject, type ProjectPatch } from "@/lib/projects-api";
 
@@ -29,6 +30,7 @@ type ProjectManagerDialogProps = {
   required?: boolean;
   onPrepareIssue?: () => void;
   continueDraft?: boolean;
+  onOpenIssue?: (id: string, status: "active" | "finished") => void;
 };
 
 function displayDate(value: string): string {
@@ -49,9 +51,10 @@ function patchMatches(project: GISProject, patch: ProjectPatch): boolean {
 
 export function ProjectManagerDialog({
   projects, activeProjectId, open, loading, error, creating, createError = null, uncertainCreateName = null, onRetryUncertainCreate, onConfirmAction, onClose, onRefresh, onCreate,
-  onUpdate, onGet, onDelete, onOpen, onObserved, onMissing, canDeleteActive, closeBlocked = false, required = false, onPrepareIssue, continueDraft = false,
+  onUpdate, onGet, onDelete, onOpen, onObserved, onMissing, canDeleteActive, closeBlocked = false, required = false, onPrepareIssue, continueDraft = false, onOpenIssue,
 }: ProjectManagerDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const [workspaceTab, setWorkspaceTab] = useState<"projects" | "issues">("projects");
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<"updated" | "name">("updated");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -291,9 +294,22 @@ export function ProjectManagerDialog({
           <div>
             <h2 id="project-manager-title">{required ? "Elegir espacio de trabajo" : "Gestionar proyectos"}</h2>
           </div>
-          {!required && <Button variant="ghost" size="icon" aria-label="Cerrar gestor de proyectos" title="Cerrar" disabled={working || closeBlocked} onClick={close}><X size={18} /></Button>}
+          <div className="workspace-manager-actions">
+            {onPrepareIssue && <Button variant="outline" size="small" disabled={working || closeBlocked} onClick={onPrepareIssue}>
+              <FilePlus2 size={14} /> {continueDraft ? "Continuar creación del Issue" : "Crear Issue"}
+            </Button>}
+            {!required && <Button variant="ghost" size="icon" aria-label="Cerrar gestor de proyectos" title="Cerrar" disabled={working || closeBlocked} onClick={close}><X size={18} /></Button>}
+          </div>
         </header>
 
+        {onOpenIssue && <div className="workspace-manager-tabs" role="group" aria-label="Tipo de espacio">
+          <Button size="small" variant={workspaceTab === "projects" ? "primary" : "ghost"} aria-pressed={workspaceTab === "projects"}
+            onClick={() => setWorkspaceTab("projects")} disabled={working}>Mis proyectos</Button>
+          <Button size="small" variant={workspaceTab === "issues" ? "primary" : "ghost"} aria-pressed={workspaceTab === "issues"}
+            onClick={() => setWorkspaceTab("issues")} disabled={working}>Mis Issues</Button>
+        </div>}
+
+        {workspaceTab === "issues" && onOpenIssue ? (open && <DssIssuesList onOpenIssue={onOpenIssue} />) : <>
         <div className="project-manager-toolbar">
           <label className="project-manager-search">
             <Search size={16} aria-hidden="true" />
@@ -309,9 +325,6 @@ export function ProjectManagerDialog({
           </label>
           <Button variant="outline" size="small" disabled={loading || working} onClick={() => { void onRefresh(); }}><RefreshCw size={14} /> Actualizar</Button>
           <Button size="small" disabled={loading || working} onClick={startCreate}><Plus size={14} /> Nuevo proyecto</Button>
-          {onPrepareIssue && <Button variant="outline" size="small" disabled={working || closeBlocked} onClick={onPrepareIssue}>
-            <FilePlus2 size={14} /> {continueDraft ? "Continuar creación del Issue" : "Crear Issue"}
-          </Button>}
         </div>
 
         {(error || formError || (formMode === "create" && createError)) && <p className="project-manager-message project-manager-message--error" role="alert"><AlertTriangle size={15} /> {formError ?? (formMode === "create" ? createError : null) ?? error}</p>}
@@ -386,8 +399,10 @@ export function ProjectManagerDialog({
           </aside>
         </div>
 
+        </>}
+
         <footer className="project-manager-dialog__footer">
-          <span>{projects.length} {projects.length === 1 ? "proyecto" : "proyectos"}</span>
+          {workspaceTab === "projects" && <span>{projects.length} {projects.length === 1 ? "proyecto" : "proyectos"}</span>}
           {!required && <Button variant="outline" size="small" disabled={working || closeBlocked} onClick={close}>Cerrar</Button>}
         </footer>
       </div>

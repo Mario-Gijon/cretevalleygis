@@ -1445,6 +1445,7 @@ export default function App() {
       : drawingTools.elements.length > 0;
     if ((!hasUnsaved && !comparisonHasUnsaved) || integrationLeavingRef.current) return;
     const warn = (event: BeforeUnloadEvent) => {
+      if (integrationLeavingRef.current) return;
       event.preventDefault();
       event.returnValue = "";
     };
@@ -1662,6 +1663,28 @@ export default function App() {
     window.location.assign(destination);
   };
 
+  const openManagedIssue = async (id: string, issueStatus: "active" | "finished") => {
+    if (!/^[a-f0-9]{24}$/i.test(id)) return;
+    if (projectLoadBusy || projectSwitchSaving || comparisonWriteBusy || geometryPersistence.hasInFlightOperations) {
+      setProjectActionError("Espera a que terminen las operaciones GIS antes de cambiar de espacio.");
+      return;
+    }
+    const projectId = projectCatalog.activeProjectId;
+    if (projectId && (drawingTools.drawingInProgress || comparisonHasUnsaved
+      || geometryPersistence.hasPendingFor(drawingTools.elements, projectId))) {
+      setProjectManagerOpen(false);
+      const confirmed = await requestConfirmation("Hay cambios GIS pendientes en el proyecto activo.", {
+        title: "Salir del proyecto", confirmLabel: "Salir sin guardar",
+      });
+      if (!confirmed) { setProjectManagerOpen(true); return; }
+    }
+    const destination = new URL("/", window.location.origin);
+    destination.searchParams.set("dss_issue_id", id);
+    destination.searchParams.set("dss_return_view", issueStatus);
+    integrationLeavingRef.current = true;
+    window.location.assign(destination);
+  };
+
   const projectRequired = !dssIssueId && !projectCatalog.activeProjectId;
   const activeProjectName = projectCatalog.projects.find((project) => project.id === projectCatalog.activeProjectId)?.name;
 
@@ -1728,7 +1751,7 @@ export default function App() {
             </summary>
             <div className="gis-account-menu__panel" role="menu">
               <span className="gis-account-menu__identity" title={sessionUser.email}>{sessionUser.email}</span>
-              {!dssIssueId && <button role="menuitem" type="button" onClick={(event) => {
+              {dssIssueId ? <a role="menuitem" href="/">Gestionar proyectos</a> : <button role="menuitem" type="button" onClick={(event) => {
                 const menu = event.currentTarget.closest("details");
                 if (menu) menu.open = false;
                 setProjectManagerOpen(true);
@@ -2358,6 +2381,7 @@ export default function App() {
         open={!issueSelectorOpen && (projectManagerOpen || projectRequired)}
         onPrepareIssue={!dssIssueId ? () => setIssueSelectorOpen(true) : undefined}
         continueDraft={Boolean(draftId)}
+        onOpenIssue={!dssIssueId ? (id, status) => { void openManagedIssue(id, status); } : undefined}
         required={projectRequired}
         projects={projectCatalog.projects}
         activeProjectId={projectCatalog.activeProjectId}

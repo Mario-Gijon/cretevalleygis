@@ -5893,3 +5893,55 @@ button {
   border-radius: 6px;
 }
 .issue-merge-mode label { display: flex; align-items: center; gap: 6px; }
+
+.workspace-manager-actions,
+.workspace-manager-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.workspace-manager-tabs {
+  padding: 8px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.project-manager-dialog__shell {
+  display: flex;
+  flex-direction: column;
+}
+.project-manager-content,
+.workspace-issues,
+.issue-selector-body {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.workspace-issues {
+  padding: 12px 20px;
+  overflow-y: auto;
+}
+.workspace-issues-list {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+  padding: 0;
+  list-style: none;
+}
+.workspace-issues-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.workspace-issues-list small {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+}
+.workspace-issues-list strong { overflow-wrap: anywhere; }
+@media (max-width: 720px) {
+  .workspace-manager-tabs,
+  .workspace-issues { padding-inline: 12px; }
+}
