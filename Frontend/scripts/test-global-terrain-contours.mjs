@@ -3,32 +3,32 @@ import {
   automaticGlobalContourInterval, buildGlobalContoursFromDemTile, estimateGlobalContourWork,
   MAX_GLOBAL_CONTOUR_WORK, resolveGlobalContourIntervalForDemTiles, visibleDemTiles,
 } from "../src/lib/global-terrain-contours.ts";
+import {
+  canCacheGlobalContourTile, countGlobalContourSegments, createGlobalContourCollectionCache,
+  globalContourTileCacheKey, signatureGlobalDemSamples,
+} from "../src/lib/global-terrain-contour-cache.ts";
 
-const tile = new Float32Array(256 * 256 * 2);
-for (let y = 0; y < 256; y += 1) {
-  for (let x = 0; x < 256; x += 1) {
-    const offset = (y * 256 + x) * 2;
-    tile[offset] = x;
-    tile[offset + 1] = 1;
+const makeTile = (elevationAt) => {
+  const data = new Float32Array(256 * 256 * 2);
+  for (let y = 0; y < 256; y += 1) {
+    for (let x = 0; x < 256; x += 1) {
+      const offset = (y * 256 + x) * 2;
+      const elevation = elevationAt(x, y);
+      data[offset] = elevation ?? 0;
+      data[offset + 1] = elevation === null ? 0 : 1;
+    }
   }
-}
+  return data;
+};
+
+const tile = makeTile((x) => x);
 const contours = buildGlobalContoursFromDemTile(tile, { z: 8, x: 120, y: 100 }, 50);
 assert.ok(contours.features.length > 0);
 assert.ok(contours.features.every((feature) => feature.geometry.coordinates.length > 0));
 assert.ok(contours.features.every((feature) => feature.properties.label.endsWith(" m")));
 assert.ok(contours.features.some((feature) => feature.properties.major));
 
-const makeContinuousTile = (xOffset, yOffset) => {
-  const data = new Float32Array(256 * 256 * 2);
-  for (let y = 0; y < 256; y += 1) {
-    for (let x = 0; x < 256; x += 1) {
-      const offset = (y * 256 + x) * 2;
-      data[offset] = xOffset + x + yOffset + y + 0.25;
-      data[offset + 1] = 1;
-    }
-  }
-  return data;
-};
+const makeContinuousTile = (xOffset, yOffset) => makeTile((x, y) => xOffset + x + yOffset + y + 0.25);
 const topLeft = makeContinuousTile(0, 0);
 const topRight = makeContinuousTile(256, 0);
 const bottomLeft = makeContinuousTile(0, 256);
@@ -56,8 +56,88 @@ const southSeamPoint = lonLatAtWorldPixel(leftTile.x * 256 + 43.75 + 0.5, (leftT
 assert.ok(containsLevelPoint(upperLeftContours, 300, southSeamPoint), "north tile must extend its contour through the shared edge cell");
 assert.ok(containsLevelPoint(lowerLeftContours, 300, southSeamPoint), "south tile contour must meet the same shared-edge coordinate");
 
-const missing = new Float32Array(tile.length);
-assert.deepEqual(buildGlobalContoursFromDemTile(missing, { z: 8, x: 120, y: 100 }, 50).features, []);
+const emptyNeighbor = makeTile(() => null);
+const eastFailedSignature = signatureGlobalDemSamples(emptyNeighbor);
+const eastRecoveredSignature = signatureGlobalDemSamples(topRight);
+const ownSignature = signatureGlobalDemSamples(topLeft);
+const eastFailedKey = globalContourTileCacheKey(leftTile, 100, ownSignature, { east: eastFailedSignature });
+const eastRecoveredKey = globalContourTileCacheKey(leftTile, 100, ownSignature, { east: eastRecoveredSignature });
+assert.notEqual(eastFailedKey, eastRecoveredKey, "recovered east-edge validity/elevations must change the cache key");
+assert.equal(canCacheGlobalContourTile(false, [true]), false, "a tile result must not be cached while a neighbor request failed");
+const withoutEast = buildGlobalContoursFromDemTile(topLeft, leftTile, 100, { east: emptyNeighbor });
+const withRecoveredEast = buildGlobalContoursFromDemTile(topLeft, leftTile, 100, { east: topRight });
+assert.ok(!containsLevelPoint(withoutEast, 300, eastSeamPoint), "failed east neighbor has no edge contour");
+assert.ok(containsLevelPoint(withRecoveredEast, 300, eastSeamPoint), "recovered east neighbor restores the shared contour");
+const recoveryCache = createGlobalContourCollectionCache(4, 10_000);
+if (canCacheGlobalContourTile(false, [true])) recoveryCache.remember(eastFailedKey, withoutEast);
+assert.equal(recoveryCache.size, 0, "geometry generated while the east neighbor is failed must not be retained");
+if (canCacheGlobalContourTile(false, [false])) recoveryCache.remember(eastRecoveredKey, withRecoveredEast);
+assert.equal(recoveryCache.get(eastRecoveredKey), withRecoveredEast, "recovered east geometry can be cached under its sample signature");
+
+const southFailedSignature = signatureGlobalDemSamples(emptyNeighbor);
+const southRecoveredSignature = signatureGlobalDemSamples(bottomLeft);
+const southFailedKey = globalContourTileCacheKey(leftTile, 100, ownSignature, { south: southFailedSignature });
+const southRecoveredKey = globalContourTileCacheKey(leftTile, 100, ownSignature, { south: southRecoveredSignature });
+assert.notEqual(southFailedKey, southRecoveredKey, "recovered south-edge validity/elevations must change the cache key");
+const withoutSouth = buildGlobalContoursFromDemTile(topLeft, leftTile, 100, { south: emptyNeighbor });
+const withRecoveredSouth = buildGlobalContoursFromDemTile(topLeft, leftTile, 100, { south: bottomLeft });
+assert.ok(!containsLevelPoint(withoutSouth, 300, southSeamPoint), "failed south neighbor has no edge contour");
+assert.ok(containsLevelPoint(withRecoveredSouth, 300, southSeamPoint), "recovered south neighbor restores the shared contour");
+assert.equal(canCacheGlobalContourTile(false, [undefined, true]), false, "a failed south request must also block caching");
+
+const changedEastElevation = topRight.slice();
+changedEastElevation[(7 * 256) * 2] += 123;
+assert.notEqual(
+  eastRecoveredKey,
+  globalContourTileCacheKey(leftTile, 100, ownSignature, { east: signatureGlobalDemSamples(changedEastElevation) }),
+  "an east-edge elevation change with unchanged validity must alter the cache key",
+);
+const changedSouthElevation = bottomLeft.slice();
+changedSouthElevation[7 * 2] += 123;
+assert.notEqual(
+  southRecoveredKey,
+  globalContourTileCacheKey(leftTile, 100, ownSignature, { south: signatureGlobalDemSamples(changedSouthElevation) }),
+  "a south-edge elevation change with unchanged validity must alter the cache key",
+);
+
+const changedOwn = topLeft.slice();
+changedOwn[(128 * 256 + 128) * 2] += 321;
+const changedOwnKey = globalContourTileCacheKey(leftTile, 100, signatureGlobalDemSamples(changedOwn), { east: eastRecoveredSignature });
+assert.notEqual(eastRecoveredKey, changedOwnKey, "changed own-tile samples must not reuse obsolete geometry");
+const ownValidityChanged = topLeft.slice();
+ownValidityChanged[(128 * 256 + 128) * 2 + 1] = 0;
+assert.notEqual(
+  signatureGlobalDemSamples(topLeft).all,
+  signatureGlobalDemSamples(ownValidityChanged).all,
+  "own-tile validity changes must be represented in the cache signature",
+);
+
+const makeCollection = (segments) => ({
+  type: "FeatureCollection",
+  features: segments === 0 ? [] : [{
+    type: "Feature",
+    properties: { elevation_m: 100, major: false, label: "100 m" },
+    geometry: { type: "MultiLineString", coordinates: Array.from({ length: segments }, () => [[0, 0], [1, 1]]) },
+  }],
+});
+const lru = createGlobalContourCollectionCache(3, 5);
+const twoSegments = makeCollection(2);
+lru.remember("a", twoSegments);
+lru.remember("b", twoSegments);
+lru.remember("c", makeCollection(1));
+assert.equal(lru.get("a"), twoSegments, "cache hit should return and promote the collection");
+lru.remember("d", twoSegments);
+assert.equal(lru.get("b"), undefined, "least recently used entry should be evicted at the entry cap");
+assert.equal(lru.size, 3);
+assert.equal(lru.segmentCount, 5);
+lru.remember("e", makeCollection(4));
+assert.equal(lru.get("e") && countGlobalContourSegments(lru.get("e")), 4);
+assert.equal(lru.segmentCount, 4, "segment cap should evict older collections until the retained segment total fits");
+assert.equal(lru.get("a"), undefined);
+lru.remember("oversize", makeCollection(6));
+assert.equal(lru.get("oversize"), undefined, "a single over-budget collection should not enter the cache");
+assert.equal(lru.segmentCount, 4);
+
 assert.equal(automaticGlobalContourInterval(3), 200);
 assert.equal(automaticGlobalContourInterval(6), 100);
 assert.equal(automaticGlobalContourInterval(8), 50);
@@ -66,32 +146,85 @@ assert.equal(automaticGlobalContourInterval(12), 10);
 assert.equal(automaticGlobalContourInterval(13), 5);
 
 const extent = [-100_000, -100_000, 100_000, 100_000];
-const tiles = visibleDemTiles(extent, 12, 4);
-assert.ok(tiles.tiles.length <= 4);
-assert.ok(tiles.tiles.length > 0);
-assert.ok(tiles.tiles.every((item) => item.z === tiles.zoom));
+const visible = visibleDemTiles(extent, 12, 4);
+assert.ok(visible.tiles.length <= 4);
+assert.ok(visible.tiles.length > 0);
+assert.ok(visible.tiles.every((item) => item.z === visible.zoom));
 
-const mountain = new Float32Array(256 * 256 * 2);
-for (let y = 0; y < 256; y += 1) {
-  for (let x = 0; x < 256; x += 1) {
-    const offset = (y * 256 + x) * 2;
-    mountain[offset] = 2_800 + 700 * Math.sin(x / 12) * Math.sin(y / 15) + x * 1.1 + y * 0.7;
-    mountain[offset + 1] = 1;
+const makeMountainTile = (tileX, tileY) => makeTile((x, y) => {
+  const worldX = tileX * 256 + x;
+  const worldY = tileY * 256 + y;
+  return 2_450
+    + 1_250 * Math.sin(worldX / 55) * Math.sin(worldY / 61)
+    + 260 * Math.sin((worldX + worldY) / 19);
+});
+const mountainTiles = [];
+const mountainCoordinates = [];
+const mountainIndexes = new Map();
+for (let tileY = 0; tileY < 6; tileY += 1) {
+  for (let tileX = 0; tileX < 6; tileX += 1) {
+    const index = mountainTiles.length;
+    mountainTiles.push(makeMountainTile(tileX, tileY));
+    mountainCoordinates.push({ z: 12, x: 2000 + tileX, y: 1000 + tileY });
+    mountainIndexes.set(`${tileX}/${tileY}`, index);
   }
 }
-const mountainStart = performance.now();
-const mountainInterval = resolveGlobalContourIntervalForDemTiles([mountain], 5);
-const mountainWork = estimateGlobalContourWork(mountain, mountainInterval, MAX_GLOBAL_CONTOUR_WORK);
-const mountainContours = buildGlobalContoursFromDemTile(mountain, { z: 12, x: 2030, y: 1400 }, mountainInterval);
-const mountainElapsedMs = performance.now() - mountainStart;
-const mountainSegments = mountainContours.features.reduce((count, feature) => count + feature.geometry.coordinates.length, 0);
-assert.ok(mountainInterval > 5, "mountainous DEM should coarsen the requested interval within the shared work budget");
-assert.ok(mountainWork <= MAX_GLOBAL_CONTOUR_WORK, "effective mountain contour work must stay under the viewport budget");
-assert.ok(mountainSegments <= MAX_GLOBAL_CONTOUR_WORK * 2, "mountain contour allocation must stay bounded");
-const mountainViewportInterval = resolveGlobalContourIntervalForDemTiles(Array.from({ length: 36 }, () => mountain), 5);
-const mountainViewportWork = Array.from({ length: 36 }, () => estimateGlobalContourWork(mountain, mountainViewportInterval, MAX_GLOBAL_CONTOUR_WORK))
-  .reduce((total, work) => total + work, 0);
-assert.ok(mountainViewportInterval >= mountainInterval, "the viewport-wide interval must account for every visible mountain tile");
-assert.ok(mountainViewportWork <= MAX_GLOBAL_CONTOUR_WORK, "all 36 mountain tiles must share the same bounded work budget");
+const mountainNeighbors = mountainCoordinates.map((_, index) => {
+  const tileX = index % 6;
+  const tileY = Math.floor(index / 6);
+  const east = mountainIndexes.get(`${tileX + 1}/${tileY}`);
+  const south = mountainIndexes.get(`${tileX}/${tileY + 1}`);
+  const southeast = mountainIndexes.get(`${tileX + 1}/${tileY + 1}`);
+  return {
+    ...(east === undefined ? {} : { east: mountainTiles[east] }),
+    ...(south === undefined ? {} : { south: mountainTiles[south] }),
+    ...(southeast === undefined ? {} : { southeast: mountainTiles[southeast] }),
+  };
+});
+const requestedIntervalM = 5;
+const effectiveMountainInterval = resolveGlobalContourIntervalForDemTiles(mountainTiles, requestedIntervalM, mountainNeighbors);
+const estimatedMountainCrossings = mountainTiles.reduce((total, data, index) =>
+  total + estimateGlobalContourWork(data, effectiveMountainInterval, MAX_GLOBAL_CONTOUR_WORK - total, mountainNeighbors[index]), 0);
+assert.equal(mountainTiles.length, 36, "benchmark must build a 6 by 6 set of independent DEM tiles");
+assert.ok(effectiveMountainInterval > requestedIntervalM, "mountainous DEM should coarsen the requested interval");
+assert.ok(estimatedMountainCrossings <= MAX_GLOBAL_CONTOUR_WORK, "all 36 tiles and their generated seam cells must fit the shared work budget");
 
-console.log(`Global DEM contours: ${contours.features.length} levels; adjacent tile seams continuous; mountain interval ${mountainInterval} m (${mountainSegments} segments, ${mountainElapsedMs.toFixed(0)} ms); 36-tile mountain viewport ${mountainViewportInterval} m / ${mountainViewportWork} crossings; ${tiles.tiles.length} bounded DEM tile(s).`);
+const generationStart = performance.now();
+const mountainCollections = mountainTiles.map((data, index) => buildGlobalContoursFromDemTile(
+  data,
+  mountainCoordinates[index],
+  effectiveMountainInterval,
+  mountainNeighbors[index],
+));
+const generationElapsedMs = performance.now() - generationStart;
+const mountainSegments = mountainCollections.reduce((total, collection) => total + countGlobalContourSegments(collection), 0);
+assert.equal(mountainCollections.length, 36, "benchmark must build actual contour geometry for all 36 tiles");
+assert.ok(mountainSegments > 0, "mountain benchmark must create real contour segments");
+
+const signatureStart = performance.now();
+const mountainSignatures = mountainTiles.map(signatureGlobalDemSamples);
+const signatureElapsedMs = performance.now() - signatureStart;
+assert.equal(mountainSignatures.length, 36);
+for (let tileY = 0; tileY < 6; tileY += 1) {
+  for (let tileX = 0; tileX < 6; tileX += 1) {
+    const index = mountainIndexes.get(`${tileX}/${tileY}`);
+    const east = mountainIndexes.get(`${tileX + 1}/${tileY}`);
+    const south = mountainIndexes.get(`${tileX}/${tileY + 1}`);
+    if (east !== undefined) {
+      const keyBeforeEastChange = globalContourTileCacheKey(mountainCoordinates[index], effectiveMountainInterval, mountainSignatures[index], { east: mountainSignatures[east] });
+      const changedEast = mountainTiles[east].slice();
+      changedEast[1] = 0;
+      const keyAfterEastChange = globalContourTileCacheKey(mountainCoordinates[index], effectiveMountainInterval, mountainSignatures[index], { east: signatureGlobalDemSamples(changedEast) });
+      assert.notEqual(keyBeforeEastChange, keyAfterEastChange, "east-border validity affects neighboring contour cache entries");
+    }
+    if (south !== undefined) {
+      const keyBeforeSouthChange = globalContourTileCacheKey(mountainCoordinates[index], effectiveMountainInterval, mountainSignatures[index], { south: mountainSignatures[south] });
+      const changedSouth = mountainTiles[south].slice();
+      changedSouth[1] = 0;
+      const keyAfterSouthChange = globalContourTileCacheKey(mountainCoordinates[index], effectiveMountainInterval, mountainSignatures[index], { south: signatureGlobalDemSamples(changedSouth) });
+      assert.notEqual(keyBeforeSouthChange, keyAfterSouthChange, "south-border validity affects neighboring contour cache entries");
+    }
+  }
+}
+
+console.log(`Global DEM contours: ${contours.features.length} levels; east/south seams continuous; failed-neighbor recovery and own-data cache invalidation pass; LRU ${lru.size} entries/${lru.segmentCount} segments. 36-tile mountain benchmark (6x6): requested ${requestedIntervalM} m, common interval ${effectiveMountainInterval} m; ${estimatedMountainCrossings} estimated level crossings (limit ${MAX_GLOBAL_CONTOUR_WORK}); ${mountainSegments} real geometry segments; ${generationElapsedMs.toFixed(0)} ms generation, ${signatureElapsedMs.toFixed(0)} ms data signatures; ${visible.tiles.length} bounded DEM tile(s).`);

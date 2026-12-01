@@ -12,6 +12,7 @@ export type GlobalContourCollection = {
 };
 
 export type DemTileCoordinate = { z: number; x: number; y: number };
+export type GlobalContourNeighbors = { east?: Float32Array; south?: Float32Array; southeast?: Float32Array };
 
 const TILE_SIZE = 256;
 const WEB_MERCATOR_LIMIT = 20_037_508.342789244;
@@ -38,16 +39,40 @@ function validDemSample(data: Float32Array, x: number, y: number): number | null
   return data[index + 1] >= 0.99 && Number.isFinite(data[index]) ? data[index] : null;
 }
 
+function neighborSample(
+  neighbors: GlobalContourNeighbors,
+  x: number,
+  y: number,
+): number | null {
+  if (x >= TILE_SIZE && y >= TILE_SIZE) return neighbors.southeast ? validDemSample(neighbors.southeast, 0, 0) : null;
+  if (x >= TILE_SIZE) return neighbors.east ? validDemSample(neighbors.east, 0, y) : null;
+  if (y >= TILE_SIZE) return neighbors.south ? validDemSample(neighbors.south, x, 0) : null;
+  return null;
+}
+
+function tileSample(data: Float32Array, neighbors: GlobalContourNeighbors, x: number, y: number): number | null {
+  return x < TILE_SIZE && y < TILE_SIZE
+    ? validDemSample(data, x, y)
+    : neighborSample(neighbors, x, y);
+}
+
 /** Estimates contour level crossings before allocating the viewport's line geometry. */
-export function estimateGlobalContourWork(data: Float32Array, intervalM: number, stopAfter = Number.MAX_SAFE_INTEGER): number {
+export function estimateGlobalContourWork(
+  data: Float32Array,
+  intervalM: number,
+  stopAfter = Number.MAX_SAFE_INTEGER,
+  neighbors: GlobalContourNeighbors = {},
+): number {
   if (!Number.isFinite(intervalM) || intervalM <= 0 || data.length < TILE_SIZE * TILE_SIZE * 2) return 0;
   let work = 0;
-  for (let y = 0; y < TILE_SIZE - 1; y += 1) {
-    for (let x = 0; x < TILE_SIZE - 1; x += 1) {
-      const topLeft = validDemSample(data, x, y);
-      const topRight = validDemSample(data, x + 1, y);
-      const bottomRight = validDemSample(data, x + 1, y + 1);
-      const bottomLeft = validDemSample(data, x, y + 1);
+  const cellRows = neighbors.south ? TILE_SIZE : TILE_SIZE - 1;
+  const cellColumns = neighbors.east ? TILE_SIZE : TILE_SIZE - 1;
+  for (let y = 0; y < cellRows; y += 1) {
+    for (let x = 0; x < cellColumns; x += 1) {
+      const topLeft = tileSample(data, neighbors, x, y);
+      const topRight = tileSample(data, neighbors, x + 1, y);
+      const bottomRight = tileSample(data, neighbors, x + 1, y + 1);
+      const bottomLeft = tileSample(data, neighbors, x, y + 1);
       if (topLeft === null || topRight === null || bottomRight === null || bottomLeft === null) continue;
       const minimum = Math.min(topLeft, topRight, bottomRight, bottomLeft);
       const maximum = Math.max(topLeft, topRight, bottomRight, bottomLeft);
@@ -63,14 +88,18 @@ export function estimateGlobalContourWork(data: Float32Array, intervalM: number,
 }
 
 /** Coarsens every visible tile together when dense relief would create excessive geometry. */
-export function resolveGlobalContourIntervalForDemTiles(dataTiles: Array<Float32Array | null>, requestedIntervalM: number): number {
-  const validTiles = dataTiles.filter((data): data is Float32Array => data !== null);
+export function resolveGlobalContourIntervalForDemTiles(
+  dataTiles: Array<Float32Array | null>,
+  requestedIntervalM: number,
+  neighborsByTile: GlobalContourNeighbors[] = [],
+): number {
+  const validTiles = dataTiles.flatMap((data, index) => data ? [{ data, neighbors: neighborsByTile[index] ?? {} }] : []);
   if (validTiles.length === 0) return requestedIntervalM;
   let interval = CONTOUR_INTERVAL_STEPS.find((step) => step >= requestedIntervalM) ?? Math.max(requestedIntervalM, CONTOUR_INTERVAL_STEPS.at(-1)!);
   while (true) {
     let totalWork = 0;
-    for (const data of validTiles) {
-      totalWork += estimateGlobalContourWork(data, interval, MAX_GLOBAL_CONTOUR_WORK - totalWork);
+    for (const { data, neighbors } of validTiles) {
+      totalWork += estimateGlobalContourWork(data, interval, MAX_GLOBAL_CONTOUR_WORK - totalWork, neighbors);
       if (totalWork > MAX_GLOBAL_CONTOUR_WORK) break;
     }
     if (totalWork <= MAX_GLOBAL_CONTOUR_WORK) return interval;
@@ -160,18 +189,13 @@ export function buildGlobalContoursFromDemTile(
   data: Float32Array,
   coordinate: DemTileCoordinate,
   intervalM: number,
-  neighbors: { east?: Float32Array; south?: Float32Array; southeast?: Float32Array } = {},
+  neighbors: GlobalContourNeighbors = {},
 ): GlobalContourCollection {
   if (!Number.isFinite(intervalM) || intervalM <= 0 || data.length < TILE_SIZE * TILE_SIZE * 2) {
     return { type: "FeatureCollection", features: [] };
   }
   const segmentsByLevel = new Map<number, Array<Array<[number, number]>>>();
-  const sample = (x: number, y: number) => {
-    if (x < TILE_SIZE && y < TILE_SIZE) return validDemSample(data, x, y);
-    if (x >= TILE_SIZE && y >= TILE_SIZE) return neighbors.southeast ? validDemSample(neighbors.southeast, 0, 0) : null;
-    if (x >= TILE_SIZE) return neighbors.east ? validDemSample(neighbors.east, 0, y) : null;
-    return neighbors.south ? validDemSample(neighbors.south, x, 0) : null;
-  };
+  const sample = (x: number, y: number) => tileSample(data, neighbors, x, y);
   const cellRows = neighbors.south ? TILE_SIZE : TILE_SIZE - 1;
   const cellColumns = neighbors.east ? TILE_SIZE : TILE_SIZE - 1;
   for (let y = 0; y < cellRows; y += 1) {
