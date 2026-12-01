@@ -16,7 +16,7 @@ test("renews an expired cookie once and rechecks both services", async () => {
   const fixtures = [
     new Response(null, { status: 401 }),
     new Response(),
-    Response.json({ data: { user: { email: "fixture@example.test" }, userId: "A" } }),
+    Response.json({ data: { user: { email: "fixture@example.test", role: "user" }, userId: "A" } }),
     Response.json({ user_id: "A", role: "user" }),
   ];
   globalThis.fetch = async (path) => {
@@ -26,6 +26,20 @@ test("renews an expired cookie once and rechecks both services", async () => {
   const user = await establishSession(new AbortController().signal);
   assert.equal(user.user_id, "A");
   assert.deepEqual(calls, ["/dss-auth/gis/me", "/dss-auth/refresh", "/dss-auth/gis/me", "/api/auth/me"]);
+});
+
+test("a GIS-side 401 after DSS accepts the cookie is an error, not another login redirect", async () => {
+  const calls = [];
+  const fixtures = [
+    Response.json({ data: { user: { email: "fixture@example.test", role: "user" }, userId: "A" } }),
+    new Response(null, { status: 401 }),
+  ];
+  globalThis.fetch = async (path) => {
+    calls.push(path);
+    return fixtures.shift();
+  };
+  await assert.rejects(establishSession(new AbortController().signal), { status: 502 });
+  assert.deepEqual(calls, ["/dss-auth/gis/me", "/api/auth/me"]);
 });
 
 test("denial and transport errors do not trigger credential renewal", async () => {
@@ -54,8 +68,17 @@ test("an invalid refresh stays a 401 and never retries indefinitely", async () =
 
 test("a profile and GIS identity from different accounts cannot open a workspace", async () => {
   const fixtures = [
-    Response.json({ data: { user: { email: "fixture@example.test" }, userId: "A" } }),
+    Response.json({ data: { user: { email: "fixture@example.test", role: "user" }, userId: "A" } }),
     Response.json({ user_id: "B", role: "user" }),
+  ];
+  globalThis.fetch = async () => fixtures.shift();
+  await assert.rejects(establishSession(new AbortController().signal), /Invalid shared profile/);
+});
+
+test("a DSS role and GIS authorization mismatch cannot open a workspace", async () => {
+  const fixtures = [
+    Response.json({ data: { user: { email: "fixture@example.test", role: "user" }, userId: "A" } }),
+    Response.json({ user_id: "A", role: "admin" }),
   ];
   globalThis.fetch = async () => fixtures.shift();
   await assert.rejects(establishSession(new AbortController().signal), /Invalid shared profile/);

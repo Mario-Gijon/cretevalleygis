@@ -18,9 +18,19 @@ async function check(path: string, signal: AbortSignal, init?: RequestInit): Pro
 async function readProfile(signal: AbortSignal): Promise<GISSessionUser> {
   const profileData = (await (await check("/dss-auth/gis/me", signal)).json())?.data;
   const profile = profileData?.user;
-  const identity = await (await check("/api/auth/me", signal)).json();
+  let identityResponse: Response;
+  try {
+    identityResponse = await check("/api/auth/me", signal);
+  } catch (error) {
+    // DSS has just accepted this cookie. A GIS-side 401 is an identity/configuration
+    // mismatch, so refreshing the same DSS cookie would only create a redirect loop.
+    if (error instanceof SessionCheckError && error.status === 401) throw new SessionCheckError(502);
+    throw error;
+  }
+  const identity = await identityResponse.json();
   if (typeof profile?.email !== "string" || typeof identity?.user_id !== "string"
-    || identity.user_id !== profileData.userId || typeof identity?.role !== "string") throw new Error("Invalid shared profile");
+    || identity.user_id !== profileData.userId || typeof identity?.role !== "string"
+    || profile?.role !== identity.role) throw new Error("Invalid shared profile");
   return {
     user_id: identity.user_id,
     email: profile.email,

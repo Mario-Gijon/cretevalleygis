@@ -10,7 +10,14 @@ from fastapi import HTTPException
 from fastapi.responses import Response
 from starlette.requests import Request
 
-from app.auth import Principal, authorize_project, principal_from_request, shared_auth_middleware
+from app.auth import (
+    Principal,
+    authorize_project,
+    clear_dss_user_auth_cache,
+    principal_from_request,
+    shared_auth_middleware,
+    verified_dss_user,
+)
 
 
 def request_for(
@@ -142,6 +149,161 @@ class SharedDssAuthTests(unittest.IsolatedAsyncioTestCase):
             response = await shared_auth_middleware(request_for("/api/health"), downstream)
             self.assertEqual(response.status_code, 200)
             self.assertTrue(called)
+
+    async def test_cookie_role_is_replaced_by_current_dss_role(self) -> None:
+        from unittest.mock import AsyncMock
+
+        secret = "unit-test-secret"
+        token = jwt.encode({"uid": "a" * 24, "role": "user", "exp": 4_000_000_000}, secret, algorithm="HS256")
+        request = request_for("/api/auth/me", [(b"cookie", f"dssAccessToken={token}".encode())])
+        observed = {}
+
+        async def downstream(current):
+            observed["principal"] = current.state.principal
+            return Response(status_code=200)
+
+        with (
+            patch.dict("os.environ", {"DSS_JWT_SECRET": secret}),
+            patch("app.auth.verified_dss_user", new=AsyncMock(return_value={"userId": "a" * 24, "role": "admin"})),
+        ):
+            response = await shared_auth_middleware(request, downstream)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(observed["principal"], Principal("a" * 24, "admin"))
+
+    async def test_inactive_account_and_dss_outage_fail_closed(self) -> None:
+        from unittest.mock import AsyncMock
+
+        secret = "unit-test-secret"
+        token = jwt.encode({"uid": "a" * 24, "role": "admin", "exp": 4_000_000_000}, secret, algorithm="HS256")
+        request = request_for("/api/auth/me", [(b"cookie", f"dssAccessToken={token}".encode())])
+        downstream_called = False
+
+        async def downstream(_current):
+            nonlocal downstream_called
+            downstream_called = True
+            return Response(status_code=200)
+
+        for error, expected in ((HTTPException(status_code=401), 401), (HTTPException(status_code=503), 503)):
+            with (
+                patch.dict("os.environ", {"DSS_JWT_SECRET": secret}),
+                patch("app.auth.verified_dss_user", new=AsyncMock(side_effect=error)),
+            ):
+                response = await shared_auth_middleware(request, downstream)
+            self.assertEqual(response.status_code, expected)
+        self.assertFalse(downstream_called)
+
+    async def test_dss_role_cache_is_bounded_and_never_uses_stale_data_after_outage(self) -> None:
+        now = {"value": 100.0}
+        current_role = {"value": "user"}
+
+        def fetch(_user_id):
+            if current_role["value"] == "unavailable":
+                raise HTTPException(status_code=503, detail="DSS unavailable")
+            return {"userId": "a" * 24, "role": current_role["value"]}
+
+        clear_dss_user_auth_cache()
+        with (
+            patch("app.auth.monotonic", side_effect=lambda: now["value"]),
+            patch("app.auth._fetch_dss_user", side_effect=fetch) as mocked_fetch,
+        ):
+            self.assertEqual((await verified_dss_user("a" * 24))["role"], "user")
+            current_role["value"] = "admin"
+            now["value"] = 114.0
+            self.assertEqual((await verified_dss_user("a" * 24))["role"], "user")
+            self.assertEqual(mocked_fetch.call_count, 1)
+            now["value"] = 116.0
+            self.assertEqual((await verified_dss_user("a" * 24))["role"], "admin")
+            self.assertEqual(mocked_fetch.call_count, 2)
+            now["value"] = 132.0
+            current_role["value"] = "unavailable"
+            with self.assertRaises(HTTPException) as unavailable:
+                await verified_dss_user("a" * 24)
+            self.assertEqual(unavailable.exception.status_code, 503)
+        clear_dss_user_auth_cache()
+        now["value"] = 200.0
+        current_role["value"] = "user"
+        with (
+            patch("app.auth.monotonic", side_effect=lambda: now["value"]),
+            patch("app.auth._fetch_dss_user", side_effect=lambda user_id: {"userId": user_id, "role": "user"}),
+            patch("app.auth.DSS_USER_AUTH_CACHE_MAX_ENTRIES", 2),
+        ):
+            await verified_dss_user("a" * 24)
+            await verified_dss_user("b" * 24)
+            await verified_dss_user("c" * 24)
+            from app import auth as auth_module
+            self.assertEqual(len(auth_module._DSS_USER_AUTH_CACHE), 2)
+            self.assertNotIn("a" * 24, auth_module._DSS_USER_AUTH_CACHE)
+        clear_dss_user_auth_cache()
+
+    async def test_internal_service_token_is_limited_to_publication_routes(self) -> None:
+        from unittest.mock import AsyncMock
+
+        headers = [
+            (b"x-gis-service-token", b"s" * 64),
+            (b"x-gis-actor-user", b"b" * 24),
+        ]
+        downstream_called = False
+
+        async def downstream(_current):
+            nonlocal downstream_called
+            downstream_called = True
+            return Response(status_code=200)
+
+        with (
+            patch.dict("os.environ", {"GIS_SERVICE_TOKEN": "s" * 64}),
+            patch("app.auth.verified_dss_user", new=AsyncMock(return_value={"userId": "b" * 24, "role": "user"})),
+        ):
+            allowed = await shared_auth_middleware(
+                request_for("/api/issue-preparation/publications", headers, method="POST"), downstream
+            )
+            self.assertEqual(allowed.status_code, 200)
+            publication = await shared_auth_middleware(
+                request_for(
+                    "/api/objective-comparison-publications/c7a39d4d-0f09-4e87-aac2-a67a1fd84625",
+                    headers,
+                ),
+                downstream,
+            )
+            self.assertEqual(publication.status_code, 200)
+            self.assertTrue(downstream_called)
+            downstream_called = False
+            denied = await shared_auth_middleware(
+                request_for("/api/projects", headers, method="GET"), downstream
+            )
+        self.assertEqual(denied.status_code, 401)
+        self.assertFalse(downstream_called)
+
+    async def test_mutating_browser_requests_require_the_canonical_gis_origin(self) -> None:
+        from unittest.mock import AsyncMock
+
+        secret = "unit-test-secret"
+        token = jwt.encode({"uid": "a" * 24, "role": "user", "exp": 4_000_000_000}, secret, algorithm="HS256")
+        cookie = (b"cookie", f"dssAccessToken={token}".encode())
+        called = []
+
+        async def downstream(_current):
+            called.append(True)
+            return Response(status_code=200)
+
+        with (
+            patch.dict("os.environ", {"DSS_JWT_SECRET": secret, "GIS_FRONTEND_ORIGIN": "http://localhost:5177"}),
+            patch("app.auth.verified_dss_user", new=AsyncMock(return_value={"userId": "a" * 24, "role": "user"})),
+        ):
+            allowed = await shared_auth_middleware(
+                request_for("/api/projects", [cookie, (b"origin", b"http://localhost:5177")], method="POST"),
+                downstream,
+            )
+            no_origin = await shared_auth_middleware(
+                request_for("/api/projects", [cookie], method="POST"), downstream
+            )
+            alternate_host = await shared_auth_middleware(
+                request_for("/api/projects", [cookie, (b"origin", b"http://127.0.0.1:5177")], method="POST"),
+                downstream,
+            )
+        self.assertEqual(allowed.status_code, 200)
+        self.assertEqual(no_origin.status_code, 403)
+        self.assertEqual(alternate_host.status_code, 403)
+        self.assertEqual(called, [True])
 
 
 if __name__ == "__main__":

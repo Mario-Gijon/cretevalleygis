@@ -86,7 +86,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
     window.addEventListener("focus", revalidate);
     window.addEventListener("pageshow", revalidate);
     document.addEventListener("visibilitychange", revalidateWhenVisible);
-    const timer = window.setInterval(revalidateWhenVisible, 10 * 60 * 1000);
+    const timer = window.setInterval(revalidateWhenVisible, 30 * 1000);
     return () => {
       unwatch();
       window.removeEventListener("focus", revalidate);

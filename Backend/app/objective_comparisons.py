@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
-import os
 import re
-import urllib.error
-import urllib.request
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -20,7 +16,7 @@ from psycopg.types.json import Jsonb
 
 from app.analysis_persistence import _persistent_analysis_algorithm_compatible, canonical_json_bytes, geometry_sha256
 from app.database import api_connection
-from app.auth import Principal, can_access_owned_resource
+from app.auth import Principal, can_access_owned_resource, verified_dss_user
 from app.objective_criteria import (
     CRITERION_BY_ID,
     OBJECTIVE_CRITERIA_CATALOG_VERSION,
@@ -947,31 +943,3 @@ async def get_objective_comparison(
     _assert_response_size(body)
     _set_response_headers(response, saved["version"])
     return body
-
-
-async def verified_dss_user(user_id: str) -> dict[str, Any]:
-    if not re.fullmatch(r"[A-Fa-f0-9]{24}", user_id):
-        raise HTTPException(status_code=422, detail="A valid DSS user id is required.")
-    base = os.environ.get("DSS_AUTH_SERVICE_URL", "").rstrip("/")
-    token = os.environ.get("GIS_SERVICE_TOKEN", "")
-    if not base or len(token) < 24:
-        raise HTTPException(status_code=503, detail="DSS reader verification is not configured.")
-    url = f"{base}/{user_id}"
-    req = urllib.request.Request(url, headers={"X-GIS-Service-Token": token, "Accept": "application/json"})
-    try:
-        response = await asyncio.to_thread(urllib.request.urlopen, req, timeout=3)
-        try:
-            payload = json.loads(response.read(16_384))
-        finally:
-            response.close()
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
-            raise HTTPException(status_code=404, detail="DSS user not found.") from error
-        raise HTTPException(status_code=503, detail="DSS reader verification is unavailable.") from error
-    except (urllib.error.URLError, TimeoutError, ValueError) as error:
-        raise HTTPException(status_code=503, detail="DSS reader verification is unavailable.") from error
-    user = payload.get("data") if isinstance(payload, dict) else None
-    verified_id = user.get("userId") if isinstance(user, dict) else None
-    if not isinstance(payload, dict) or payload.get("success") is not True or not isinstance(verified_id, str) or verified_id.lower() != user_id.lower():
-        raise HTTPException(status_code=503, detail="DSS reader verification returned an invalid response.")
-    return {"userId": verified_id, "role": user.get("role")}
