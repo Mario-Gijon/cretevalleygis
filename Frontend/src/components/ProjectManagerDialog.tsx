@@ -26,6 +26,7 @@ type ProjectManagerDialogProps = {
   onMissing: (id: string) => void;
   canDeleteActive: boolean;
   closeBlocked?: boolean;
+  required?: boolean;
 };
 
 function displayDate(value: string): string {
@@ -46,7 +47,7 @@ function patchMatches(project: GISProject, patch: ProjectPatch): boolean {
 
 export function ProjectManagerDialog({
   projects, activeProjectId, open, loading, error, creating, createError = null, uncertainCreateName = null, onRetryUncertainCreate, onConfirmAction, onClose, onRefresh, onCreate,
-  onUpdate, onGet, onDelete, onOpen, onObserved, onMissing, canDeleteActive, closeBlocked = false,
+  onUpdate, onGet, onDelete, onOpen, onObserved, onMissing, canDeleteActive, closeBlocked = false, required = false,
 }: ProjectManagerDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [query, setQuery] = useState("");
@@ -183,7 +184,7 @@ export function ProjectManagerDialog({
           setName(created.name);
           setDescription(created.description ?? "");
           setFormMode("view");
-          setNotice("Proyecto creado. Puedes abrirlo cuando quieras.");
+          onOpen(created.id);
         }
       } catch (caught) {
         setFormError(errorMessage(caught));
@@ -267,7 +268,7 @@ export function ProjectManagerDialog({
   };
 
   const close = () => {
-    if (working || closeBlocked) return;
+    if (working || closeBlocked || required) return;
     onClose();
   };
 
@@ -277,16 +278,18 @@ export function ProjectManagerDialog({
       className="project-manager-dialog"
       aria-labelledby="project-manager-title"
       onCancel={(event) => { event.preventDefault(); close(); }}
-      onClose={() => { if (open) onClose(); }}
+      closedby={required ? "none" : "closerequest"}
+      onClose={(event) => {
+        if (required && open) event.currentTarget.showModal();
+        else if (open) onClose();
+      }}
     >
       <div className="project-manager-dialog__shell" aria-busy={working}>
         <header className="project-manager-dialog__header">
           <div>
-            <span className="project-manager-eyebrow">Espacios de trabajo</span>
-            <h2 id="project-manager-title">Gestionar proyectos GIS</h2>
-            <p>Organiza tus proyectos y revisa qué información guardada contiene cada uno.</p>
+            <h2 id="project-manager-title">{required ? "Elegir espacio de trabajo" : "Gestionar proyectos"}</h2>
           </div>
-          <Button variant="ghost" size="icon" aria-label="Cerrar gestor de proyectos" title="Cerrar" disabled={working || closeBlocked} onClick={close}><X size={18} /></Button>
+          {!required && <Button variant="ghost" size="icon" aria-label="Cerrar gestor de proyectos" title="Cerrar" disabled={working || closeBlocked} onClick={close}><X size={18} /></Button>}
         </header>
 
         <div className="project-manager-toolbar">
@@ -327,11 +330,11 @@ export function ProjectManagerDialog({
                     <button className="project-manager-card__select" onClick={() => { setSelectedId(project.id); setFormMode("view"); setDeleteTarget(null); setFormError(null); setNotice(null); }} aria-pressed={selectedId === project.id}>
                       <span className="project-manager-card__title">{project.name}</span>
                       {project.id === activeProjectId && <span className="project-manager-active">Activo</span>}
-                      <span className="project-manager-card__description">{project.description || "Sin descripción"}</span>
+                      {project.description && <span className="project-manager-card__description">{project.description}</span>}
                       <span className="project-manager-card__meta">{project.geometry_count} {project.geometry_count === 1 ? "elemento" : "elementos"} · {displayDate(project.updated_at)}</span>
                     </button>
                     <div className="project-manager-card__actions">
-                      <Button variant="ghost" size="small" title={`Abrir ${project.name}`} onClick={() => { close(); onOpen(project.id); }} disabled={working || closeBlocked}><FolderOpen size={14} /> Abrir</Button>
+                      <Button variant="ghost" size="small" title={`Abrir ${project.name}`} onClick={() => onOpen(project.id)} disabled={working || closeBlocked}><FolderOpen size={14} /> Abrir</Button>
                       <Button variant="ghost" size="icon" title={`Editar ${project.name}`} aria-label={`Editar ${project.name}`} onClick={() => startEdit(project)} disabled={working}><Pencil size={14} /></Button>
                     </div>
                   </article>
@@ -373,14 +376,14 @@ export function ProjectManagerDialog({
                 <div><dt>Metadatos editados</dt><dd><Clock3 size={13} /> {displayDate(selected.updated_at)}</dd></div>
               </dl>
               <p className="project-manager-subtle-note">La fecha de edición corresponde al nombre o la descripción; no indica la actividad de las geometrías.</p>
-              <div className="project-manager-detail-actions"><Button size="small" onClick={() => { close(); onOpen(selected.id); }} disabled={working || closeBlocked}><FolderOpen size={14} /> Abrir proyecto</Button><Button variant="outline" size="small" onClick={() => startEdit(selected)} disabled={working}><Pencil size={14} /> Editar</Button><Button variant="ghost" size="small" className="project-manager-delete-action" onClick={() => beginDelete(selected)} disabled={working}><Trash2 size={14} /> Eliminar</Button></div>
+              <div className="project-manager-detail-actions"><Button size="small" onClick={() => onOpen(selected.id)} disabled={working || closeBlocked}><FolderOpen size={14} /> Abrir proyecto</Button><Button variant="outline" size="small" onClick={() => startEdit(selected)} disabled={working}><Pencil size={14} /> Editar</Button><Button variant="ghost" size="small" className="project-manager-delete-action" onClick={() => beginDelete(selected)} disabled={working}><Trash2 size={14} /> Eliminar</Button></div>
             </section> : <div className="project-manager-empty project-manager-empty--detail"><FolderOpen size={22} /><span>Selecciona un proyecto para consultar sus detalles.</span></div>}
           </aside>
         </div>
 
         <footer className="project-manager-dialog__footer">
-          <span>{projects.length} {projects.length === 1 ? "proyecto" : "proyectos"} · recuentos confirmados en el servidor</span>
-          <Button variant="outline" size="small" disabled={working || closeBlocked} onClick={close}>Cerrar</Button>
+          <span>{projects.length} {projects.length === 1 ? "proyecto" : "proyectos"}</span>
+          {!required && <Button variant="outline" size="small" disabled={working || closeBlocked} onClick={close}>Cerrar</Button>}
         </footer>
       </div>
     </dialog>

@@ -16,14 +16,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from psycopg import AsyncConnection
 
 from app.database import api_connection
-from app.auth import Principal
-
-
-def current_principal(request: Request) -> Principal:
-    principal = getattr(request.state, "principal", None)
-    if not isinstance(principal, Principal):
-        raise HTTPException(status_code=401, detail="A valid DSS session is required.")
-    return principal
+from app.auth import Principal, current_principal
 from app.project_models import (
     GeometryCreate,
     GeometryOut,
@@ -48,7 +41,7 @@ PROJECT_LIST_QUERY = """
     WITH project_page AS MATERIALIZED (
         SELECT id, name, description, created_at, updated_at
         FROM gis.projects
-        WHERE (%s = 'admin' OR owner_user_id = %s)
+        WHERE ((%s = 'admin' AND owner_user_id IS NULL) OR owner_user_id = %s)
         ORDER BY created_at, id
         LIMIT %s OFFSET %s
     ), geometry_counts AS (

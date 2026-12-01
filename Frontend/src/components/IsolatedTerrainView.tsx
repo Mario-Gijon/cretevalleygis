@@ -26,7 +26,7 @@ import {
   type TerrainModelBaseTheme,
   type TerrainModelTheme,
 } from "@/lib/terrain-model-styles";
-import { observePersistentTerrainModel, observeTerrainModel, TerrainModelRequestError, type PersistentTerrainModelIdentity, type TerrainModelResponse } from "@/lib/terrain-model";
+import { observeIssueTerrainModel, observePersistentTerrainModel, observeTerrainModel, TerrainModelRequestError, type PersistentTerrainModelIdentity, type TerrainModelResponse } from "@/lib/terrain-model";
 import {
   buildTerrainContours,
   selectAutomaticContourInterval,
@@ -61,6 +61,7 @@ type IsolatedTerrainViewProps = {
   areaAreaM2: number;
   analysisId: string;
   persistentIdentity?: PersistentTerrainModelIdentity;
+  issueModelEndpoint?: string;
   modelContextLabel?: string;
   theme: "light" | "dark";
   navigationItems?: TerrainNavigationItem[];
@@ -382,7 +383,7 @@ function scheduleSceneRender(
   });
 }
 
-export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, persistentIdentity, modelContextLabel, theme, navigationItems = [], navigationId, navigationPosition, onNavigate, imagePreferences, onClose }: IsolatedTerrainViewProps) {
+export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, persistentIdentity, issueModelEndpoint, modelContextLabel, theme, navigationItems = [], navigationId, navigationPosition, onNavigate, imagePreferences, onClose }: IsolatedTerrainViewProps) {
   const [loadState, setLoadState] = useState<LoadState>({ status: "loading" });
   const [retryVersion, setRetryVersion] = useState(0);
   const [rendererVersion, setRendererVersion] = useState(0);
@@ -474,9 +475,11 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const volumeSupportData = volumeSupportVariants?.[modelExtent] ?? null;
 
   useEffect(() => {
-    const observation = persistentIdentity
-      ? observePersistentTerrainModel(persistentIdentity, analysisId, 128)
-      : observeTerrainModel(analysisId, 128);
+    const observation = issueModelEndpoint
+      ? observeIssueTerrainModel(issueModelEndpoint, analysisId, 128)
+      : persistentIdentity
+        ? observePersistentTerrainModel(persistentIdentity, analysisId, 128)
+        : observeTerrainModel(analysisId, 128);
     let active = true;
     setLoadState({ status: "loading" });
     setRendererError(null);
@@ -493,7 +496,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       active = false;
       observation.release();
     };
-  }, [analysisId, persistentIdentity?.projectId, persistentIdentity?.geometryId, persistentIdentity?.analysisUuid, retryVersion]);
+  }, [analysisId, issueModelEndpoint, persistentIdentity?.projectId, persistentIdentity?.geometryId, persistentIdentity?.analysisUuid, retryVersion]);
 
   useEffect(() => {
     const dialog = dialogRef.current;

@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import jwt
 from fastapi import HTTPException
 from fastapi.responses import Response
 from starlette.requests import Request
 
-from app.auth import principal_from_request, shared_auth_middleware
+from app.auth import Principal, authorize_project, principal_from_request, shared_auth_middleware
 
 
 def request_for(
@@ -66,6 +68,60 @@ class SharedDssAuthTests(unittest.IsolatedAsyncioTestCase):
                 principal_from_request(request_for("/api/objective-comparison-publications/id", [
                     (b"x-gis-service-token", b"x" * 64), (b"x-gis-actor-user", b"b" * 24),
                 ]))
+
+    async def test_project_and_secondary_resources_require_ownership(self) -> None:
+        project_id = "68b8d219-2858-4ed7-a1a8-c020874d4389"
+        owner = Principal("owner", "user")
+        other = Principal("other", "user")
+        administrator = Principal("administrator", "admin")
+        cursor = SimpleNamespace(fetchone=AsyncMock(return_value={"owner_user_id": owner.user_id}))
+
+        @asynccontextmanager
+        async def fake_connection():
+            yield SimpleNamespace(execute=AsyncMock(return_value=cursor))
+
+        with patch("app.auth.api_connection", new=fake_connection):
+            for path in [
+                f"/api/projects/{project_id}",
+                f"/api/projects/{project_id}/geometries/saved/analyses/stored/terrain-model",
+                f"/api/projects/{project_id}/objective-comparison/publications",
+            ]:
+                request = request_for(path)
+                await authorize_project(request, owner)
+                for unauthorized in (other, administrator):
+                    with self.assertRaises(HTTPException) as denied:
+                        await authorize_project(request, unauthorized)
+                    self.assertEqual(denied.exception.status_code, 404)
+            cursor.fetchone.return_value = {"owner_user_id": None}
+            legacy = request_for(f"/api/projects/{project_id}")
+            await authorize_project(legacy, administrator)
+            with self.assertRaises(HTTPException):
+                await authorize_project(legacy, owner)
+
+    async def test_transient_analysis_requires_its_user_and_project(self) -> None:
+        from app.main import analysis_id_for, get_user_analysis_job
+
+        analysis_id = "0123456789abcdef"
+        project_id = "68b8d219-2858-4ed7-a1a8-c020874d4389"
+        request = request_for(f"/api/analysis/jobs/{analysis_id}")
+        request.state.principal = Principal("owner", "user")
+        geometry = {"type": "Polygon", "coordinates": []}
+        self.assertNotEqual(
+            analysis_id_for("Area", geometry, "user:owner", project_id),
+            analysis_id_for("Area", geometry, "user:other", project_id),
+        )
+        job = SimpleNamespace(access_scope="user:other", project_id=project_id)
+        with (
+            patch("app.main.get_analysis_job_or_404", return_value=job),
+            patch("app.main.assert_project_access", new_callable=AsyncMock) as assert_access,
+        ):
+            with self.assertRaises(HTTPException) as denied:
+                await get_user_analysis_job(request, analysis_id)
+            self.assertEqual(denied.exception.status_code, 404)
+            assert_access.assert_not_awaited()
+            job.access_scope = "user:owner"
+            self.assertIs(await get_user_analysis_job(request, analysis_id), job)
+            assert_access.assert_awaited_once()
 
     async def test_api_requires_identity_but_health_is_not_handled_here(self) -> None:
         with patch.dict("os.environ", {"DSS_JWT_SECRET": "unit-test-secret", "GIS_FRONTEND_ORIGIN": "http://localhost:5177"}):

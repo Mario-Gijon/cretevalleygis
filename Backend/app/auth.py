@@ -18,7 +18,7 @@ from app.database import DatabaseUnavailable, api_connection
 
 ACCESS_COOKIE = "dssAccessToken"
 USER_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
-PROJECT_PATH_RE = re.compile(r"^/api/projects/([0-9a-f-]{36})(?:/|$)", re.IGNORECASE)
+PROJECT_PATH_RE = re.compile(r"^/api/projects/([^/]+)(?:/|$)")
 
 
 @dataclass(frozen=True)
@@ -61,27 +61,40 @@ def principal_from_request(request: Request) -> Principal:
     return Principal(user_id=user_id, role=role)
 
 
-async def authorize_project(request: Request, principal: Principal) -> None:
-    match = PROJECT_PATH_RE.match(request.url.path)
-    if not match:
-        return
+def current_principal(request: Request) -> Principal:
+    principal = getattr(request.state, "principal", None)
+    if not isinstance(principal, Principal):
+        raise HTTPException(status_code=401, detail="A valid DSS session is required.")
+    return principal
+
+
+def can_access_owned_resource(owner_id: str | None, principal: Principal) -> bool:
+    return owner_id == principal.user_id or (owner_id is None and principal.role == "admin")
+
+
+async def assert_project_access(project_id: UUID, principal: Principal) -> None:
     try:
-        project_id = UUID(match.group(1))
         async with api_connection() as connection:
             cursor = await connection.execute(
                 "SELECT owner_user_id FROM gis.projects WHERE id = %s",
                 (project_id,),
             )
             row = await cursor.fetchone()
-    except ValueError as error:
-        raise HTTPException(status_code=404, detail="Project not found.") from error
     except (DatabaseUnavailable, psycopg.Error) as error:
         raise HTTPException(status_code=503, detail="GIS project authorization is temporarily unavailable.") from error
-    if row is None:
+    if row is None or not can_access_owned_resource(row["owner_user_id"], principal):
         raise HTTPException(status_code=404, detail="Project not found.")
-    if principal.role == "admin" or row["owner_user_id"] == principal.user_id:
+
+
+async def authorize_project(request: Request, principal: Principal) -> None:
+    match = PROJECT_PATH_RE.match(request.url.path)
+    if not match:
         return
-    raise HTTPException(status_code=404, detail="Project not found.")
+    try:
+        project_id = UUID(match.group(1))
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail="Project not found.") from error
+    await assert_project_access(project_id, principal)
 
 
 async def shared_auth_middleware(request: Request, call_next: Any):

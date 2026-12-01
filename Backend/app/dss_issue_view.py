@@ -11,9 +11,10 @@ import urllib.request
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from app.database import DatabaseUnavailable, api_connection
+from app.terrain_model import DEFAULT_MAX_DIMENSION, MAX_MAX_DIMENSION, MIN_MAX_DIMENSION
 
 router = APIRouter()
 OBJECT_ID_RE = re.compile(r"^[0-9a-f]{24}$", re.IGNORECASE)
@@ -213,7 +214,48 @@ async def get_issue_alternative_details(issue_id: str, alternative_id: str, requ
     return result
 
 
-@router.post("/api/dss/issues/{issue_id}/alternatives/{alternative_id}/terrain-model")
+ISSUE_TERRAIN_ROUTE = "/api/dss/issues/{issue_id}/alternatives/{alternative_id}/terrain-model"
+
+
+def _issue_model_scope(issue_id: str, alternative_id: str) -> str:
+    return f"issue:{issue_id.lower()}:{alternative_id.lower()}"
+
+
+def _matches_archived_model(archived: dict[str, Any], job: Any, geometry: dict[str, Any]) -> bool:
+    return (
+        archived.get("analysis_job_id") == job.analysis_id
+        and archived.get("availability") == "available"
+        and archived.get("data_status") != "no_valid_data"
+        and job.status == "completed"
+        and job.geometry == geometry
+        and job.result == archived.get("result_payload")
+        and job.source == archived.get("source")
+        and job.horizontal_crs == archived.get("horizontal_crs")
+        and float(job.resolution_m or 0) == float(archived.get("resolution_m") or 0)
+    )
+
+
+@router.get(ISSUE_TERRAIN_ROUTE + "/{analysis_id}")
+async def get_issue_alternative_model(
+    issue_id: str, alternative_id: str, analysis_id: str, request: Request,
+    status_only: bool = Query(default=False),
+    max_dimension: int = Query(default=DEFAULT_MAX_DIMENSION, ge=MIN_MAX_DIMENSION, le=MAX_MAX_DIMENSION),
+    include_derivatives: bool = Query(default=False),
+) -> dict[str, Any]:
+    from app.main import analysis_status_response, build_analysis_terrain_model, get_analysis_job_or_404
+
+    snapshot = await _published_alternative(issue_id, alternative_id, request)
+    job = await asyncio.to_thread(get_analysis_job_or_404, analysis_id, validate_current=not include_derivatives)
+    if job.access_scope != _issue_model_scope(issue_id, alternative_id) and not any(
+        _matches_archived_model(item, job, snapshot["geometry"]) for item in snapshot["analysisSnapshots"]
+    ):
+        raise HTTPException(status_code=404, detail="This model is not available for the issue alternative.")
+    if status_only:
+        return analysis_status_response(job)
+    return await asyncio.to_thread(build_analysis_terrain_model, job, max_dimension, include_derivatives)
+
+
+@router.post(ISSUE_TERRAIN_ROUTE)
 async def prepare_issue_alternative_model(issue_id: str, alternative_id: str, request: Request, response: Response) -> dict[str, Any]:
     snapshot = await _published_alternative(issue_id, alternative_id, request)
     geometry = snapshot["geometry"]
@@ -236,15 +278,7 @@ async def prepare_issue_alternative_model(issue_id: str, alternative_id: str, re
             job = await asyncio.to_thread(get_analysis_job_or_404, analysis_id)
         except HTTPException:
             continue
-        if (
-            job.status == "completed"
-            and json.dumps(job.geometry, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-            == json.dumps(geometry, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-            and job.result == archived.get("result_payload")
-            and job.source == archived.get("source")
-            and job.horizontal_crs == archived.get("horizontal_crs")
-            and float(job.resolution_m or 0) == float(archived.get("resolution_m") or 0)
-        ):
+        if _matches_archived_model(archived, job, geometry):
             return {
                 "analysis_id": job.analysis_id,
                 "status": "completed",
@@ -258,6 +292,7 @@ async def prepare_issue_alternative_model(issue_id: str, alternative_id: str, re
             create_terrain_analysis_job,
             snapshot["alternative"]["name"][:120] or "Alternativa publicada",
             geometry,
+            access_scope=_issue_model_scope(issue_id, alternative_id),
         )
     except HTTPException:
         raise

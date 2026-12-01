@@ -14,11 +14,12 @@ from typing import Any
 from uuid import UUID
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from app.auth import current_principal
 from app.database import api_connection
 
 
@@ -428,6 +429,7 @@ async def start_persisted_geometry_analysis(
     project_id: UUID,
     geometry_id: UUID,
     payload: GeometryAnalysisRequest,
+    request: Request,
     response: Response,
     connection: AsyncConnection = Depends(get_database),
 ) -> dict[str, Any]:
@@ -446,7 +448,11 @@ async def start_persisted_geometry_analysis(
     main = _runtime()
     geometry = _geometry_object(row)
     try:
-        job, response_status = await asyncio.to_thread(main.create_terrain_analysis_job, row["name"], geometry)
+        principal = current_principal(request)
+        job, response_status = await asyncio.to_thread(
+            main.create_terrain_analysis_job, row["name"], geometry,
+            access_scope=f"user:{principal.user_id}", project_id=str(project_id),
+        )
     except ValueError as error:
         raise HTTPException(status_code=422, detail="The persisted geometry is outside the terrain analysis contract.") from error
     job = await asyncio.to_thread(
@@ -471,11 +477,15 @@ async def persist_geometry_analysis(
     project_id: UUID,
     geometry_id: UUID,
     payload: PersistedAnalysisRequest,
+    request: Request,
     response: Response,
     connection: AsyncConnection = Depends(get_database),
 ) -> dict[str, Any]:
     main = _runtime()
     job, terrain = await asyncio.to_thread(_job_and_terrain_snapshot, payload.analysis_id)
+    principal = current_principal(request)
+    if job.access_scope != f"user:{principal.user_id}" or job.project_id not in (None, str(project_id)):
+        raise HTTPException(status_code=404, detail="Analysis job not found.")
     execution_fingerprint = main.analysis_execution_fingerprint(job)
     if payload.execution_fingerprint != execution_fingerprint:
         raise HTTPException(

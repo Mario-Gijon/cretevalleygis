@@ -10,8 +10,6 @@ import {
   type ProjectPatch,
 } from "@/lib/projects-api";
 
-const ACTIVE_PROJECT_KEY = "crete-valley-gis.active-project";
-
 export function useGISProjects(enabled = true) {
   const [projects, setProjects] = useState<GISProject[]>([]);
   const [loading, setLoading] = useState(true);
@@ -20,7 +18,6 @@ export function useGISProjects(enabled = true) {
   const [createError, setCreateError] = useState<string | null>(null);
   const [uncertainCreate, setUncertainCreate] = useState<NewProject | null>(null);
   const [activeProjectIdState, setActiveProjectIdState] = useState<string | null>(null);
-  const [restoreProjectId, setRestoreProjectId] = useState<string | null>(null);
   const catalogRequestRef = useRef<AbortController | null>(null);
   const catalogGenerationRef = useRef(0);
   const creatingRef = useRef(false);
@@ -66,12 +63,8 @@ export function useGISProjects(enabled = true) {
       setProjects([]);
       setLoading(false);
       setError(null);
-      setRestoreProjectId(null);
       return;
     }
-    let selected = "";
-    try { selected = localStorage.getItem(ACTIVE_PROJECT_KEY) ?? ""; } catch { /* Storage can be disabled. */ }
-    setRestoreProjectId(selected || null);
     void refresh();
     return () => {
       catalogGenerationRef.current += 1;
@@ -90,11 +83,6 @@ export function useGISProjects(enabled = true) {
       setCreateError(null);
     }
     setActiveProjectIdState(id);
-    setRestoreProjectId(id);
-    try {
-      if (id) localStorage.setItem(ACTIVE_PROJECT_KEY, id);
-      else localStorage.removeItem(ACTIVE_PROJECT_KEY);
-    } catch { /* The active project remains valid for this session. */ }
   }, []);
 
   const performCreate = useCallback(async (payload: NewProject, explicitDuplicateRisk: boolean) => {
@@ -174,7 +162,7 @@ export function useGISProjects(enabled = true) {
 
   return {
     projects, loading, creating, error, createError, uncertainCreate,
-    activeProjectId: activeProjectIdState, restoreProjectId, setActiveProjectId,
+    activeProjectId: activeProjectIdState, setActiveProjectId,
     refresh, create, retryUncertainCreate, update, remove, upsert, forget,
   };
 }

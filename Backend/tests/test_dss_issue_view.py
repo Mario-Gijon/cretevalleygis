@@ -238,7 +238,9 @@ class DssIssueViewTests(IsolatedAsyncioTestCase):
             response = SimpleNamespace(status_code=200)
             result = await dss_issue_view.prepare_issue_alternative_model(ISSUE_ID, ALTERNATIVE_ID, issue_request(), response)
 
-        create_job.assert_called_once_with("Published area", frozen_geometry)
+        create_job.assert_called_once_with(
+            "Published area", frozen_geometry, access_scope=f"issue:{ISSUE_ID}:{ALTERNATIVE_ID}",
+        )
         self.assertEqual(response.status_code, 202)
         self.assertEqual(result["model_origin"], "current_visualization")
 

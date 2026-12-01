@@ -20,7 +20,7 @@ from psycopg.types.json import Jsonb
 
 from app.analysis_persistence import _persistent_analysis_algorithm_compatible, canonical_json_bytes, geometry_sha256
 from app.database import api_connection
-from app.auth import Principal
+from app.auth import Principal, can_access_owned_resource
 from app.objective_criteria import (
     CRITERION_BY_ID,
     OBJECTIVE_CRITERIA_CATALOG_VERSION,
@@ -674,7 +674,7 @@ async def get_objective_comparison_publication(
         raise _database_error(error) from error
     if row is None:
         raise HTTPException(status_code=404, detail="Publication not found.")
-    allowed = principal.role == "admin" or row["owner_user_id"] == principal.user_id
+    allowed = can_access_owned_resource(row["owner_user_id"], principal)
     if not allowed:
         try:
             grant = await connection.execute(
@@ -984,7 +984,7 @@ async def _assert_publication_owner(
         (publication_id,),
     )
     row = await cursor.fetchone()
-    if row is None or (principal.role != "admin" and row["owner_user_id"] != principal.user_id):
+    if row is None or not can_access_owned_resource(row["owner_user_id"], principal):
         raise HTTPException(status_code=404, detail="Publication not found.")
     return row
 

@@ -33,7 +33,6 @@ import {
 import { DrawnElementsList } from "@/components/DrawnElementsList";
 import { DssIssueAlternativesPanel } from "@/components/DssIssueAlternativesPanel";
 import { GeometryDetails } from "@/components/GeometryDetails";
-import { ProjectWorkspaceControl } from "@/components/ProjectWorkspaceControl";
 import { ProjectManagerDialog } from "@/components/ProjectManagerDialog";
 import { GeometryPersistenceActions } from "@/components/GeometryPersistenceActions";
 import { ProjectSwitchDialog } from "@/components/ProjectSwitchDialog";
@@ -298,7 +297,6 @@ export default function App() {
   const [missingSavedProject, setMissingSavedProject] = useState(false);
   const [projectSwitchRequest, setProjectSwitchRequest] = useState<{ id: string | null; reload: boolean; requestId: number } | null>(null);
   const [projectSwitchSaving, setProjectSwitchSaving] = useState(false);
-  const [failedProjectOpenId, setFailedProjectOpenId] = useState<string | null>(null);
   const projectReadControllerRef = useRef<AbortController | null>(null);
   const projectReadGenerationRef = useRef(0);
   const projectSwitchRequestRef = useRef<typeof projectSwitchRequest>(null);
@@ -1273,7 +1271,6 @@ export default function App() {
     projectReadControllerRef.current = controller;
     const requestId = ++projectReadGenerationRef.current;
     setProjectActionError(null);
-    setFailedProjectOpenId(null);
 
     if (targetId === null) {
       drawingTools.cancelDrawing();
@@ -1284,7 +1281,6 @@ export default function App() {
       }
       projectCatalog.setActiveProjectId(null);
       setProjectActionError(null);
-      setFailedProjectOpenId(null);
       setMissingSavedProject(false);
       resetProjectLocalViews();
       return true;
@@ -1299,7 +1295,6 @@ export default function App() {
       if (unsupported) throw new Error(`«${unsupported.name}» queda fuera de los límites de latitud que representa el mapa. No se cargó ni modificó el proyecto.`);
       if (restore && drawingElementsRef.current.length > 0) {
         geometryPersistence.cancelWorkspaceTransition();
-        setFailedProjectOpenId(null);
         setProjectActionError("Se conservó tu dibujo en exploración temporal. El último proyecto no se abrió automáticamente; selecciónalo cuando quieras reemplazar el contenido del mapa.");
         return false;
       }
@@ -1310,7 +1305,6 @@ export default function App() {
       geometryPersistence.bindLoaded(targetId, localRefs, loaded.geometries);
       projectCatalog.setActiveProjectId(targetId);
       setMissingSavedProject(false);
-      setFailedProjectOpenId(null);
       setProjectActionError(null);
       resetProjectLocalViews();
       return true;
@@ -1318,7 +1312,6 @@ export default function App() {
       if (!controller.signal.aborted && requestId === projectReadGenerationRef.current) {
         geometryPersistence.activateWorkspace(previousProjectId);
         geometryPersistence.cancelWorkspaceTransition();
-        setFailedProjectOpenId(targetId);
         setProjectActionError(error instanceof Error ? error.message : "No se pudo recuperar el proyecto completo.");
       }
       return false;
@@ -1332,6 +1325,11 @@ export default function App() {
 
   const requestProjectSelection = (targetId: string | null, reload = false) => {
     if (projectCatalog.activeProjectId === targetId && !missingSavedProject && !reload) return;
+    if (drawingTools.drawingInProgress) {
+      setProjectManagerOpen(true);
+      setProjectActionError("Termina o cancela el trazado antes de cambiar de proyecto.");
+      return;
+    }
     if (projectLoadBusyRef.current || geometryPersistence.hasInFlightOperations || comparisonWriteBusyRef.current) {
       setProjectActionError("Espera a que terminen las operaciones GIS antes de cambiar de proyecto.");
       return;
@@ -1416,7 +1414,6 @@ export default function App() {
       drawingTools.clearWorkspace();
       projectCatalog.setActiveProjectId(null);
       setMissingSavedProject(false);
-      setFailedProjectOpenId(null);
       resetProjectLocalViews();
       setProjectActionError(null);
       updateProjectSwitchRequest(null);
@@ -1448,12 +1445,6 @@ export default function App() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [comparisonHasUnsaved, drawingTools.elements, geometryPersistence.hasPendingFor, projectCatalog.activeProjectId]);
 
-  const createGISProject = async (name: string, description: string) => {
-    const project = await projectCatalog.create({ name, description: description || null });
-    if (project) requestProjectSelection(project.id);
-    return project;
-  };
-
   const createProjectFromManager = async (name: string, description: string): Promise<GISProject> => {
     const project = await projectCatalog.create({ name, description: description || null });
     if (!project) throw new Error(projectCatalog.createError ?? "No se pudo crear el proyecto.");
@@ -1481,7 +1472,6 @@ export default function App() {
         drawingTools.clearWorkspace();
         projectCatalog.setActiveProjectId(null);
         setMissingSavedProject(false);
-        setFailedProjectOpenId(null);
         resetProjectLocalViews();
       }
     } catch (error) {
@@ -1644,6 +1634,9 @@ export default function App() {
     viewMode,
   ]);
 
+  const projectRequired = !dssIssueId && !projectCatalog.activeProjectId;
+  const activeProjectName = projectCatalog.projects.find((project) => project.id === projectCatalog.activeProjectId)?.name;
+
   return (
       <div className="app-shell" data-theme={theme} onClickCapture={handleTraceClickCapture}>
       <header className="app-header flex items-center justify-between">
@@ -1653,6 +1646,7 @@ export default function App() {
           </div>
           <div className="brand-name">
             <span>Crete Valley GIS</span>
+            {activeProjectName && <span className="brand-workspace" title={activeProjectName}>{activeProjectName}</span>}
           </div>
         </div>
 
@@ -1706,6 +1700,12 @@ export default function App() {
             </summary>
             <div className="gis-account-menu__panel" role="menu">
               <span className="gis-account-menu__identity" title={sessionUser.email}>{sessionUser.email}</span>
+              {!dssIssueId && <button role="menuitem" type="button" onClick={(event) => {
+                const menu = event.currentTarget.closest("details");
+                if (menu) menu.open = false;
+                setProjectManagerOpen(true);
+                void projectCatalog.refresh();
+              }}>Gestionar proyectos</button>}
               {dssIntegrationState
                 ? <button role="menuitem" type="button" onClick={() => { void returnToDssWithoutImport(); }}>Volver al DSS sin importar</button>
                 : !dssIssueId && <a role="menuitem" href={dssReturnUrl}>Ir al DSS</a>}
@@ -1716,6 +1716,7 @@ export default function App() {
       </header>
 
       <main
+        inert={projectRequired}
         className={`workspace ${panelOpen ? "workspace--panel-open" : "workspace--panel-closed"}`}
         style={panelOpen ? { gridTemplateColumns: `${panelWidth}px minmax(0, 1fr)` } : undefined}
       >
@@ -1846,39 +1847,9 @@ export default function App() {
             onOpenModel={setDssIssueTerrainTarget}
             onRegisterModelNavigation={(navigate) => { dssIssueModelNavigatorRef.current = navigate; }}
           />}
-          {panelTab === "areas" && !dssIssueId && <ProjectWorkspaceControl
-            projects={projectCatalog.projects}
-            activeProjectId={projectCatalog.activeProjectId}
-            loading={projectCatalog.loading}
-            creating={projectCatalog.creating}
-            switching={projectLoadBusy || geometryPersistence.allBusy}
-            error={projectActionError ?? projectCatalog.error}
-            createError={projectCatalog.createError}
-            uncertainCreateName={projectCatalog.uncertainCreate?.name ?? null}
-            missingProject={missingSavedProject}
-            failedProjectOpenId={failedProjectOpenId}
-            onChoose={requestProjectSelection}
-            onCreate={createGISProject}
-            onManage={() => {
-              setProjectManagerOpen(true);
-              void projectCatalog.refresh();
-            }}
-            elementCount={drawingTools.elements.length}
-            onFitWorkspace={fitWorkspaceGeometries}
-            fitMessage={workspaceFitMessage}
-            onRefreshCatalog={() => { void projectCatalog.refresh(); }}
-            onRetryUncertainCreate={() => { void projectCatalog.retryUncertainCreate(); }}
-            onConfirmAction={requestConfirmation}
-            onRetryOpen={() => {
-              if (!failedProjectOpenId) return;
-              requestProjectSelection(failedProjectOpenId, failedProjectOpenId === projectCatalog.activeProjectId);
-            }}
-            onReloadActive={() => {
-              if (projectCatalog.activeProjectId) requestProjectSelection(projectCatalog.activeProjectId, true);
-            }}
-          />}
-
           {panelTab === "areas" && !dssIssueId && (areaPanelView === "list" || !selectedElement ? <>
+            {drawingTools.elements.length > 0 && <Button variant="ghost" size="small" onClick={fitWorkspaceGeometries}>Encuadrar elementos</Button>}
+            {workspaceFitMessage && <p role="status">{workspaceFitMessage}</p>}
             <DrawnElementsList
               elements={drawingTools.elements}
               selectedIds={drawingTools.selectedIds}
@@ -2338,23 +2309,27 @@ export default function App() {
         </section>
       </div>}
       <ProjectManagerDialog
-        open={projectManagerOpen}
+        open={projectManagerOpen || projectRequired}
+        required={projectRequired}
         projects={projectCatalog.projects}
         activeProjectId={projectCatalog.activeProjectId}
         loading={projectCatalog.loading}
-        error={projectCatalog.error}
+        error={projectActionError ?? projectCatalog.error}
         creating={projectCatalog.creating}
         createError={projectCatalog.createError}
         uncertainCreateName={projectCatalog.uncertainCreate?.name ?? null}
         onRetryUncertainCreate={() => { void projectCatalog.retryUncertainCreate(); }}
-      onConfirmAction={requestConfirmation}
+        onConfirmAction={requestConfirmation}
         onClose={() => setProjectManagerOpen(false)}
         onRefresh={() => projectCatalog.refresh()}
         onCreate={createProjectFromManager}
         onUpdate={(project, patch) => projectCatalog.update(project.id, project.version, patch)}
         onGet={getProject}
         onDelete={handleDeleteProject}
-        onOpen={(id) => requestProjectSelection(id)}
+        onOpen={(id) => {
+          setProjectManagerOpen(false);
+          requestProjectSelection(id);
+        }}
         onObserved={projectCatalog.upsert}
         onMissing={handleProjectMissing}
         canDeleteActive={drawingTools.elements.length === 0
@@ -2429,6 +2404,7 @@ export default function App() {
             areaName={dssIssueTerrainTarget.name}
             areaAreaM2={dssIssueTerrainTarget.areaM2}
             analysisId={dssIssueTerrainTarget.analysisId}
+            issueModelEndpoint={`/api/dss/issues/${dssIssueId}/alternatives/${dssIssueTerrainTarget.alternativeId}/terrain-model/${dssIssueTerrainTarget.analysisId}`}
             theme={theme}
             navigationItems={dssTerrainNavigationItems}
             navigationId={dssIssueTerrainTarget.alternativeId}

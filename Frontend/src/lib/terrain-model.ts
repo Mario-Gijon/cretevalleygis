@@ -114,9 +114,14 @@ export type TerrainModelLoadResult = {
 };
 
 export class TerrainModelRequestError extends Error {
-  constructor(message: string, readonly code: string, readonly status: number) {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(message: string, code: string, status: number) {
     super(message);
     this.name = "TerrainModelRequestError";
+    this.code = code;
+    this.status = status;
   }
 }
 
@@ -728,4 +733,10 @@ export function observePersistentTerrainModel(
   const fetcher = (jobId: string, signal: AbortSignal, dimension = TERRAIN_MODEL_DEFAULT_DIMENSION, derivatives = true) =>
     fetchPersistentTerrainModel(identity, jobId, signal, dimension, derivatives);
   return observeSharedTerrainModel(key, analysisId, maxDimension, fetcher);
+}
+
+export function observeIssueTerrainModel(endpoint: string, analysisId: string, maxDimension: number) {
+  const fetcher: typeof fetchTerrainModel = (jobId, signal, dimension = TERRAIN_MODEL_DEFAULT_DIMENSION, derivatives = true) =>
+    fetchTerrainModelAt(endpoint, jobId, signal, dimension, derivatives);
+  return observeSharedTerrainModel(`issue:${endpoint}:${maxDimension}:1.1`, analysisId, maxDimension, fetcher);
 }

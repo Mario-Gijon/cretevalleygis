@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 import copy
@@ -16,7 +17,7 @@ import subprocess
 import threading
 import tempfile
 from typing import Any, Literal
-from uuid import uuid4
+from uuid import UUID, uuid4
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, HTTPException, Query, Request, status
@@ -26,7 +27,7 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from osgeo import gdal
 from app.database import DatabaseUnavailable, check_database
-from app.auth import Principal, shared_auth_middleware
+from app.auth import Principal, assert_project_access, current_principal, shared_auth_middleware
 from app.analysis_persistence import router as analysis_persistence_router
 from app.objective_comparisons import router as objective_comparisons_router
 from app.dss_issue_view import router as dss_issue_view_router
@@ -428,6 +429,8 @@ class TerrainAnalysisJob:
     persistent_geometry_revision: int | None = None
     persistent_geometry_bindings: list[dict[str, Any]] = field(default_factory=list)
     execution_generation: str = field(default_factory=lambda: uuid4().hex)
+    access_scope: str | None = None
+    project_id: str | None = None
 
 
 jobs: dict[str, TerrainJob] = {}
@@ -988,10 +991,13 @@ class AnalysisProcessingError(Exception):
         self.public_message = message
 
 
-def analysis_id_for(area_name: str, geometry: dict[str, Any]) -> str:
+def analysis_id_for(area_name: str, geometry: dict[str, Any], access_scope: str | None = None, project_id: str | None = None) -> str:
     canonical_geometry = {"type": geometry["type"], "coordinates": geometry["coordinates"]}
+    content = {"area_name": area_name.casefold(), "geometry": canonical_geometry, "version": ANALYSIS_SCHEMA_VERSION}
+    if access_scope is not None:
+        content.update({"access_scope": access_scope, "project_id": project_id})
     payload = json.dumps(
-        {"area_name": area_name.casefold(), "geometry": canonical_geometry, "version": ANALYSIS_SCHEMA_VERSION},
+        content,
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -1302,6 +1308,8 @@ def persist_analysis_job(job: TerrainAnalysisJob) -> None:
             "analysis_id": snapshot.analysis_id,
             "analysis_version": ANALYSIS_SCHEMA_VERSION,
             "area_name": snapshot.area_name,
+            "access_scope": snapshot.access_scope,
+            "project_id": snapshot.project_id,
             "geometry": snapshot.geometry,
             "bbox_wgs84": list(snapshot.bbox_wgs84),
             "created_at": snapshot.created_at,
@@ -1353,7 +1361,7 @@ def load_persisted_analysis(analysis_id: str) -> TerrainAnalysisJob | None:
         if (
             saved.get("analysis_id") != analysis_id
             or saved.get("analysis_version") != ANALYSIS_SCHEMA_VERSION
-            or analysis_id_for(area_name, geometry) != analysis_id
+            or analysis_id_for(area_name, geometry, saved.get("access_scope"), saved.get("project_id")) != analysis_id
         ):
             return None
         bbox = geometry_bbox_wgs84(geometry)
@@ -1417,6 +1425,8 @@ def load_persisted_analysis(analysis_id: str) -> TerrainAnalysisJob | None:
             persistent_geometry_id=old_geometry_id,
             persistent_geometry_revision=old_geometry_revision,
             persistent_geometry_bindings=bindings,
+            access_scope=saved.get("access_scope"),
+            project_id=saved.get("project_id"),
         )
     except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError, RuntimeError):
         return None
@@ -1754,11 +1764,14 @@ def get_terrain_job_result(job_id: str) -> dict[str, Any]:
 def create_terrain_analysis_job(
     area_name: str,
     geometry: dict[str, Any],
+    *,
+    access_scope: str | None = None,
+    project_id: str | None = None,
 ) -> tuple[TerrainAnalysisJob, int]:
     global active_job_id
     request = TerrainAnalysisRequest(area_name=area_name, geometry=geometry)
     bbox = validate_bbox_values(tuple(round(value, 8) for value in geometry_bbox_wgs84(request.geometry)))
-    analysis_id = analysis_id_for(request.area_name, request.geometry)
+    analysis_id = analysis_id_for(request.area_name, request.geometry, access_scope, project_id)
 
     while True:
         with jobs_lock:
@@ -1807,6 +1820,8 @@ def create_terrain_analysis_job(
                 area_name=request.area_name,
                 geometry=request.geometry,
                 bbox_wgs84=bbox,
+                access_scope=access_scope,
+                project_id=project_id,
             )
             analysis_jobs[analysis_id] = job
             active_job_id = f"analysis:{analysis_id}"
@@ -1836,8 +1851,11 @@ def bind_analysis_job_to_persistent_geometry(
 
 
 @app.post("/api/analysis/jobs")
-def create_terrain_analysis(request: TerrainAnalysisRequest) -> JSONResponse:
-    job, response_status = create_terrain_analysis_job(request.area_name, request.geometry)
+def create_terrain_analysis(request: Request, payload: TerrainAnalysisRequest) -> JSONResponse:
+    principal = current_principal(request)
+    job, response_status = create_terrain_analysis_job(
+        payload.area_name, payload.geometry, access_scope=f"user:{principal.user_id}",
+    )
     return JSONResponse(status_code=response_status, content=analysis_status_response(job))
 
 
@@ -1879,14 +1897,26 @@ def get_analysis_job_or_404(analysis_id: str, *, validate_current: bool = True) 
     return snapshot
 
 
+async def get_user_analysis_job(
+    request: Request, analysis_id: str, *, validate_current: bool = True,
+) -> TerrainAnalysisJob:
+    principal = current_principal(request)
+    job = await asyncio.to_thread(get_analysis_job_or_404, analysis_id, validate_current=validate_current)
+    if job.access_scope != f"user:{principal.user_id}":
+        raise HTTPException(status_code=404, detail="Analysis job not found.")
+    if job.project_id is not None:
+        await assert_project_access(UUID(job.project_id), principal)
+    return job
+
+
 @app.get("/api/analysis/jobs/{analysis_id}")
-def get_terrain_analysis(analysis_id: str) -> dict[str, Any]:
-    return analysis_status_response(get_analysis_job_or_404(analysis_id))
+async def get_terrain_analysis(analysis_id: str, request: Request) -> dict[str, Any]:
+    return analysis_status_response(await get_user_analysis_job(request, analysis_id))
 
 
 @app.get("/api/analysis/jobs/{analysis_id}/result")
-def get_terrain_analysis_result(analysis_id: str) -> dict[str, Any]:
-    job = get_analysis_job_or_404(analysis_id)
+async def get_terrain_analysis_result(analysis_id: str, request: Request) -> dict[str, Any]:
+    job = await get_user_analysis_job(request, analysis_id)
     if job.status in {"queued", "checking_data", "preparing_elevation", "generating_derivatives", "calculating_statistics"}:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -1904,8 +1934,9 @@ def get_terrain_analysis_result(analysis_id: str) -> dict[str, Any]:
     "/api/analysis/jobs/{analysis_id}/terrain-model",
     response_model=TerrainModelResponse | TerrainModelDerivativesResponse,
 )
-def get_analysis_terrain_model(
+async def get_analysis_terrain_model(
     analysis_id: str,
+    request: Request,
     max_dimension: int = Query(
         default=DEFAULT_TERRAIN_MODEL_MAX_DIMENSION,
         ge=MIN_TERRAIN_MODEL_MAX_DIMENSION,
@@ -1914,7 +1945,11 @@ def get_analysis_terrain_model(
     include_derivatives: bool = Query(default=False),
 ) -> dict[str, Any]:
     """Read an elevation grid and optionally aligned numeric derivatives for a completed analysis."""
-    job = get_analysis_job_or_404(analysis_id, validate_current=not include_derivatives)
+    job = await get_user_analysis_job(request, analysis_id, validate_current=not include_derivatives)
+    return await asyncio.to_thread(build_analysis_terrain_model, job, max_dimension, include_derivatives)
+
+
+def build_analysis_terrain_model(job: TerrainAnalysisJob, max_dimension: int, include_derivatives: bool) -> dict[str, Any]:
     if job.status == "failed":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -1930,7 +1965,7 @@ def get_analysis_terrain_model(
         geometry=job.geometry,
         max_dimension=max_dimension,
         include_derivatives=include_derivatives,
-        reservation_id=f"terrain-model:{analysis_id}",
+        reservation_id=f"terrain-model:{job.analysis_id}",
     )
 
 

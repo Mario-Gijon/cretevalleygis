@@ -122,11 +122,7 @@ assert.equal(objectiveModule.hasCompatibleObjectiveAnalysis(recoveredAnalysis), 
 assert.equal(objectiveModule.hasCompatibleObjectiveAnalysis({ ...recoveredAnalysis, result: incompatible }), false);
 assert.equal(objectiveModule.hasCompatibleObjectiveAnalysis({ ...recoveredAnalysis, persistence: { state: "recovered", compatible: false } }), false);
 
-const terrainModelSource = await readFile(new URL("../src/lib/terrain-model.ts", import.meta.url), "utf8");
-const terrainModelJavascript = ts.transpileModule(terrainModelSource, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-const terrainModelModule = await import(`data:text/javascript;base64,${Buffer.from(terrainModelJavascript).toString("base64")}`);
+const terrainModelModule = await import("../src/lib/terrain-model.ts");
 const terrainModel = {
   schema_version: "1.0", analysis_id: analysisId, source: "Copernicus DEM GLO-30 Public", model_type: "DSM",
   horizontal_crs: "EPSG:32630", vertical_reference: "EGM2008", units: { horizontal: "m", vertical: "m" },

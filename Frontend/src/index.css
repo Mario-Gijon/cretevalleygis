@@ -112,6 +112,16 @@ button {
   letter-spacing: -0.025em;
 }
 
+.brand-workspace {
+  max-width: min(22vw, 14rem);
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .app-shell[data-theme="dark"] .brand-name {
   color: var(--text);
 }

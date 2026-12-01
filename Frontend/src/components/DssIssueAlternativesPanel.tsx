@@ -219,7 +219,8 @@ export function DssIssueAlternativesPanel(props: Props) {
     const setState = (next: ModelState) => setModelStates((current) => ({ ...current, [alternative.id]: next }));
     try {
       setState({ status: "preparing", stage: "Comprobando análisis publicado…" });
-      const startResponse = await issueFetch(`/api/dss/issues/${encodeURIComponent(issueId)}/alternatives/${encodeURIComponent(alternative.id)}/terrain-model`, { method: "POST" }, controller.signal);
+      const endpoint = `/api/dss/issues/${encodeURIComponent(issueId)}/alternatives/${encodeURIComponent(alternative.id)}/terrain-model`;
+      const startResponse = await issueFetch(endpoint, { method: "POST" }, controller.signal);
       const started = await startResponse.json().catch(() => ({}));
       if (!startResponse.ok) throw new Error(detailErrorMessage(started, startResponse.status === 409 ? "El procesamiento está ocupado. Inténtalo de nuevo más tarde." : "No se pudo preparar el modelo de terreno."));
       const analysisId = String(started.analysis_id ?? "");
@@ -236,7 +237,7 @@ export function DssIssueAlternativesPanel(props: Props) {
             reject(new DOMException("Aborted", "AbortError"));
           }, { once: true });
         });
-        const statusResponse = await issueFetch(`/api/analysis/jobs/${encodeURIComponent(analysisId)}`, { method: "GET" }, controller.signal);
+        const statusResponse = await issueFetch(`${endpoint}/${encodeURIComponent(analysisId)}?status_only=true`, { method: "GET" }, controller.signal);
         statusPayload = await statusResponse.json().catch(() => ({})) as DetailRecord;
         if (!statusResponse.ok) throw new Error(detailErrorMessage(statusPayload, "No se pudo consultar el estado del terreno."));
       }
