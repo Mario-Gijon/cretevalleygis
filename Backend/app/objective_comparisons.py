@@ -56,11 +56,6 @@ class ObjectiveAlternative(BaseModel):
         return self
 
 
-class PublicationReaderGrant(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    user_id: StrictStr = Field(pattern=r"^[A-Fa-f0-9]{24}$")
-
-
 class ObjectiveComparisonRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     alternatives: list[ObjectiveAlternative] = Field(min_length=1)
@@ -647,19 +642,22 @@ async def create_objective_comparison_publication(
 async def list_objective_comparison_publications(
     project_id: UUID,
     response: Response,
+    request: Request,
     limit: int = 20,
     offset: int = 0,
     connection: AsyncConnection = Depends(get_database),
 ) -> dict[str, Any]:
+    principal: Principal = request.state.principal
     if not 1 <= limit <= 100 or offset < 0:
         raise HTTPException(status_code=422, detail="Publication pagination is out of range.")
     try:
         cursor = await connection.execute(
             "SELECT id, created_at, content_fingerprint, publication_payload "
             "FROM gis.objective_comparison_publications WHERE source_project_id = %s "
+            "AND (owner_user_id = %s OR (%s = 'admin' AND owner_user_id IS NULL)) "
             "AND (publication_payload->'source'->>'kind') IS DISTINCT FROM 'issue_preparation' "
             "ORDER BY created_at DESC, id DESC OFFSET %s LIMIT %s",
-            (project_id, offset, limit + 1),
+            (project_id, principal.user_id, principal.role, offset, limit + 1),
         )
         rows = await cursor.fetchall()
     except psycopg.Error as error:
@@ -690,18 +688,7 @@ async def get_objective_comparison_publication(
         raise _database_error(error) from error
     if row is None:
         raise HTTPException(status_code=404, detail="Publication not found.")
-    allowed = can_access_owned_resource(row["owner_user_id"], principal)
-    if not allowed:
-        try:
-            grant = await connection.execute(
-                "SELECT 1 FROM gis.objective_comparison_publication_readers "
-                "WHERE publication_id = %s AND user_id = %s",
-                (publication_id, principal.user_id),
-            )
-            allowed = await grant.fetchone() is not None
-        except psycopg.Error as error:
-            raise _database_error(error) from error
-    if not allowed:
+    if not can_access_owned_resource(row["owner_user_id"], principal):
         raise HTTPException(status_code=404, detail="Publication not found.")
     body = {"id": str(row["id"]), "created_at": _iso(row["created_at"]),
             "content_fingerprint": row["content_fingerprint"].strip(),
@@ -988,70 +975,3 @@ async def verified_dss_user(user_id: str) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("success") is not True or not isinstance(verified_id, str) or verified_id.lower() != user_id.lower():
         raise HTTPException(status_code=503, detail="DSS reader verification returned an invalid response.")
     return {"userId": verified_id, "role": user.get("role")}
-
-
-async def _verify_dss_user(user_id: str) -> str:
-    return (await verified_dss_user(user_id))["userId"]
-
-
-async def _assert_publication_owner(
-    connection: AsyncConnection,
-    publication_id: UUID,
-    principal: Principal,
-) -> dict[str, Any]:
-    cursor = await connection.execute(
-        "SELECT owner_user_id FROM gis.objective_comparison_publications WHERE id = %s",
-        (publication_id,),
-    )
-    row = await cursor.fetchone()
-    if row is None or not can_access_owned_resource(row["owner_user_id"], principal):
-        raise HTTPException(status_code=404, detail="Publication not found.")
-    return row
-
-
-@router.post("/api/objective-comparison-publications/{publication_id}/readers", status_code=status.HTTP_201_CREATED)
-async def grant_publication_reader(
-    publication_id: UUID,
-    payload: PublicationReaderGrant,
-    request: Request,
-    connection: AsyncConnection = Depends(get_database),
-) -> dict[str, str]:
-    principal: Principal = request.state.principal
-    try:
-        await _assert_publication_owner(connection, publication_id, principal)
-        verified_user_id = await _verify_dss_user(payload.user_id)
-        await connection.execute(
-            "INSERT INTO gis.objective_comparison_publication_readers "
-            "(publication_id, user_id, granted_by_user_id) VALUES (%s, %s, %s) "
-            "ON CONFLICT (publication_id, user_id) DO NOTHING",
-            (publication_id, verified_user_id, principal.user_id),
-        )
-    except HTTPException:
-        raise
-    except psycopg.Error as error:
-        raise _database_error(error) from error
-    return {"publication_id": str(publication_id), "user_id": verified_user_id, "access": "read_only"}
-
-
-@router.delete("/api/objective-comparison-publications/{publication_id}/readers/{user_id}")
-async def revoke_publication_reader(
-    publication_id: UUID,
-    user_id: str,
-    request: Request,
-    connection: AsyncConnection = Depends(get_database),
-) -> Response:
-    principal: Principal = request.state.principal
-    if not re.fullmatch(r"[A-Fa-f0-9]{24}", user_id):
-        raise HTTPException(status_code=422, detail="A valid DSS user id is required.")
-    user_id = user_id.lower()
-    try:
-        await _assert_publication_owner(connection, publication_id, principal)
-        await connection.execute(
-            "DELETE FROM gis.objective_comparison_publication_readers WHERE publication_id = %s AND user_id = %s",
-            (publication_id, user_id),
-        )
-    except HTTPException:
-        raise
-    except psycopg.Error as error:
-        raise _database_error(error) from error
-    return Response(status_code=status.HTTP_204_NO_CONTENT)

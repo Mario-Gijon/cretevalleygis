@@ -124,10 +124,15 @@ export function useDssIssueAlternatives(issueId: string | null) {
       source?.addFeatures(features);
       setContext(next);
       setVisibleIds(new Set(next.alternatives.filter((item) => item.geographic).map((item) => item.id)));
-      setSelectedId(next.alternatives.find((item) => item.geographic)?.id ?? next.alternatives[0]?.id ?? null);
+      setSelectedId((previous) => next.alternatives.some((item) => item.id === previous)
+        ? previous : next.alternatives[0]?.id ?? null);
       setStatus("ready");
     } catch (reason) {
       if (controller.signal.aborted || generation !== generationRef.current) return;
+      layer.getSource()?.clear(true);
+      setContext(null);
+      setVisibleIds(new Set());
+      setSelectedId(null);
       setError(reason instanceof Error ? reason.message : "No se pudo cargar la consulta GIS.");
       setStatus("error");
     }
@@ -136,7 +141,13 @@ export function useDssIssueAlternatives(issueId: string | null) {
   useEffect(() => {
     if (!issueId) { setContext(null); setStatus("idle"); layer.getSource()?.clear(true); return; }
     void load();
-    return () => { generationRef.current += 1; abortRef.current?.abort(); };
+    const revalidate = () => { if (!document.hidden) void load(); };
+    window.addEventListener("focus", revalidate);
+    return () => {
+      generationRef.current += 1;
+      abortRef.current?.abort();
+      window.removeEventListener("focus", revalidate);
+    };
   }, [issueId, layer, load]);
 
   useEffect(() => {

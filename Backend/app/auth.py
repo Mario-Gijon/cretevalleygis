@@ -113,4 +113,7 @@ async def shared_auth_middleware(request: Request, call_next: Any):
         request.state.principal = principal
     except HTTPException as error:
         return JSONResponse({"detail": error.detail}, status_code=error.status_code)
-    return await call_next(request)
+    response = await call_next(request)
+    if path.startswith("/api/dss/issues/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response

@@ -287,6 +287,9 @@ export default function App() {
   const [panelTab, setPanelTab] = useState<PanelTab>(() => dssIssueId ? "areas" : "layers");
   const [areaPanelView, setAreaPanelView] = useState<AreaPanelView>("list");
   const [dssIssueTerrainTarget, setDssIssueTerrainTarget] = useState<DssIssueTerrainTarget | null>(null);
+  useEffect(() => {
+    if (issueAlternatives.status === "error") setDssIssueTerrainTarget(null);
+  }, [issueAlternatives.status]);
   const dssIssueModelNavigatorRef = useRef<((id: string) => void) | null>(null);
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [comparisonHasUnsaved, setComparisonHasUnsaved] = useState(false);
@@ -1873,7 +1876,7 @@ export default function App() {
             onSelect={issueAlternatives.select}
             onToggleVisibility={issueAlternatives.toggleVisibility}
             onFocus={(id) => issueAlternatives.focus(id, mapRef.current)}
-            onRetry={() => { void issueAlternatives.load(); }}
+            onRetry={issueAlternatives.load}
             onOpenModel={setDssIssueTerrainTarget}
             onRegisterModelNavigation={(navigate) => { dssIssueModelNavigatorRef.current = navigate; }}
           />}

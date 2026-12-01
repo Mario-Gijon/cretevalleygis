@@ -187,6 +187,13 @@ export function DssIssueAlternativesPanel(props: Props) {
   const [modelStates, setModelStates] = useState<Record<string, ModelState>>({});
   const detailAbortRef = useRef<AbortController | null>(null);
   const modelAbortRef = useRef(new Map<string, AbortController>());
+  useEffect(() => {
+    if (status !== "error") return;
+    detailAbortRef.current?.abort();
+    modelAbortRef.current.forEach((controller) => controller.abort());
+    setDetailState(null);
+    setModelStates({});
+  }, [status]);
   useEffect(() => () => {
     detailAbortRef.current?.abort();
     modelAbortRef.current.forEach((controller) => controller.abort());
@@ -200,6 +207,7 @@ export function DssIssueAlternativesPanel(props: Props) {
     try {
       const response = await issueFetch(`/api/dss/issues/${encodeURIComponent(issueId)}/alternatives/${encodeURIComponent(alternative.id)}`, { method: "GET" }, controller.signal);
       const payload = await response.json().catch(() => ({}));
+      if (response.status === 403) onRetry();
       if (!response.ok) throw new Error(detailErrorMessage(payload, response.status === 403 ? "No tienes permiso para consultar este problema." : "No se pudieron recuperar los datos publicados."));
       if (!controller.signal.aborted) setDetailState({ alternativeId: alternative.id, status: "ready", data: payload as AlternativeDetails });
     } catch (reason) {
@@ -222,6 +230,7 @@ export function DssIssueAlternativesPanel(props: Props) {
       const endpoint = `/api/dss/issues/${encodeURIComponent(issueId)}/alternatives/${encodeURIComponent(alternative.id)}/terrain-model`;
       const startResponse = await issueFetch(endpoint, { method: "POST" }, controller.signal);
       const started = await startResponse.json().catch(() => ({}));
+      if (startResponse.status === 403) onRetry();
       if (!startResponse.ok) throw new Error(detailErrorMessage(started, startResponse.status === 409 ? "El procesamiento está ocupado. Inténtalo de nuevo más tarde." : "No se pudo preparar el modelo de terreno."));
       const analysisId = String(started.analysis_id ?? "");
       const origin = started.model_origin === "published_analysis" ? "published_analysis" : "current_visualization";
@@ -239,6 +248,7 @@ export function DssIssueAlternativesPanel(props: Props) {
         });
         const statusResponse = await issueFetch(`${endpoint}/${encodeURIComponent(analysisId)}?status_only=true`, { method: "GET" }, controller.signal);
         statusPayload = await statusResponse.json().catch(() => ({})) as DetailRecord;
+        if (statusResponse.status === 403) onRetry();
         if (!statusResponse.ok) throw new Error(detailErrorMessage(statusPayload, "No se pudo consultar el estado del terreno."));
       }
       if (statusPayload.data_status === "no_valid_data" || statusPayload.data_status === "no_data") throw new Error("No hay cobertura topográfica válida para esta alternativa.");
@@ -250,7 +260,7 @@ export function DssIssueAlternativesPanel(props: Props) {
     } finally {
       if (modelAbortRef.current.get(alternative.id) === controller) modelAbortRef.current.delete(alternative.id);
     }
-  }, [issueId, modelStates, onOpenModel]);
+  }, [issueId, modelStates, onOpenModel, onRetry]);
   const navigateModel = useCallback((id: string) => {
     const alternative = alternatives.find((item) => item.id === id
       && (item.geometry?.type === "Polygon" || item.geometry?.type === "MultiPolygon"));
@@ -308,7 +318,7 @@ export function DssIssueAlternativesPanel(props: Props) {
       </table></div> : <p className="dss-issue-panel__empty">Este problema no contiene criterios objetivos GIS.</p>}
       <p className="dss-issue-panel__note">Las geometrías y estadísticas publicadas permanecen congeladas. La cabecera del modelo 3D indica si se recuperó del análisis publicado o si es una visualización actual.</p>
     </>}
-    {detailState && <div className="dss-alternative-detail-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDetailState(null); }}>
+    {status !== "error" && detailState && <div className="dss-alternative-detail-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDetailState(null); }}>
       <section className="dss-alternative-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="dss-alternative-detail-title" onKeyDown={(event) => { if (event.key === "Escape") { detailAbortRef.current?.abort(); setDetailState(null); } }}>
         <header><div><span className="dss-issue-panel__eyebrow">PUBLICACIÓN INMUTABLE · SOLO LECTURA</span><h2 id="dss-alternative-detail-title">{detailState.status === "ready" ? detailState.data.alternative.name : alternatives.find((item) => item.id === detailState.alternativeId)?.name ?? "Alternativa"}</h2></div><button type="button" aria-label="Cerrar detalles" onClick={() => { detailAbortRef.current?.abort(); setDetailState(null); }}><X size={18} /></button></header>
         <div className="dss-alternative-detail-content">
