@@ -18,11 +18,7 @@ const stylesJavascript = ts.transpileModule(stylesSource, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText.replace('"@/lib/exploration-terrain"', JSON.stringify(explorationUrl));
 const stylesModule = await import(`data:text/javascript;base64,${Buffer.from(stylesJavascript).toString("base64")}`);
-const terrainModelSource = await readFile(new URL("../src/lib/terrain-model.ts", import.meta.url), "utf8");
-const terrainModelJavascript = ts.transpileModule(terrainModelSource, {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-const terrainModelModule = await import(`data:text/javascript;base64,${Buffer.from(terrainModelJavascript).toString("base64")}`);
+const terrainModelModule = await import("../src/lib/terrain-model.ts");
 const contoursSource = await readFile(new URL("../src/lib/terrain-model-contours.ts", import.meta.url), "utf8");
 const contoursJavascript = ts.transpileModule(contoursSource, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },

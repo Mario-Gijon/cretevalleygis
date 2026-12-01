@@ -18,6 +18,9 @@ export function configuredDssLocation(raw: string | undefined, pathname: string)
 
 export function readGisLocation(source: URL) {
   const target = new URL("/", source.origin);
+  if (!/^[a-zA-Z0-9_=&-]*$/.test(source.search.slice(1))) {
+    return { target, state: null, draftId: null, invalid: true };
+  }
   const keys = [...source.searchParams.keys()];
   const state = source.searchParams.get("dss_state");
   const draftId = source.searchParams.get("dss_draft_id");

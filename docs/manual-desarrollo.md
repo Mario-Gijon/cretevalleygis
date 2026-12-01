@@ -222,22 +222,25 @@ Actualizar el catálogo solo consulta la lista y nunca sustituye las geometrías
 
 Una respuesta `2xx` de escritura con JSON incompleto, ilegible, inválido o asociado a otro UUID se trata como resultado incierto: el usuario debe consultar/reconciliar el servidor antes de volver a enviar. Los candidatos de `POST` se muestran con fecha e ID abreviado y requieren asociación manual uno a uno; nombre y coordenadas coincidentes nunca asocian registros automáticamente. Un reintento explícito puede crear duplicados: el cliente no ofrece garantía de creación exactamente una vez cuando se pierde una respuesta, y no hay clave de idempotencia en el contrato REST actual. La actualización parcial de un proyecto guarda las entidades confirmadas, conserva las pendientes y no cambia de proyecto hasta que todas las escrituras requeridas estén confirmadas.
 
-El backend continúa arrancando si PostgreSQL no está disponible. En ese caso estas rutas responden `503`; `/health` y el resto de las funcionalidades GIS mantienen sus contratos actuales. El acceso sigue limitado a loopback y no hay autenticación; no debe exponerse públicamente.
+El backend continúa arrancando si PostgreSQL no está disponible. En ese caso estas rutas responden `503`. `/health` mantiene su contrato y las rutas de proyectos comprueban la sesión compartida con DSS y el propietario de cada recurso.
 
-Las pruebas HTTP completas necesitan una base PostGIS desechable migrada y un backend temporal con `DATABASE_NAME` apuntando a ella. Para crear una base como la del ejemplo anterior, aplica allí `upgrade head`, inicia el backend temporal en el puerto 7201 y ejecuta la suite desde el host:
+Las pruebas HTTP necesitan una base PostGIS desechable migrada y un backend temporal con `DATABASE_NAME` apuntando a ella. Aplica `upgrade head` sobre esa base y configura una clave de firma exclusiva de la prueba en `API_TEST_JWT_SECRET`. La suite firma las solicitudes con esa clave y el backend verifica la cookie y el origen mediante el flujo habitual. `API_TEST_ORIGIN` debe coincidir con `GIS_FRONTEND_ORIGIN`. Ejecuta las pruebas con las dependencias de `Backend` instaladas.
 
 ```bash
 # Terminal 1: backend temporal; conserva la base persistente habitual.
 docker compose run --rm --no-deps -p 127.0.0.1:7201:7200 \
-  -e DATABASE_NAME=cretevalleygis_test backend \
+  -e DATABASE_NAME=cretevalleygis_test \
+  -e DSS_JWT_SECRET="$API_TEST_JWT_SECRET" -e GIS_FRONTEND_ORIGIN="$API_TEST_ORIGIN" backend \
   /opt/backend-venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 7200
 
 # Terminal 2: la suite escribe únicamente en la base indicada por el backend temporal.
-API_TEST_BASE_URL=http://127.0.0.1:7201 \
+API_TEST_BASE_URL=http://127.0.0.1:7201 API_TEST_JWT_SECRET="$API_TEST_JWT_SECRET" API_TEST_ORIGIN="$API_TEST_ORIGIN" \
   python3 -m unittest discover -s Backend/tests -p 'test_projects_api_integration.py' -v
 ```
 
-Ese módulo prueba CRUD, cuatro tipos geométricos, precisión, versiones obsoletas, escrituras concurrentes, paginación, aislamiento por proyecto y rollback. Destruye la base temporal al terminar; la API todavía no incluye eliminación de proyectos. La suite unitaria y las comprobaciones espaciales existentes se ejecutan con:
+Ese módulo prueba CRUD, cuatro tipos geométricos, precisión, versiones obsoletas, escrituras concurrentes, paginación, aislamiento por proyecto y rollback. Para incluir análisis de terreno y comparaciones, prepara también un `/io/data` desechable con la capa pública Natural Earth 1:10m de tierras emergidas bajo `world/data/land_10`. Ejecuta `unittest discover` con acceso al mismo `/io/data` que el backend temporal, porque la comprobación de procedencia consulta los manifiestos y rásteres generados. Define también `SCHEMA_TEST_DATABASE` y la conexión a la base temporal para incluir las pruebas de esquema. Retira los recursos temporales al terminar.
+
+La suite unitaria y las comprobaciones espaciales existentes se ejecutan con:
 
 ```bash
 docker compose run --rm --no-deps -e PYTHONDONTWRITEBYTECODE=1 \

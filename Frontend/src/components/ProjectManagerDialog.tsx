@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { AlertTriangle, Check, Clock3, FilePlus2, FolderOpen, LoaderCircle, Pencil, Plus, RefreshCw, Search, Trash2, X } from "lucide-react";
+import { InfoTooltip } from "@/components/InfoTooltip";
 import { DssIssuesList } from "@/components/DssIssuesList";
 import { Button } from "@/components/ui/button";
 import { PersistenceApiError, type GISProject, type ProjectPatch } from "@/lib/projects-api";
@@ -391,9 +392,8 @@ export function ProjectManagerDialog({
               <dl>
                 <div><dt>Elementos guardados</dt><dd>{selected.geometry_count}</dd></div>
                 <div><dt>Creado</dt><dd><Clock3 size={13} /> {displayDate(selected.created_at)}</dd></div>
-                <div><dt>Metadatos editados</dt><dd><Clock3 size={13} /> {displayDate(selected.updated_at)}</dd></div>
+                <div><dt>Última edición <InfoTooltip label="Qué indica la fecha de edición">La fecha corresponde al nombre o a la descripción del proyecto.</InfoTooltip></dt><dd><Clock3 size={13} /> {displayDate(selected.updated_at)}</dd></div>
               </dl>
-              <p className="project-manager-subtle-note">La fecha de edición corresponde al nombre o la descripción; no indica la actividad de las geometrías.</p>
               <div className="project-manager-detail-actions"><Button size="small" onClick={() => onOpen(selected.id)} disabled={working || closeBlocked}><FolderOpen size={14} /> Abrir proyecto</Button><Button variant="outline" size="small" onClick={() => startEdit(selected)} disabled={working}><Pencil size={14} /> Editar</Button><Button variant="ghost" size="small" className="project-manager-delete-action" onClick={() => beginDelete(selected)} disabled={working}><Trash2 size={14} /> Eliminar</Button></div>
             </section> : <div className="project-manager-empty project-manager-empty--detail"><FolderOpen size={22} /><span>Selecciona un proyecto para consultar sus detalles.</span></div>}
           </aside>

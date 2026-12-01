@@ -5965,3 +5965,16 @@ button {
   .issue-measure-toolbar .button { min-width: 36px; padding-inline: 5px; }
 }
 .issue-measure-toolbar .criterion-help > button { color: var(--text); }
+
+.issue-selector .project-manager-dialog__shell {
+  min-height: 0;
+  max-height: min(700px, calc(100dvh - 24px));
+}
+.issue-selector-body { min-height: min(12rem, 35dvh); }
+.issue-new-draft { justify-self: start; }
+.issue-replace-draft {
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.issue-replace-draft p { margin: 0 0 5px; }

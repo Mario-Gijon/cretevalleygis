@@ -304,6 +304,7 @@ export default function App() {
   const [geometryOperationsOpen, setGeometryOperationsOpen] = useState(false);
   const [projectLoadBusy, setProjectLoadBusy] = useState(false);
   const [issueSelectorOpen, setIssueSelectorOpen] = useState(false);
+  const [issueReturnError, setIssueReturnError] = useState<string | null>(null);
   const [projectManagerOpen, setProjectManagerOpen] = useState(() => !dssIssueId);
   const [workspaceFitMessage, setWorkspaceFitMessage] = useState<string | null>(null);
   const [projectActionError, setProjectActionError] = useState<string | null>(null);
@@ -1651,9 +1652,13 @@ export default function App() {
   ]);
 
   const returnFromIssuePreparation = async (id: string) => {
-    if (!dssReturnUrl) return;
+    setIssueReturnError(null);
+    if (!dssReturnUrl) {
+      setIssueReturnError("La dirección del DSS no está configurada.");
+      return;
+    }
     if (projectLoadBusy || projectSwitchSaving || comparisonWriteBusy || geometryPersistence.hasInFlightOperations) {
-      setProjectActionError("Espera a que terminen las operaciones GIS antes de salir.");
+      setIssueReturnError("Espera a que terminen las operaciones GIS antes de salir.");
       return;
     }
     if (drawingTools.drawingInProgress || comparisonHasUnsaved || (projectCatalog.activeProjectId
@@ -2394,13 +2399,18 @@ export default function App() {
         projects={projectCatalog.projects}
         projectStatus={{ loading: projectCatalog.loading, error: projectCatalog.error }}
         onRefreshProjects={() => { void projectCatalog.refresh(); }}
-        onClose={() => setIssueSelectorOpen(false)}
+        onClose={() => {
+          setIssueReturnError(null);
+          setIssueSelectorOpen(false);
+        }}
         onVisitProject={(id) => {
+          setIssueReturnError(null);
           setIssueSelectorOpen(false);
           setProjectManagerOpen(false);
           requestProjectSelection(id);
         }}
         onReturnToDss={(id) => { void returnFromIssuePreparation(id); }}
+        returnError={issueReturnError}
       />}
       <ProjectManagerDialog
         open={!issueSelectorOpen && (projectManagerOpen || projectRequired)}

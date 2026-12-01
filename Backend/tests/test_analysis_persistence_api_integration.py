@@ -13,13 +13,16 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 
+from http_fixture_session import fixture_headers
+
+
 BASE_URL = os.environ.get("API_TEST_BASE_URL", "").rstrip("/")
 KEEP_FIXTURE_FOR_RESTART_CHECK = os.environ.get("KEEP_ANALYSIS_FIXTURE_FOR_RESTART_CHECK") == "1"
 
 
 def http_request(method: str, path: str, payload=None, headers=None):
     body = None if payload is None else json.dumps(payload, allow_nan=False).encode("utf-8")
-    request_headers = {"Accept": "application/json", **(headers or {})}
+    request_headers = {"Accept": "application/json", **fixture_headers(), **(headers or {})}
     if body is not None:
         request_headers["Content-Type"] = "application/json"
     request = Request(BASE_URL + path, data=body, headers=request_headers, method=method)
@@ -119,9 +122,14 @@ class PersistentTerrainAnalysisIntegrationTests(unittest.TestCase):
         deadline = time.monotonic() + 240
         while started["status"] != "completed" and time.monotonic() < deadline:
             time.sleep(1)
-            _, _, started = http_request("GET", f"/api/analysis/jobs/{analysis_id}")
+            status, _, started = http_request("GET", f"/api/analysis/jobs/{analysis_id}")
+            self.assertEqual(status, 200, started)
+            if started["status"] == "failed":
+                self.fail(f"Real Copernicus analysis failed: {started.get('error')}")
         self.assertEqual(started["status"], "completed", started)
 
+        result_status, _, result = http_request("GET", f"/api/analysis/jobs/{analysis_id}/result")
+        self.assertEqual(result_status, 200, result)
         changed = {
             "type": "Polygon",
             "coordinates": [[

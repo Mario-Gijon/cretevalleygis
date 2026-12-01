@@ -17,6 +17,7 @@ export type SharedIssueDraft = {
   version: number;
   gis: DraftSelection;
   hasGeneratedSelection: boolean;
+  generatedSelectionCurrent: boolean;
 };
 
 export class IssueDraftApiError extends Error {
@@ -69,6 +70,15 @@ export function generateSharedIssueDraft(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ version: draft.version, mode }),
+    signal,
+  });
+}
+
+export function discardSharedIssueDraft(draft: SharedIssueDraft, signal?: AbortSignal): Promise<null> {
+  return draftRequest(encodeURIComponent(draft.id), {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version: draft.version }),
     signal,
   });
 }

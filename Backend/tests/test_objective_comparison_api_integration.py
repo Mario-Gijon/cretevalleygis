@@ -11,12 +11,15 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 
+from http_fixture_session import fixture_headers
+
+
 BASE_URL = os.environ.get("API_TEST_BASE_URL", "").rstrip("/")
 
 
 def http_request(method: str, path: str, payload=None, headers=None):
     body = None if payload is None else json.dumps(payload, allow_nan=False).encode("utf-8")
-    request_headers = {"Accept": "application/json", **(headers or {})}
+    request_headers = {"Accept": "application/json", **fixture_headers(), **(headers or {})}
     if body is not None:
         request_headers["Content-Type"] = "application/json"
     request = Request(BASE_URL + path, data=body, headers=request_headers, method=method)
@@ -298,9 +301,7 @@ class ObjectiveComparisonApiIntegrationTests(unittest.TestCase):
         after_source_delete = http_request("GET", detail_path)
         self.assertEqual(after_source_delete[0], 200)
         self.assertEqual(after_source_delete[2], created_publication)
-        orphan_source_list = http_request("GET", publications_path)
-        self.assertEqual(orphan_source_list[0], 200)
-        self.assertEqual(orphan_source_list[2]["items"][0]["id"], publication_id)
+        self.assertEqual(http_request("GET", publications_path)[0], 404)
 
     def test_comparison_accepts_more_than_eight_alternatives(self) -> None:
         for index in range(7):

@@ -5,7 +5,7 @@ import { getObjectiveCriteria, type ObjectiveCriteriaCatalog } from "@/lib/objec
 import { previewIssuePreparation, type IssueCoverage } from "@/lib/issue-preparation-api";
 import { Button } from "@/components/ui/button";
 import {
-  generateSharedIssueDraft, getActiveIssueDraft, getSharedIssueDraft, IssueDraftApiError, saveSharedIssueSelection,
+  discardSharedIssueDraft, generateSharedIssueDraft, getActiveIssueDraft, getSharedIssueDraft, IssueDraftApiError, saveSharedIssueSelection,
   startSharedIssueDraft, type DraftGeometry, type DraftSelection, type SharedIssueDraft,
 } from "@/lib/issue-drafts-api";
 import { asDraftGeometry, draftGeometryKey, toggleDraftGeometry } from "@/lib/issue-selection";
@@ -94,10 +94,11 @@ type IssueDraftSelectorProps = {
   onClose: () => void;
   onVisitProject: (id: string) => void;
   onReturnToDss: (id: string) => void;
+  returnError?: string | null;
 };
 
 export function IssueDraftSelector({
-  draftId, projects, projectStatus, onRefreshProjects, onClose, onVisitProject, onReturnToDss,
+  draftId, projects, projectStatus, onRefreshProjects, onClose, onVisitProject, onReturnToDss, returnError,
 }: IssueDraftSelectorProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   const abort = useRef<AbortController | null>(null);
@@ -112,6 +113,7 @@ export function IssueDraftSelector({
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
   const [query, setQuery] = useState("");
+  const [confirmReplacement, setConfirmReplacement] = useState(false);
   const [generateMode, setGenerateMode] = useState<"append" | "replace">("append");
   const [catalog, setCatalog] = useState<ObjectiveCriteriaCatalog | null>(null);
   const [coverage, setCoverage] = useState<IssueCoverage | null>(null);
@@ -246,8 +248,38 @@ export function IssueDraftSelector({
     }
   };
 
+  const replaceDraft = async () => {
+    if (!draft || draftId || writing.current || pending.current || !abort.current) return;
+    const { signal } = abort.current;
+    writing.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      await discardSharedIssueDraft(draft, signal);
+      if (signal.aborted) return;
+      remote.current = null;
+      setDraft(null);
+      setSelection({ step: 0, alternatives: [], criteria: [] });
+      setProblems([]);
+      setConfirmReplacement(false);
+      setGenerateMode("append");
+    } catch (reason) {
+      if (!signal.aborted) {
+        setConfirmReplacement(false);
+        setError(reason instanceof Error ? reason.message : "No se pudo descartar el borrador.");
+      }
+    } finally {
+      writing.current = false;
+      if (!signal.aborted) setBusy(false);
+    }
+  };
+
   const generate = async () => {
     if (!draft || writing.current || !abort.current) return;
+    if (draft.generatedSelectionCurrent) {
+      onReturnToDss(draft.id);
+      return;
+    }
     writing.current = true;
     setBusy(true);
     setError("");
@@ -287,6 +319,15 @@ export function IssueDraftSelector({
           <h3>{["Alternativas", "Criterios", "Resumen"][step]}</h3>
           <span className="issue-selector-count" aria-live="polite">{alternatives.length} seleccionadas</span>
         </div>
+        {draft && !draftId && !confirmReplacement && <Button variant="ghost" size="small" className="issue-new-draft"
+          disabled={editBlocked} onClick={() => setConfirmReplacement(true)}>Empezar otro borrador</Button>}
+        {confirmReplacement && <section className="issue-replace-draft" aria-label="Confirmar nuevo borrador">
+          <p>Se descartarán el borrador activo y su selección GIS.</p>
+          <Button size="small" variant="ghost" disabled={busy} onClick={() => setConfirmReplacement(false)}>Cancelar</Button>
+          <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void replaceDraft(); }}>Descartar y empezar</Button>
+        </section>}
+        {returnError && <p className="project-manager-message project-manager-message--error" role="alert">{returnError}</p>}
+
         {(error || projectStatus.error) && <div className="project-manager-message project-manager-message--error" role="alert">
           <AlertTriangle size={16} /> {error || projectStatus.error}
           {savePending && !conflict && <Button variant="ghost" size="small" disabled={busy || loading} onClick={recover}>Recuperar guardado</Button>}
@@ -319,7 +360,7 @@ export function IssueDraftSelector({
             {alternatives.map((item) => <li key={draftGeometryKey(item)}>{item.name} <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"}</small></li>)}
           </ol>
           {catalog && <IssueCriteriaSummary catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria} projectNames={projectNames} />}
-          {draft?.hasGeneratedSelection && <fieldset className="issue-merge-mode">
+          {draft?.hasGeneratedSelection && !draft.generatedSelectionCurrent && <fieldset className="issue-merge-mode">
             <legend>Selección GIS existente</legend>
             <label><input type="radio" name="issue-merge" checked={generateMode === "append"} onChange={() => setGenerateMode("append")} disabled={editBlocked} /> Añadir a la selección</label>
             <label><input type="radio" name="issue-merge" checked={generateMode === "replace"} onChange={() => setGenerateMode("replace")} disabled={editBlocked} /> Reemplazar selección GIS</label>
@@ -345,7 +386,7 @@ export function IssueDraftSelector({
           <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 1 }); }}>Atrás</Button>
           <Button size="small" disabled={editBlocked || conflict || problems.length > 0 || !alternatives.length
             || incompatibleCriteria.length > 0 || (selectedCriteria.length > 0 && !coverage) || !draft}
-            onClick={() => { void generate(); }}>{busy ? "Generando…" : "Generar y abrir DSS"}</Button>
+            onClick={() => { void generate(); }}>{busy ? "Generando…" : draft?.generatedSelectionCurrent ? "Abrir borrador en DSS" : "Generar y abrir DSS"}</Button>
         </> : step === 1 ? <>
           <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 0 }); }}>Atrás</Button>
           <Button size="small" disabled={editBlocked || !catalog || problems.length > 0 || incompatibleCriteria.length > 0}

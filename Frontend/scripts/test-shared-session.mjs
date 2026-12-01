@@ -95,11 +95,14 @@ test("one automatic login attempt per tab until authentication succeeds", () => 
 test("builds only known origins and contexts from GIS navigation", () => {
   const base = "https://gis.example.test/";
   const draft = base + "?dss_state=" + "a".repeat(43);
+  const savedDraft = base + "?dss_draft_id=8a2e8b8b-32c9-4acd-8307-9c70a05df93b";
   const issue = base + "?dss_issue_id=" + "b".repeat(24) + "&dss_return_view=finished";
-  for (const context of [base, draft, issue]) {
+  for (const context of [base, draft, savedDraft, issue]) {
     assert.equal(readGisLocation(new URL(context)).target.href, context);
   }
   assert.equal(readGisLocation(new URL(issue + "&next=evil")).invalid, true);
   assert.equal(readGisLocation(new URL(draft + "&dss_state=other")).invalid, true);
+  assert.equal(readGisLocation(new URL(savedDraft.replace("dss_draft_id", "dss%5Fdraft%5Fid"))).invalid, true);
+  assert.equal(readGisLocation(new URL(savedDraft.replace("8a2e", "%38a2e"))).invalid, true);
   assert.equal(readGisLocation(new URL(base + "login")).invalid, true);
 });
