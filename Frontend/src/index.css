@@ -5945,3 +5945,23 @@ button {
   .workspace-manager-tabs,
   .workspace-issues { padding-inline: 12px; }
 }
+
+.issue-measure-toolbar .button { min-height: 32px; }
+.issue-measure-toolbar .criterion-help [role="tooltip"] {
+  inset: calc(100% + 4px) 0 auto auto;
+}
+.dss-issue-comparison > summary {
+  cursor: pointer;
+  padding: 5px 0;
+  font-weight: 650;
+}
+.dss-issue-comparison > summary span {
+  margin-left: 4px;
+  color: var(--muted);
+  font-size: 11px;
+}
+@media (max-width: 720px) {
+  .issue-measure-toolbar .issue-measure-label { display: none; }
+  .issue-measure-toolbar .button { min-width: 36px; padding-inline: 5px; }
+}
+.issue-measure-toolbar .criterion-help > button { color: var(--text); }

@@ -40,6 +40,8 @@ import { ProjectSwitchDialog } from "@/components/ProjectSwitchDialog";
 import { GeometryOperationsPanel } from "@/components/GeometryOperationsPanel";
 import { ElevationProfilePanel } from "@/components/ElevationProfilePanel";
 import { ObjectiveAreaComparison } from "@/components/ObjectiveAreaComparison";
+import { InfoTooltip } from "@/components/InfoTooltip";
+import { IssueMeasurementToolbar } from "@/components/IssueMeasurementToolbar";
 import { DrawingToolbar } from "@/components/DrawingToolbar";
 import { PointInspectorControl } from "@/components/PointInspectorControl";
 import { PlaceSearchControl } from "@/components/PlaceSearchControl";
@@ -259,6 +261,7 @@ function hasSavedTerrain3DStyle(): boolean {
 
 export default function App() {
   const { user: sessionUser, dssReturnUrl, logout: logoutDssSession, draftHandoff: dssIntegrationState, draftId } = useGISSession();
+  const dssDashboardUrl = dssReturnUrl ? new URL("/dashboard", dssReturnUrl).toString() : null;
   const sharedDraftReturnUrl = draftId && dssReturnUrl ? new URL(dssReturnUrl) : null;
   if (sharedDraftReturnUrl && draftId) sharedDraftReturnUrl.searchParams.set("draft", draftId);
   const issueViewParams = new URLSearchParams(window.location.search);
@@ -288,8 +291,11 @@ export default function App() {
   const [areaPanelView, setAreaPanelView] = useState<AreaPanelView>("list");
   const [dssIssueTerrainTarget, setDssIssueTerrainTarget] = useState<DssIssueTerrainTarget | null>(null);
   useEffect(() => {
-    if (issueAlternatives.status === "error") setDssIssueTerrainTarget(null);
-  }, [issueAlternatives.status]);
+    if (issueAlternatives.status === "error") {
+      setDssIssueTerrainTarget(null);
+      drawingTools.clearMeasurements();
+    }
+  }, [drawingTools.clearMeasurements, issueAlternatives.status]);
   const dssIssueModelNavigatorRef = useRef<((id: string) => void) | null>(null);
   const [comparisonOpen, setComparisonOpen] = useState(false);
   const [comparisonHasUnsaved, setComparisonHasUnsaved] = useState(false);
@@ -500,7 +506,7 @@ export default function App() {
   }, []);
 
   const handleMapReady = useCallback((map: OlMap) => {
-    const detachDrawingTools = dssIssueId ? null : drawingTools.connectMap(map);
+    const detachDrawingTools = drawingTools.connectMap(map, Boolean(dssIssueId));
     const detachPointInspector = dssIssueId ? null : pointInspector.connectMap(map);
     const issueClick = dssIssueId ? map.on("singleclick", (event) => {
       const feature = map.forEachFeatureAtPixel(
@@ -1595,7 +1601,7 @@ export default function App() {
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
-      if (isolatedTerrainTarget) return;
+      if (isolatedTerrainTarget || dssIssueTerrainTarget) return;
       if (viewMode === "3d") return;
       if (event.defaultPrevented || event.altKey) return;
 
@@ -1621,7 +1627,7 @@ export default function App() {
       } else if (event.key === "Enter" && drawingTools.canFinishTrace) {
         event.preventDefault();
         drawingTools.finishTrace();
-      } else if ((event.key === "Delete" || event.key === "Del") && drawingTools.selectedIds.length > 0) {
+      } else if (!dssIssueId && (event.key === "Delete" || event.key === "Del") && drawingTools.selectedIds.length > 0) {
         event.preventDefault();
         handleDeleteSelected();
       }
@@ -1638,14 +1644,19 @@ export default function App() {
     drawingTools.finishTrace,
     drawingTools.undoLastVertex,
     drawingTools.selectedIds.length,
+    dssIssueId,
+    dssIssueTerrainTarget,
     isolatedTerrainTarget,
     viewMode,
   ]);
 
   const returnFromIssuePreparation = async (id: string) => {
     if (!dssReturnUrl) return;
-    if (drawingTools.drawingInProgress || comparisonHasUnsaved || projectLoadBusy || comparisonWriteBusy
-      || geometryPersistence.hasInFlightOperations || (projectCatalog.activeProjectId
+    if (projectLoadBusy || projectSwitchSaving || comparisonWriteBusy || geometryPersistence.hasInFlightOperations) {
+      setProjectActionError("Espera a que terminen las operaciones GIS antes de salir.");
+      return;
+    }
+    if (drawingTools.drawingInProgress || comparisonHasUnsaved || (projectCatalog.activeProjectId
         && geometryPersistence.hasPendingFor(drawingTools.elements, projectCatalog.activeProjectId))) {
       setIssueSelectorOpen(false);
       setProjectManagerOpen(false);
@@ -1687,6 +1698,7 @@ export default function App() {
 
   const projectRequired = !dssIssueId && !projectCatalog.activeProjectId;
   const activeProjectName = projectCatalog.projects.find((project) => project.id === projectCatalog.activeProjectId)?.name;
+  const activeWorkspaceName = activeProjectName ?? issueAlternatives.context?.issue.name;
 
   return (
       <div className="app-shell" data-theme={theme} onClickCapture={handleTraceClickCapture}>
@@ -1697,7 +1709,7 @@ export default function App() {
           </div>
           <div className="brand-name">
             <span>Crete Valley GIS</span>
-            {activeProjectName && <span className="brand-workspace" title={activeProjectName}>{activeProjectName}</span>}
+            {activeWorkspaceName && <span className="brand-workspace" title={activeWorkspaceName}>{activeWorkspaceName}</span>}
           </div>
         </div>
 
@@ -1745,7 +1757,13 @@ export default function App() {
           >
             {theme === "light" ? <Moon size={18} /> : <Sun size={18} />}
           </Button>
-          <details className="gis-account-menu">
+          <details className="gis-account-menu" onKeyDown={(event) => {
+            if (event.key === "Escape" && event.currentTarget.open) {
+              event.stopPropagation();
+              event.currentTarget.open = false;
+              event.currentTarget.querySelector("summary")?.focus();
+            }
+          }}>
             <summary aria-label={`Cuenta de ${sessionUser.email}`} title="Cuenta">
               <UserRound size={18} aria-hidden="true" />
             </summary>
@@ -1764,7 +1782,9 @@ export default function App() {
               }}>{draftId ? "Continuar creación del Issue" : "Crear Issue"}</button>}
               {dssIntegrationState
                 ? <button role="menuitem" type="button" onClick={() => { void returnToDssWithoutImport(); }}>Volver al DSS sin importar</button>
-                : !dssIssueId && <a role="menuitem" href={sharedDraftReturnUrl?.toString() ?? dssReturnUrl}>{draftId ? "Continuar en DSS" : "Ir al DSS"}</a>}
+                : dssIssueId
+                  ? <button role="menuitem" type="button" onClick={returnFromIssueView}>Ir al DSS</button>
+                  : dssDashboardUrl && <a role="menuitem" href={sharedDraftReturnUrl?.toString() ?? dssDashboardUrl}>{draftId ? "Continuar en DSS" : "Ir al DSS"}</a>}
               <button role="menuitem" type="button" onClick={() => { void logoutDssSession(); }}>Cerrar sesión</button>
             </div>
           </details>
@@ -1793,7 +1813,8 @@ export default function App() {
           <div className="panel-heading">
             <div>
               <p className="eyebrow">CONTENIDO DEL MAPA</p>
-              <h1>{panelTab === "areas" ? (dssIssueId ? "Alternativas" : "Áreas") : "Capas"}</h1>
+              <h1>{panelTab === "areas" ? (dssIssueId ? "Alternativas" : "Áreas") : dssIssueId ? "Capas actuales" : "Capas"}</h1>
+              {dssIssueId && panelTab === "layers" && <InfoTooltip label="Procedencia de las capas">La cartografía y el relieve del visor general corresponden a las fuentes actuales.</InfoTooltip>}
             </div>
             <Button
               variant="ghost"
@@ -2215,6 +2236,10 @@ export default function App() {
               inspection={pointInspector.inspection}
               onToggle={togglePointInspector}
             />
+          </div>}
+
+          {viewMode === "2d" && dssIssueId && issueAlternatives.status === "ready" && <div className="map-tools-cluster">
+            <IssueMeasurementToolbar toolsState={drawingTools} />
           </div>}
 
           {viewMode === "2d" && drawingTools.traceContextMenu && (

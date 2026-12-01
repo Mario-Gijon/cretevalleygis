@@ -1,5 +1,4 @@
-import { CircleHelp } from "lucide-react";
-import { useState } from "react";
+import { InfoTooltip } from "@/components/InfoTooltip";
 import type { DraftGeometry } from "@/lib/issue-drafts-api";
 import type { IssueCoverage } from "@/lib/issue-preparation-api";
 import type { ObjectiveCatalogCriterion, ObjectiveCriteriaCatalog } from "@/lib/objective-comparisons-api";
@@ -13,16 +12,6 @@ function availableCount(coverage: IssueCoverage | null, criterionId: string): nu
   return coverage ? coverage.alternatives.filter(({ cells }) =>
     cells.some((cell) => cell.criterion_id === criterionId && cell.status === "available")
   ).length : null;
-}
-
-function CriterionHelp({ name, description }: { name: string; description: string }) {
-  const [open, setOpen] = useState(false);
-  return <span className="criterion-help">
-    <button type="button" aria-label={`Información de ${name}`} aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-      <CircleHelp size={15} aria-hidden="true" />
-    </button>
-    <span role="tooltip" className={open ? "is-open" : ""}>{description}</span>
-  </span>;
 }
 
 export function IssueCriteriaStep({
@@ -61,7 +50,7 @@ export function IssueCriteriaStep({
               }} />
               <span>{criterion.name} · {criterion.unit}</span>
             </label>
-            <CriterionHelp name={criterion.name} description={criterion.description} />
+            <InfoTooltip label={`Información de ${criterion.name}`}>{criterion.description}</InfoTooltip>
             <small>{!compatibleWithSelection ? "Incompatible" : count === null ? "Consultando…" : count === 0 ? "Sin datos" : `${count}/${alternatives.length} con datos`}</small>
           </div>;
         })}

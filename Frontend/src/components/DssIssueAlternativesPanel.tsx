@@ -1,6 +1,7 @@
 import { protectedFetch } from "../auth/protectedFetch.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Box, Eye, EyeOff, Info, LocateFixed, LoaderCircle, RefreshCw, X } from "lucide-react";
+import { InfoTooltip } from "@/components/InfoTooltip";
 import GeoJSON from "ol/format/GeoJSON.js";
 import { formatArea, formatDistance, getGeometryInfo } from "@/lib/geometry-metrics";
 import type { DssIssueAlternative, DssIssueCriterion } from "@/hooks/useDssIssueAlternatives";
@@ -187,6 +188,14 @@ export function DssIssueAlternativesPanel(props: Props) {
   const [modelStates, setModelStates] = useState<Record<string, ModelState>>({});
   const detailAbortRef = useRef<AbortController | null>(null);
   const modelAbortRef = useRef(new Map<string, AbortController>());
+  const detailDialogRef = useRef<HTMLElement>(null);
+  const showingDetails = detailState !== null && status !== "error";
+  useEffect(() => {
+    if (!showingDetails) return;
+    const previous = document.activeElement;
+    detailDialogRef.current?.querySelector("button")?.focus();
+    return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus(); };
+  }, [showingDetails]);
   useEffect(() => {
     if (status !== "error") return;
     detailAbortRef.current?.abort();
@@ -272,9 +281,8 @@ export function DssIssueAlternativesPanel(props: Props) {
   }, [navigateModel, onRegisterModelNavigation]);
   return <section className="dss-issue-panel" aria-label="Alternativas del problema">
     <div className="dss-issue-panel__intro">
-      <span className="dss-issue-panel__eyebrow">CONSULTA DEL DSS</span>
-      <strong>{issueName || "Alternativas"}</strong>
-      <span>Instantánea publicada · modo de solo lectura</span>
+      <strong>{issueName || "Issue"}</strong>
+      <span>Solo lectura</span>
     </div>
     {status === "loading" && <div className="dss-issue-panel__state" role="status"><LoaderCircle className="spinner" size={16} /> Cargando datos publicados…</div>}
     {status === "error" && <div className="dss-issue-panel__state dss-issue-panel__state--error" role="alert"><AlertCircle size={16} /><span>{error}</span><button type="button" onClick={onRetry} aria-label="Reintentar"><RefreshCw size={15} /></button></div>}
@@ -285,11 +293,11 @@ export function DssIssueAlternativesPanel(props: Props) {
           const color = COLORS[index % COLORS.length], visible = visibleIds.has(alternative.id);
           const modelState = modelStates[alternative.id];
           const hasPolygon = alternative.geometry?.type === "Polygon" || alternative.geometry?.type === "MultiPolygon";
-          return <article key={alternative.id} className={"dss-issue-alternative" + (selectedId === alternative.id ? " dss-issue-alternative--selected" : "") + (!alternative.geographic ? " dss-issue-alternative--manual" : "")}>
+          return <article key={alternative.id} className={"dss-issue-alternative" + (selectedId === alternative.id ? " dss-issue-alternative--selected" : "")}>
             <GeometryThumbnail alternative={alternative} color={color} />
             <button className="dss-issue-alternative__select" type="button" onClick={() => onSelect(alternative.id)} aria-pressed={selectedId === alternative.id}>
               <span className="dss-issue-alternative__name">{alternative.name}</span>
-              <small>{alternative.geographic ? alternative.sourceName || "Geometría publicada" : "Alternativa manual · sin ubicación"}</small>
+              {alternative.sourceName && alternative.sourceName !== alternative.name && <small>{alternative.sourceName}</small>}
             </button>
             {alternative.geographic && <>
               <button className="dss-issue-icon-button" type="button" onClick={() => onToggleVisibility(alternative.id)} aria-label={visible ? "Ocultar " + alternative.name : "Mostrar " + alternative.name} title={visible ? "Ocultar" : "Mostrar"}>{visible ? <Eye size={16} /> : <EyeOff size={16} />}</button>
@@ -305,8 +313,9 @@ export function DssIssueAlternativesPanel(props: Props) {
           </article>;
         })}
       </div>
-      <div className="dss-issue-panel__subheading">CRITERIOS OBJETIVOS <span>{criteria.length}</span></div>
-      {criteria.length ? <div className="dss-issue-matrix-wrap"><table className="dss-issue-matrix">
+      {criteria.length ? <details className="dss-issue-comparison">
+        <summary>Comparar criterios <span>{criteria.length}</span></summary>
+        <div className="dss-issue-matrix-wrap"><table className="dss-issue-matrix">
         <thead><tr><th>Criterio</th>{alternatives.map((alternative) => <th key={alternative.id}>{alternative.name}</th>)}</tr></thead>
         <tbody>{criteria.map((criterion) => <tr key={criterion.id}>
           <th title={criterion.description || criterion.name}>{criterion.name}<small>{criterion.unit}</small></th>
@@ -315,12 +324,26 @@ export function DssIssueAlternativesPanel(props: Props) {
             return <td key={alternative.id}>{entry ? displayValue(entry.value, entry.unit, entry.status) : "—"}</td>;
           })}
         </tr>)}</tbody>
-      </table></div> : <p className="dss-issue-panel__empty">Este problema no contiene criterios objetivos GIS.</p>}
-      <p className="dss-issue-panel__note">Las geometrías y estadísticas publicadas permanecen congeladas. La cabecera del modelo 3D indica si se recuperó del análisis publicado o si es una visualización actual.</p>
+      </table></div></details> : <p className="dss-issue-panel__empty">Sin criterios geográficos</p>}
     </>}
     {status !== "error" && detailState && <div className="dss-alternative-detail-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setDetailState(null); }}>
-      <section className="dss-alternative-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="dss-alternative-detail-title" onKeyDown={(event) => { if (event.key === "Escape") { detailAbortRef.current?.abort(); setDetailState(null); } }}>
-        <header><div><span className="dss-issue-panel__eyebrow">PUBLICACIÓN INMUTABLE · SOLO LECTURA</span><h2 id="dss-alternative-detail-title">{detailState.status === "ready" ? detailState.data.alternative.name : alternatives.find((item) => item.id === detailState.alternativeId)?.name ?? "Alternativa"}</h2></div><button type="button" aria-label="Cerrar detalles" onClick={() => { detailAbortRef.current?.abort(); setDetailState(null); }}><X size={18} /></button></header>
+      <section ref={detailDialogRef} className="dss-alternative-detail-dialog" role="dialog" aria-modal="true" aria-labelledby="dss-alternative-detail-title" onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented) {
+          event.stopPropagation();
+          detailAbortRef.current?.abort();
+          setDetailState(null);
+        }
+        if (event.key === "Tab") {
+          const focusable = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("button, summary, a[href]"))
+            .filter((element) => element.getClientRects().length > 0);
+          const edge = event.shiftKey ? focusable[0] : focusable.at(-1);
+          if (document.activeElement === edge) {
+            event.preventDefault();
+            (event.shiftKey ? focusable.at(-1) : focusable[0])?.focus();
+          }
+        }
+      }}>
+        <header><div><h2 id="dss-alternative-detail-title">{detailState.status === "ready" ? detailState.data.alternative.name : alternatives.find((item) => item.id === detailState.alternativeId)?.name ?? "Alternativa"}</h2></div><button type="button" aria-label="Cerrar detalles" onClick={() => { detailAbortRef.current?.abort(); setDetailState(null); }}><X size={18} /></button></header>
         <div className="dss-alternative-detail-content">
           {detailState.status === "loading" && <div className="dss-issue-panel__state" role="status"><LoaderCircle className="spinner" size={16} /> Recuperando estadísticas archivadas…</div>}
           {detailState.status === "error" && <p className="dss-issue-model-error" role="alert">{detailState.message}</p>}
@@ -328,10 +351,10 @@ export function DssIssueAlternativesPanel(props: Props) {
             {(() => {
               const geometryInfo = geometryInfoForPublishedSnapshot(detailState.data.geometry);
               return <>
-            <p className="dss-alternative-detail-intro">Geometría de la publicación {detailState.data.publicationId.slice(0, 8)} · datos publicados {formatDate(detailState.data.publicationCreatedAt)}. No se consulta el proyecto GIS original.</p>
+
             {detailState.data.alternative.description && <p className="dss-alternative-detail-intro">{detailState.data.alternative.description}</p>}
             <section className="dss-alternative-variable">
-              <header><strong>Geometría y cobertura</strong><span>{detailState.data.geometry.type}</span></header>
+              <header><strong>Geometría</strong><InfoTooltip label="Procedencia de la geometría">El Issue conserva la geometría fijada al crearse. El mapa base y el relieve del visor general son actuales.</InfoTooltip></header>
               <dl className="dss-alternative-detail-grid dss-alternative-detail-grid--compact">
                 {geometryInfo?.kind === "Area" && <>
                   <div><dt>Superficie geodésica</dt><dd>{formatArea(geometryInfo.area)}</dd></div>
@@ -347,11 +370,10 @@ export function DssIssueAlternativesPanel(props: Props) {
                   <div><dt>Longitud</dt><dd>{formatNumber(geometryInfo.longitude, "°")}</dd></div>
                   <div><dt>Latitud</dt><dd>{formatNumber(geometryInfo.latitude, "°")}</dd></div>
                 </>}
-                <div><dt>Revisión publicada</dt><dd>{detailState.data.geometryRevision ?? "No archivada"}</dd></div>
                 <div><dt>Fuente geométrica</dt><dd>{alternatives.find((item) => item.id === detailState.alternativeId)?.sourceName ?? "Snapshot del Issue"}</dd></div>
               </dl>
             </section>
-            {detailState.data.analysisSnapshots.length === 0 && <p className="dss-issue-panel__empty">La publicación no contiene análisis zonales archivados para esta revisión. Los valores objetivos publicados continúan disponibles en la tabla del DSS.</p>}
+            {detailState.data.analysisSnapshots.length === 0 && <p className="dss-issue-panel__empty">Sin análisis zonal archivado</p>}
             {detailState.data.analysisSnapshots.map((analysis) => {
               const result = record(analysis.result_payload);
               const provenance = record(analysis.provenance);
@@ -374,12 +396,10 @@ export function DssIssueAlternativesPanel(props: Props) {
                 </>}
                 {provenance && <details className="dss-alternative-provenance"><summary>Procedencia y método</summary><dl className="dss-alternative-detail-grid dss-alternative-detail-grid--compact">
                   {Object.entries(PROVENANCE_LABELS).filter(([key]) => provenance[key] !== undefined && provenance[key] !== null).map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{typeof provenance[key] === "object" ? JSON.stringify(provenance[key]) : String(provenance[key])}</dd></div>)}
-                  <div><dt>Versión de análisis</dt><dd>{analysis.analysis_schema_version ?? "—"} · {analysis.analysis_algorithm_version ?? "—"}</dd></div>
                   <div><dt>Estado de datos</dt><dd>{analysis.data_status ?? "—"}</dd></div>
                 </dl></details>}
               </section>;
             })}
-            <p className="dss-issue-panel__note">Las estadísticas y los valores objetivos proceden de la publicación inmutable. Las cuadrículas ráster y los modelos 3D no se archivan dentro de la publicación.</p>
               </>;
             })()}
           </>}

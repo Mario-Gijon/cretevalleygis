@@ -210,6 +210,7 @@ export function useDrawingTools() {
   const selectInteractionRef = useRef<Select | null>(null);
   const modifyInteractionRef = useRef<Modify | null>(null);
   const mapRef = useRef<OlMap | null>(null);
+  const measurementOnlyRef = useRef(false);
   const tracePausedRef = useRef(false);
   const nextIdRef = useRef(1);
   const countsRef = useRef<Record<DrawingGeometry, number>>({ Point: 0, LineString: 0, Polygon: 0, MultiPolygon: 0 });
@@ -274,6 +275,7 @@ export function useDrawingTools() {
   }, []);
 
   const setActiveTool = useCallback((nextTool: MapTool) => {
+    if (measurementOnlyRef.current && nextTool !== "navigate" && !isMeasurementTool(nextTool)) return;
     const previousTool = activeToolRef.current;
     if (previousTool === nextTool) return;
 
@@ -301,16 +303,17 @@ export function useDrawingTools() {
     tracePausedRef.current = false;
   }, [measurementSource]);
 
-  const connectMap = useCallback((map: OlMap): MapCleanup => {
+  const connectMap = useCallback((map: OlMap, measurementOnly = false): MapCleanup => {
     mapRef.current = map;
+    measurementOnlyRef.current = measurementOnly;
     const selectedFeatures = new Collection<Feature<Geometry>>();
-    const select = new Select({
+    const select = measurementOnly ? null : new Select({
       features: selectedFeatures,
       layers: [layer],
       hitTolerance: 8,
       style: selectedStyle,
     });
-    const modify = new Modify({ features: selectedFeatures, pixelTolerance: 12 });
+    const modify = measurementOnly ? null : new Modify({ features: selectedFeatures, pixelTolerance: 12 });
     const traceGuard = new Interaction({
       handleEvent: (event) => {
         if (tracePausedRef.current) return false;
@@ -324,7 +327,8 @@ export function useDrawingTools() {
     const draws: DrawInteractions = {};
     const measurementDraws: MeasurementInteractions = {};
 
-    for (const [tool, type] of Object.entries(TOOL_TYPES) as ["point" | "line" | "polygon", DrawingGeometry][]) {
+    const editableTools = measurementOnly ? [] : Object.entries(TOOL_TYPES) as ["point" | "line" | "polygon", DrawingGeometry][];
+    for (const [tool, type] of editableTools) {
       const draw = new Draw({
         source,
         type,
@@ -431,19 +435,19 @@ export function useDrawingTools() {
       map.addInteraction(draw);
     }
 
-    map.addInteraction(select);
-    map.addInteraction(modify);
+    if (select) map.addInteraction(select);
+    if (modify) map.addInteraction(modify);
     map.addInteraction(traceGuard);
     drawInteractionsRef.current = draws;
     measurementInteractionsRef.current = measurementDraws;
-    selectedFeaturesRef.current = selectedFeatures;
+    selectedFeaturesRef.current = measurementOnly ? null : selectedFeatures;
     selectInteractionRef.current = select;
     modifyInteractionRef.current = modify;
 
     for (const [tool, draw] of Object.entries(draws)) draw?.setActive(tool === activeToolRef.current);
     for (const [tool, draw] of Object.entries(measurementDraws)) draw?.setActive(tool === activeToolRef.current);
-    select.setActive(activeToolRef.current === "select");
-    modify.setActive(activeToolRef.current === "modify");
+    select?.setActive(activeToolRef.current === "select");
+    modify?.setActive(activeToolRef.current === "modify");
 
     const updateSelection = () => refreshSelection();
     const updateElements = () => {

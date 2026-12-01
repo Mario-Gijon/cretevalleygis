@@ -955,14 +955,13 @@ export default function MapView({
 
   useEffect(() => {
     drawingsLayer.setVisible(!issueView);
-    measurementsLayer.setVisible(!issueView);
     pointInspectorLayer.setVisible(!issueView);
     placeSearchMarkerLayer.setVisible(!issueView);
     elevationProfileMarkerLayer.setVisible(!issueView);
     geometryBufferPreviewLayer.setVisible(!issueView);
     geometryOperationPreviewLayer.setVisible(!issueView);
     publishedAlternativesLayer.setVisible(issueView);
-  }, [drawingsLayer, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, issueView]);
+  }, [drawingsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, issueView]);
 
   useEffect(() => {
     const layer = baseLayersRef.current?.nasaObservation;
@@ -1152,7 +1151,7 @@ export default function MapView({
     (Object.keys(layers.overlays) as GeographicOverlayId[]).forEach((id) => layers.overlays[id].setZIndex(order(`geographic:${id}`)));
     if (layers.topography) (Object.keys(layers.topography) as TopographicLayerId[]).forEach((id) => layers.topography?.[id].setZIndex(order(`topography:${id}`)));
     // Drawings and interaction overlays always stay above cartographic layers.
-    [drawingsLayer, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer].forEach((layer, index) => layer.setZIndex(100 + index));
+    [drawingsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, measurementsLayer].forEach((layer, index) => layer.setZIndex(100 + index));
   }, [baseLayersRef, cartographicLayerOrder, drawingsLayer, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer]);
 
   useEffect(() => {
