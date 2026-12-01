@@ -527,6 +527,34 @@ def _publication_freshness(document: dict[str, Any], geometry_rows: dict[UUID, d
     return {"geometries": geometry_states, "analyses": analyses}
 
 
+def publication_document(
+    document: dict[str, Any], source: dict[str, Any], geometry_rows: dict[UUID, dict[str, Any]],
+    analyses: list[dict[str, Any]],
+) -> dict[str, Any]:
+    cells = [cell for alternative in document["alternatives"] for cell in alternative["cells"]]
+    partial_cells = sum(cell.get("value") is None for cell in cells)
+    completeness = {
+        "alternative_count": len(document["alternatives"]),
+        "criterion_count": len(document["selection"]["criteria"]),
+        "cell_count": len(cells),
+        "null_value_count": partial_cells,
+        "analysis_count": len(analyses),
+        "analysis_results_available": sum(item["availability"] == "available" for item in analyses),
+        "analysis_results_unavailable": sum(item["availability"] != "available" for item in analyses),
+        "partial": any(cell.get("value") is None or cell.get("status") != "available" for cell in cells)
+        or any(item["availability"] != "available" for item in analyses),
+    }
+    return {
+        "publication_schema_version": "objective-comparison-publication-1.0",
+        "source": source,
+        "criteria": _publication_criteria(document),
+        "comparison": document,
+        "analyses": analyses,
+        "freshness_at_publication": _publication_freshness(document, geometry_rows, analyses),
+        "completeness": completeness,
+    }
+
+
 def _publication_summary(row: dict[str, Any]) -> dict[str, Any]:
     payload = _json_document(row["publication_payload"])
     return {
@@ -580,37 +608,17 @@ async def create_objective_comparison_publication(
             )
             geometry_rows = {row["id"]: row for row in await geometry_cursor.fetchall()}
             analyses = await _publication_analysis_snapshots(connection, document)
-            cells = [cell for alternative in document["alternatives"] for cell in alternative["cells"]]
-            partial_cells = sum(cell.get("value") is None for cell in cells)
-            completeness = {
-                "alternative_count": len(document["alternatives"]),
-                "criterion_count": len(document["selection"]["criteria"]),
-                "cell_count": len(cells),
-                "null_value_count": partial_cells,
-                "analysis_count": len(analyses),
-                "analysis_results_available": sum(item["availability"] == "available" for item in analyses),
-                "analysis_results_unavailable": sum(item["availability"] != "available" for item in analyses),
-                "partial": any(cell.get("value") is None or cell.get("status") != "available" for cell in cells)
-                or any(item["availability"] != "available" for item in analyses),
+            source = {
+                "project_id": str(project_id),
+                "comparison_id": str(saved["id"]),
+                "comparison_version": saved["version"],
+                "comparison_fingerprint": saved["content_fingerprint"].strip(),
+                "comparison_schema_version": document.get("schema_version"),
+                "catalog_version": saved["catalog_version"],
+                "comparison_created_at": _iso(saved["created_at"]),
+                "comparison_updated_at": _iso(saved["updated_at"]),
             }
-            publication_payload = {
-                "publication_schema_version": "objective-comparison-publication-1.0",
-                "source": {
-                    "project_id": str(project_id),
-                    "comparison_id": str(saved["id"]),
-                    "comparison_version": saved["version"],
-                    "comparison_fingerprint": saved["content_fingerprint"].strip(),
-                    "comparison_schema_version": document.get("schema_version"),
-                    "catalog_version": saved["catalog_version"],
-                    "comparison_created_at": _iso(saved["created_at"]),
-                    "comparison_updated_at": _iso(saved["updated_at"]),
-                },
-                "criteria": _publication_criteria(document),
-                "comparison": document,
-                "analyses": analyses,
-                "freshness_at_publication": _publication_freshness(document, geometry_rows, analyses),
-                "completeness": completeness,
-            }
+            publication_payload = publication_document(document, source, geometry_rows, analyses)
             _assert_response_size(publication_payload)
             fingerprint = _fingerprint(publication_payload)
             publication_id = uuid4()
@@ -649,6 +657,7 @@ async def list_objective_comparison_publications(
         cursor = await connection.execute(
             "SELECT id, created_at, content_fingerprint, publication_payload "
             "FROM gis.objective_comparison_publications WHERE source_project_id = %s "
+            "AND (publication_payload->'source'->>'kind') IS DISTINCT FROM 'issue_preparation' "
             "ORDER BY created_at DESC, id DESC OFFSET %s LIMIT %s",
             (project_id, offset, limit + 1),
         )
@@ -953,7 +962,7 @@ async def get_objective_comparison(
     return body
 
 
-async def _verify_dss_user(user_id: str) -> str:
+async def verified_dss_user(user_id: str) -> dict[str, Any]:
     if not re.fullmatch(r"[A-Fa-f0-9]{24}", user_id):
         raise HTTPException(status_code=422, detail="A valid DSS user id is required.")
     base = os.environ.get("DSS_AUTH_SERVICE_URL", "").rstrip("/")
@@ -978,7 +987,11 @@ async def _verify_dss_user(user_id: str) -> str:
     verified_id = user.get("userId") if isinstance(user, dict) else None
     if not isinstance(payload, dict) or payload.get("success") is not True or not isinstance(verified_id, str) or verified_id.lower() != user_id.lower():
         raise HTTPException(status_code=503, detail="DSS reader verification returned an invalid response.")
-    return verified_id
+    return {"userId": verified_id, "role": user.get("role")}
+
+
+async def _verify_dss_user(user_id: str) -> str:
+    return (await verified_dss_user(user_id))["userId"]
 
 
 async def _assert_publication_owner(

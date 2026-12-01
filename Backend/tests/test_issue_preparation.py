@@ -79,3 +79,32 @@ class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as stale:
             await prepare_issue_comparisons(connection, Principal("owner", "user"), payload, lock=True)
         self.assertEqual(stale.exception.status_code, 412)
+
+    def test_publication_idempotency_is_bound_to_owner_and_draft_version(self):
+        from app.issue_preparation import IssuePublicationSelection, publication_identity
+
+        point = geometry(PROJECT_A, 1, POINT)
+        request = IssuePublicationSelection.model_validate({
+            "draftId": str(PROJECT_B),
+            "draftVersion": 2,
+            "alternatives": [{"projectId": PROJECT_A, "geometryId": point["id"], "version": _version(point)}],
+            "criteria": [],
+        })
+        owner = Principal("owner", "service", "dss_service")
+        self.assertEqual(publication_identity(owner, request), publication_identity(owner, request))
+        self.assertNotEqual(publication_identity(owner, request), publication_identity(Principal("other", "service"), request))
+        self.assertNotEqual(publication_identity(owner, request), publication_identity(owner, request.model_copy(update={"draft_version": 3})))
+
+    async def test_only_dss_may_publish_the_draft(self):
+        from app.issue_preparation import IssuePublicationSelection, publish_issue_preparation
+
+        point = geometry(PROJECT_A, 1, POINT)
+        request = IssuePublicationSelection.model_validate({
+            "draftId": str(PROJECT_B),
+            "draftVersion": 2,
+            "alternatives": [{"projectId": PROJECT_A, "geometryId": point["id"], "version": _version(point)}],
+            "criteria": [],
+        })
+        with self.assertRaises(HTTPException) as denied:
+            await publish_issue_preparation(request, SimpleNamespace(state=SimpleNamespace(principal=Principal("owner", "user"))), None, None)
+        self.assertEqual(denied.exception.status_code, 403)

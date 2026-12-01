@@ -101,7 +101,8 @@ async def shared_auth_middleware(request: Request, call_next: Any):
     path = request.url.path
     if not path.startswith("/api/") or path == "/api/health":
         return await call_next(request)
-    if request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+    service_publication = path == "/api/issue-preparation/publications" and bool(request.headers.get("x-gis-service-token"))
+    if request.method.upper() in {"POST", "PUT", "PATCH", "DELETE"} and not service_publication:
         expected_origin = os.environ.get("GIS_FRONTEND_ORIGIN", "http://localhost:5177")
         supplied_origin = request.headers.get("origin", "")
         if not supplied_origin or not hmac.compare_digest(supplied_origin, expected_origin):

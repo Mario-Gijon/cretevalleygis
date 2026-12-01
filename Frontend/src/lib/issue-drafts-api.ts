@@ -16,6 +16,7 @@ export type SharedIssueDraft = {
   state: "active" | "completed" | "discarded";
   version: number;
   gis: DraftSelection;
+  hasGeneratedSelection: boolean;
 };
 
 export class IssueDraftApiError extends Error {
@@ -57,6 +58,17 @@ export function saveSharedIssueSelection(
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ version: draft.version, operationId, gis }),
+    signal,
+  });
+}
+
+export function generateSharedIssueDraft(
+  draft: SharedIssueDraft, mode: "append" | "replace", signal?: AbortSignal,
+): Promise<SharedIssueDraft> {
+  return draftRequest(`${encodeURIComponent(draft.id)}/generate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ version: draft.version, mode }),
     signal,
   });
 }

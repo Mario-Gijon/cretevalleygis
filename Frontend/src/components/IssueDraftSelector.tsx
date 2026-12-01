@@ -5,7 +5,7 @@ import { getObjectiveCriteria, type ObjectiveCriteriaCatalog } from "@/lib/objec
 import { previewIssuePreparation, type IssueCoverage } from "@/lib/issue-preparation-api";
 import { Button } from "@/components/ui/button";
 import {
-  getActiveIssueDraft, getSharedIssueDraft, IssueDraftApiError, saveSharedIssueSelection,
+  generateSharedIssueDraft, getActiveIssueDraft, getSharedIssueDraft, IssueDraftApiError, saveSharedIssueSelection,
   startSharedIssueDraft, type DraftGeometry, type DraftSelection, type SharedIssueDraft,
 } from "@/lib/issue-drafts-api";
 import { asDraftGeometry, draftGeometryKey, toggleDraftGeometry } from "@/lib/issue-selection";
@@ -112,6 +112,7 @@ export function IssueDraftSelector({
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
   const [query, setQuery] = useState("");
+  const [generateMode, setGenerateMode] = useState<"append" | "replace">("append");
   const [catalog, setCatalog] = useState<ObjectiveCriteriaCatalog | null>(null);
   const [coverage, setCoverage] = useState<IssueCoverage | null>(null);
   const [coverageError, setCoverageError] = useState("");
@@ -245,6 +246,32 @@ export function IssueDraftSelector({
     }
   };
 
+  const generate = async () => {
+    if (!draft || writing.current || !abort.current) return;
+    writing.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const updated = await generateSharedIssueDraft(draft, generateMode, abort.current.signal);
+      if (abort.current.signal.aborted) return;
+      remote.current = updated;
+      setDraft(updated);
+      setSelection(updated.gis);
+      onReturnToDss(updated.id);
+    } catch (reason) {
+      if (!abort.current.signal.aborted) {
+        setConflict(reason instanceof IssueDraftApiError && reason.status === 409);
+        setError(reason instanceof Error ? reason.message : "No se pudo generar la selección.");
+        if (reason instanceof IssueDraftApiError && [404, 412].includes(reason.status)) {
+          try { setProblems(await inspectSelection(alternatives, abort.current.signal)); } catch { /* The original error remains visible. */ }
+        }
+      }
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  };
+
   const savePending = Boolean(pending.current);
   const editBlocked = busy || loading || savePending;
   return <dialog ref={dialog} className="project-manager-dialog issue-selector" aria-labelledby="issue-selector-title"
@@ -292,6 +319,11 @@ export function IssueDraftSelector({
             {alternatives.map((item) => <li key={draftGeometryKey(item)}>{item.name} <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"}</small></li>)}
           </ol>
           {catalog && <IssueCriteriaSummary catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria} projectNames={projectNames} />}
+          {draft?.hasGeneratedSelection && <fieldset className="issue-merge-mode">
+            <legend>Selección GIS existente</legend>
+            <label><input type="radio" name="issue-merge" checked={generateMode === "append"} onChange={() => setGenerateMode("append")} disabled={editBlocked} /> Añadir a la selección</label>
+            <label><input type="radio" name="issue-merge" checked={generateMode === "replace"} onChange={() => setGenerateMode("replace")} disabled={editBlocked} /> Reemplazar selección GIS</label>
+          </fieldset>}
         </> : step === 1 ? (catalog ? <IssueCriteriaStep catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria} disabled={editBlocked}
           onSelect={(criteria) => { void save({ ...selection, criteria }); }} /> : !coverageError && <p role="status">Cargando criterios…</p>) : <>
           <input type="search" aria-label="Buscar proyectos o geometrías" placeholder="Buscar proyectos o geometrías…" value={query} onChange={(event) => setQuery(event.target.value)} />
@@ -311,8 +343,9 @@ export function IssueDraftSelector({
       <footer className="project-manager-dialog__footer">
         {step === 2 ? <>
           <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 1 }); }}>Atrás</Button>
-          <Button size="small" disabled={editBlocked || problems.length > 0 || incompatibleCriteria.length > 0 || !draft}
-            onClick={() => { if (draft) onReturnToDss(draft.id); }}>Abrir borrador en DSS</Button>
+          <Button size="small" disabled={editBlocked || conflict || problems.length > 0 || !alternatives.length
+            || incompatibleCriteria.length > 0 || (selectedCriteria.length > 0 && !coverage) || !draft}
+            onClick={() => { void generate(); }}>{busy ? "Generando…" : "Generar y abrir DSS"}</Button>
         </> : step === 1 ? <>
           <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 0 }); }}>Atrás</Button>
           <Button size="small" disabled={editBlocked || !catalog || problems.length > 0 || incompatibleCriteria.length > 0}
