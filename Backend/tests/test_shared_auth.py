@@ -16,8 +16,11 @@ from app.auth import (
     clear_dss_user_auth_cache,
     principal_from_request,
     shared_auth_middleware,
+    verified_dss_session,
     verified_dss_user,
 )
+
+TEST_SESSION_ID = "c" * 24
 
 
 def request_for(
@@ -38,22 +41,24 @@ def request_for(
 
 
 class SharedDssAuthTests(unittest.IsolatedAsyncioTestCase):
-    def test_valid_cookie_uses_only_signed_dss_subject_and_role(self) -> None:
+    def test_valid_cookie_uses_signed_dss_subject_role_and_session(self) -> None:
         secret = "local-test-key" * 4
-        token = jwt.encode({"uid": "a" * 24, "role": "admin", "exp": 4_000_000_000}, secret, algorithm="HS256")
+        token = jwt.encode({"uid": "a" * 24, "role": "admin", "sid": TEST_SESSION_ID, "av": 0, "exp": 4_000_000_000}, secret, algorithm="HS256")
         request = request_for("/api/auth/me", [(b"cookie", f"dssAccessToken={token}".encode())])
         with patch.dict("os.environ", {"DSS_JWT_SECRET": secret}):
             principal = principal_from_request(request)
         self.assertEqual(principal.user_id, "a" * 24)
         self.assertEqual(principal.role, "admin")
         self.assertEqual(principal.source, "dss_cookie")
+        self.assertEqual(principal.session_id, TEST_SESSION_ID)
+        self.assertEqual(principal.auth_version, 0)
 
     def test_missing_tampered_and_expired_cookies_are_rejected(self) -> None:
         secret = "local-test-key" * 4
         with patch.dict("os.environ", {"DSS_JWT_SECRET": secret}):
             with self.assertRaises(HTTPException) as missing:
                 principal_from_request(request_for("/api/auth/me"))
-            expired = jwt.encode({"uid": "a" * 24, "role": "admin", "exp": 1}, secret, algorithm="HS256")
+            expired = jwt.encode({"uid": "a" * 24, "role": "admin", "sid": TEST_SESSION_ID, "av": 0, "exp": 1}, secret, algorithm="HS256")
             with self.assertRaises(HTTPException) as expired_error:
                 principal_from_request(request_for("/api/auth/me", [(b"cookie", f"dssAccessToken={expired}".encode())]))
             with self.assertRaises(HTTPException) as forged:
@@ -154,7 +159,7 @@ class SharedDssAuthTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import AsyncMock
 
         secret = "unit-test-secret"
-        token = jwt.encode({"uid": "a" * 24, "role": "user", "exp": 4_000_000_000}, secret, algorithm="HS256")
+        token = jwt.encode({"uid": "a" * 24, "role": "user", "sid": TEST_SESSION_ID, "av": 0, "exp": 4_000_000_000}, secret, algorithm="HS256")
         request = request_for("/api/auth/me", [(b"cookie", f"dssAccessToken={token}".encode())])
         observed = {}
 
@@ -164,17 +169,17 @@ class SharedDssAuthTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.dict("os.environ", {"DSS_JWT_SECRET": secret}),
-            patch("app.auth.verified_dss_user", new=AsyncMock(return_value={"userId": "a" * 24, "role": "admin"})),
+            patch("app.auth.verified_dss_session", new=AsyncMock(return_value={"userId": "a" * 24, "sessionId": TEST_SESSION_ID, "authVersion": 0, "role": "admin"})),
         ):
             response = await shared_auth_middleware(request, downstream)
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(observed["principal"], Principal("a" * 24, "admin"))
+        self.assertEqual(observed["principal"], Principal("a" * 24, "admin", session_id=TEST_SESSION_ID, auth_version=0))
 
     async def test_inactive_account_and_dss_outage_fail_closed(self) -> None:
         from unittest.mock import AsyncMock
 
         secret = "unit-test-secret"
-        token = jwt.encode({"uid": "a" * 24, "role": "admin", "exp": 4_000_000_000}, secret, algorithm="HS256")
+        token = jwt.encode({"uid": "a" * 24, "role": "admin", "sid": TEST_SESSION_ID, "av": 0, "exp": 4_000_000_000}, secret, algorithm="HS256")
         request = request_for("/api/auth/me", [(b"cookie", f"dssAccessToken={token}".encode())])
         downstream_called = False
 
@@ -186,11 +191,23 @@ class SharedDssAuthTests(unittest.IsolatedAsyncioTestCase):
         for error, expected in ((HTTPException(status_code=401), 401), (HTTPException(status_code=503), 503)):
             with (
                 patch.dict("os.environ", {"DSS_JWT_SECRET": secret}),
-                patch("app.auth.verified_dss_user", new=AsyncMock(side_effect=error)),
+                patch("app.auth.verified_dss_session", new=AsyncMock(side_effect=error)),
             ):
                 response = await shared_auth_middleware(request, downstream)
             self.assertEqual(response.status_code, expected)
         self.assertFalse(downstream_called)
+
+    async def test_session_verification_runs_for_each_request_so_revocation_is_immediate(self) -> None:
+        with patch("app.auth._fetch_dss_session", side_effect=[
+            {"userId": "a" * 24, "sessionId": TEST_SESSION_ID, "authVersion": 0, "role": "user"},
+            HTTPException(status_code=401, detail="revoked"),
+        ]) as fetch:
+            first = await verified_dss_session("a" * 24, TEST_SESSION_ID, 0)
+            self.assertEqual(first["sessionId"], TEST_SESSION_ID)
+            with self.assertRaises(HTTPException) as revoked:
+                await verified_dss_session("a" * 24, TEST_SESSION_ID, 0)
+        self.assertEqual(revoked.exception.status_code, 401)
+        self.assertEqual(fetch.call_count, 2)
 
     async def test_dss_role_cache_is_bounded_and_never_uses_stale_data_after_outage(self) -> None:
         now = {"value": 100.0}
@@ -277,7 +294,7 @@ class SharedDssAuthTests(unittest.IsolatedAsyncioTestCase):
         from unittest.mock import AsyncMock
 
         secret = "unit-test-secret"
-        token = jwt.encode({"uid": "a" * 24, "role": "user", "exp": 4_000_000_000}, secret, algorithm="HS256")
+        token = jwt.encode({"uid": "a" * 24, "role": "user", "sid": TEST_SESSION_ID, "av": 0, "exp": 4_000_000_000}, secret, algorithm="HS256")
         cookie = (b"cookie", f"dssAccessToken={token}".encode())
         called = []
 
@@ -287,7 +304,7 @@ class SharedDssAuthTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.dict("os.environ", {"DSS_JWT_SECRET": secret, "GIS_FRONTEND_ORIGIN": "http://localhost:5177"}),
-            patch("app.auth.verified_dss_user", new=AsyncMock(return_value={"userId": "a" * 24, "role": "user"})),
+            patch("app.auth.verified_dss_session", new=AsyncMock(return_value={"userId": "a" * 24, "sessionId": TEST_SESSION_ID, "authVersion": 0, "role": "user"})),
         ):
             allowed = await shared_auth_middleware(
                 request_for("/api/projects", [cookie, (b"origin", b"http://localhost:5177")], method="POST"),

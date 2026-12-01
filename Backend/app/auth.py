@@ -44,6 +44,8 @@ class Principal:
     user_id: str
     role: str
     source: str = "dss_cookie"
+    session_id: str | None = None
+    auth_version: int | None = None
 
 
 def _service_token_is_valid(request: Request) -> bool:
@@ -102,6 +104,48 @@ def _fetch_dss_user(user_id: str) -> dict[str, str]:
     return {"userId": verified_id, "role": role}
 
 
+def _fetch_dss_session(user_id: str, session_id: str, auth_version: int) -> dict[str, Any]:
+    base = os.environ.get("DSS_AUTH_SESSION_URL", "").rstrip("/")
+    token = os.environ.get("GIS_SERVICE_TOKEN", "")
+    if not base or len(token) < 24:
+        raise HTTPException(status_code=503, detail="DSS session verification is not configured.")
+    query = urllib.parse.urlencode({"userId": user_id, "authVersion": auth_version})
+    url = f"{base}/{urllib.parse.quote(session_id, safe='')}?{query}"
+    req = urllib.request.Request(
+        url,
+        headers={"X-GIS-Service-Token": token, "Accept": "application/json"},
+    )
+    try:
+        response = urllib.request.urlopen(req, timeout=3)
+        try:
+            payload = json.loads(response.read(16_384))
+        finally:
+            response.close()
+    except urllib.error.HTTPError as error:
+        if error.code in {401, 404}:
+            raise HTTPException(status_code=401, detail="DSS session is no longer active.") from error
+        raise HTTPException(status_code=503, detail="DSS session verification is unavailable.") from error
+    except (urllib.error.URLError, TimeoutError, ValueError, json.JSONDecodeError) as error:
+        raise HTTPException(status_code=503, detail="DSS session verification is unavailable.") from error
+    session = payload.get("data") if isinstance(payload, dict) else None
+    verified_id = session.get("userId") if isinstance(session, dict) else None
+    verified_session_id = session.get("sessionId") if isinstance(session, dict) else None
+    verified_auth_version = session.get("authVersion") if isinstance(session, dict) else None
+    role = session.get("role") if isinstance(session, dict) else None
+    if (
+        not isinstance(payload, dict)
+        or payload.get("success") is not True
+        or not isinstance(verified_id, str)
+        or verified_id.lower() != user_id.lower()
+        or not isinstance(verified_session_id, str)
+        or verified_session_id.lower() != session_id.lower()
+        or verified_auth_version != auth_version
+        or role not in {"user", "admin"}
+    ):
+        raise HTTPException(status_code=503, detail="DSS session verification returned an invalid response.")
+    return {"userId": verified_id, "sessionId": verified_session_id, "authVersion": auth_version, "role": role}
+
+
 async def verified_dss_user(user_id: str) -> dict[str, str]:
     """Resolve current DSS account state; expired cache entries fail closed on upstream errors."""
     normalized_id = str(user_id).lower()
@@ -127,6 +171,15 @@ async def verified_dss_user(user_id: str) -> dict[str, str]:
     return current
 
 
+async def verified_dss_session(user_id: str, session_id: str, auth_version: int) -> dict[str, Any]:
+    """Verify one shared session directly against DSS on every authenticated GIS request."""
+    normalized_user_id = str(user_id).lower()
+    normalized_session_id = str(session_id).lower()
+    if not GIS_ACTOR_ID_RE.fullmatch(normalized_user_id) or not GIS_ACTOR_ID_RE.fullmatch(normalized_session_id):
+        raise HTTPException(status_code=401, detail="A current DSS session is required.")
+    return await asyncio.to_thread(_fetch_dss_session, normalized_user_id, normalized_session_id, auth_version)
+
+
 def principal_from_request(request: Request) -> Principal:
     service_token = request.headers.get("x-gis-service-token", "")
     if service_token:
@@ -142,16 +195,25 @@ def principal_from_request(request: Request) -> Principal:
     if not token:
         raise HTTPException(status_code=401, detail="A valid DSS session is required.")
     try:
-        claims = jwt.decode(token, secret, algorithms=["HS256"], options={"require": ["exp", "uid"]})
+        claims = jwt.decode(token, secret, algorithms=["HS256"], options={"require": ["exp", "uid", "sid", "av"]})
     except jwt.ExpiredSignatureError as error:
         raise HTTPException(status_code=401, detail="DSS session expired.") from error
     except jwt.InvalidTokenError as error:
         raise HTTPException(status_code=401, detail="DSS session is invalid.") from error
     user_id = str(claims.get("uid", ""))
+    session_id = str(claims.get("sid", ""))
+    auth_version = claims.get("av")
     role = claims.get("role", "user")
-    if not USER_ID_RE.fullmatch(user_id) or not isinstance(role, str) or not role:
+    if (
+        not USER_ID_RE.fullmatch(user_id)
+        or not GIS_ACTOR_ID_RE.fullmatch(session_id.lower())
+        or not isinstance(auth_version, int)
+        or auth_version < 0
+        or not isinstance(role, str)
+        or not role
+    ):
         raise HTTPException(status_code=401, detail="DSS session claims are invalid.")
-    return Principal(user_id=user_id, role=role)
+    return Principal(user_id=user_id, role=role, session_id=session_id, auth_version=auth_version)
 
 
 def current_principal(request: Request) -> Principal:
@@ -205,9 +267,21 @@ async def shared_auth_middleware(request: Request, call_next: Any):
             return JSONResponse({"detail": "GIS request origin is not allowed."}, status_code=403)
     try:
         principal = principal_from_request(request)
-        verified = await verified_dss_user(principal.user_id)
         if principal.source == "dss_cookie":
-            principal = Principal(user_id=principal.user_id, role=verified["role"])
+            verified = await verified_dss_session(
+                principal.user_id,
+                principal.session_id or "",
+                principal.auth_version if principal.auth_version is not None else -1,
+            )
+            principal = Principal(
+                user_id=principal.user_id,
+                role=verified["role"],
+                source="dss_cookie",
+                session_id=verified["sessionId"],
+                auth_version=verified["authVersion"],
+            )
+        else:
+            await verified_dss_user(principal.user_id)
         await authorize_project(request, principal)
         request.state.principal = principal
     except HTTPException as error:
