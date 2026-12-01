@@ -63,16 +63,29 @@ class FakeConnection:
 
 class DssIssueViewTests(IsolatedAsyncioTestCase):
     async def test_alternative_count_is_bounded_by_payload_size_not_fixed_count(self) -> None:
+        geometry_ids = [str(UUID(int=index + 10)) for index in range(101)]
         alternatives = [
-            {"id": str(index), "name": f"Alternative {index}", "source": None}
-            for index in range(101)
+            {"id": str(index), "name": f"Alternative {index}", "source": {"publicationId": PUBLICATION_ID, "geometryId": geometry_id}}
+            for index, geometry_id in enumerate(geometry_ids)
         ]
+        point = {"type": "Point", "coordinates": [24.7, 35.1]}
+        publication = {"comparison": {"alternatives": [
+            {"geometry_id": geometry_id, "geometry_snapshot": point} for geometry_id in geometry_ids
+        ]}}
         context = {
             "issue": {"id": ISSUE_ID, "name": "Large issue", "status": "active"},
-            "alternatives": alternatives,
+            "alternatives": alternatives + [{"id": "manual", "name": "Manual", "source": None}],
             "criteria": [],
         }
-        with patch.object(dss_issue_view, "_authorized_issue_context", new=AsyncMock(return_value=context)):
+
+        @asynccontextmanager
+        async def fake_api_connection():
+            yield FakeConnection([{"id": PUBLICATION_ID, "publication_payload": publication}])
+
+        with (
+            patch.object(dss_issue_view, "_authorized_issue_context", new=AsyncMock(return_value=context)),
+            patch.object(dss_issue_view, "api_connection", new=fake_api_connection),
+        ):
             result = await dss_issue_view.get_issue_alternatives(ISSUE_ID, issue_request())
         self.assertEqual(len(result["alternatives"]), 101)
 
@@ -184,6 +197,14 @@ class DssIssueViewTests(IsolatedAsyncioTestCase):
         self.assertEqual(result["analysisSnapshots"][0]["result_payload"], archived_result)
         self.assertIn("gis.objective_comparison_publications", connection.statement)
         self.assertNotIn("gis.geometries", connection.statement)
+
+    def test_detects_mismatched_frozen_provenance(self) -> None:
+        source = {"geometryRevision": 3, "geometryType": "Point"}
+        candidate = {"geometry_revision": 2, "geometry_type": "Point"}
+        with self.assertRaises(HTTPException) as changed:
+            dss_issue_view._check_frozen_reference(source, {}, candidate)
+        self.assertEqual(changed.exception.status_code, 409)
+        dss_issue_view._check_frozen_reference({}, {}, candidate)
 
     async def test_manual_alternative_cannot_open_geographic_details(self) -> None:
         context = {

@@ -60,6 +60,18 @@ async def _authorized_issue_context(issue_id: str, request: Request) -> dict[str
     return await _dss_issue_context(issue_id, principal.user_id)
 
 
+def _check_frozen_reference(source: dict[str, Any], document: dict[str, Any], candidate: dict[str, Any]) -> None:
+    publication = document.get("source", {})
+    expected = {
+        "projectId": publication.get("project_id"),
+        "geometryType": candidate.get("geometry_type") or candidate.get("geometry_snapshot", {}).get("type"),
+        "geometryRevision": candidate.get("geometry_revision"),
+        "geometryFingerprint": candidate.get("geometry_fingerprint"),
+    }
+    if any(source.get(field) is not None and source[field] != actual for field, actual in expected.items()):
+        raise HTTPException(status_code=409, detail="A frozen geographic reference no longer matches the Issue.")
+
+
 async def _published_alternative(issue_id: str, alternative_id: str, request: Request) -> dict[str, Any]:
     if not OBJECT_ID_RE.fullmatch(alternative_id):
         raise HTTPException(status_code=404, detail="DSS alternative not found.")
@@ -96,6 +108,7 @@ async def _published_alternative(issue_id: str, alternative_id: str, request: Re
     published = next((item for item in candidates if str(item.get("geometry_id")) == geometry_id), None)
     if published is None or not isinstance(published.get("geometry_snapshot"), dict):
         raise HTTPException(status_code=404, detail="The published geometry referenced by this issue is unavailable.")
+    _check_frozen_reference(source, publication, published)
     geometry = published["geometry_snapshot"]
     geometry_revision = published.get("geometry_revision")
     archived_analyses = [
@@ -130,17 +143,16 @@ async def get_issue_alternatives(issue_id: str, request: Request) -> dict[str, A
     if not isinstance(alternatives, list) or any(not isinstance(item, dict) for item in alternatives):
         raise HTTPException(status_code=502, detail="DSS returned an unsupported alternative list.")
 
-    source_refs: dict[str, set[str]] = {}
+    alternatives = [item for item in alternatives if isinstance(item.get("source"), dict)]
+    source_refs: dict[str, dict[str, dict[str, Any]]] = {}
     for alternative in alternatives:
-        source = alternative.get("source") if isinstance(alternative, dict) else None
-        if not isinstance(source, dict):
-            continue
+        source = alternative["source"]
         try:
             publication_id = str(UUID(str(source.get("publicationId"))))
             geometry_id = str(UUID(str(source.get("geometryId"))))
         except (ValueError, TypeError, AttributeError):
             raise HTTPException(status_code=502, detail="DSS returned an invalid GIS source reference.")
-        source_refs.setdefault(publication_id, set()).add(geometry_id)
+        source_refs.setdefault(publication_id, {})[geometry_id] = source
 
     snapshots: dict[tuple[str, str], dict[str, Any]] = {}
     if source_refs:
@@ -155,7 +167,7 @@ async def get_issue_alternatives(issue_id: str, request: Request) -> dict[str, A
             raise HTTPException(status_code=503, detail="GIS publication storage is temporarily unavailable.") from error
 
         found = {str(row["id"]): row for row in rows}
-        for publication_id, geometry_ids in source_refs.items():
+        for publication_id, references in source_refs.items():
             row = found.get(publication_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="A published GIS snapshot referenced by this issue is unavailable.")
@@ -165,14 +177,15 @@ async def get_issue_alternatives(issue_id: str, request: Request) -> dict[str, A
             candidates = payload.get("comparison", {}).get("alternatives", [])
             for geometry in candidates:
                 geometry_id = str(geometry.get("geometry_id", ""))
-                if geometry_id in geometry_ids and isinstance(geometry.get("geometry_snapshot"), dict):
+                if geometry_id in references and isinstance(geometry.get("geometry_snapshot"), dict):
+                    _check_frozen_reference(references[geometry_id], payload, geometry)
                     snapshots[(publication_id, geometry_id)] = {
                         "geometry": geometry["geometry_snapshot"],
                         "sourceName": geometry.get("name"),
                         "publicationId": publication_id,
                         "geometryId": geometry_id,
                     }
-            missing = geometry_ids - {geometry_id for pub_id, geometry_id in snapshots if pub_id == publication_id}
+            missing = references.keys() - {geometry_id for pub_id, geometry_id in snapshots if pub_id == publication_id}
             if missing:
                 raise HTTPException(status_code=404, detail="A published geometry referenced by this issue is unavailable.")
 
@@ -192,10 +205,17 @@ async def get_issue_alternatives(issue_id: str, request: Request) -> dict[str, A
             **(snapshot or {}),
         })
 
+    geographic_ids = {item["id"] for item in result_alternatives}
     result = {
         "issue": context.get("issue"),
         "alternatives": result_alternatives,
-        "criteria": context.get("criteria", []),
+        "criteria": [
+            {
+                **criterion,
+                "values": [value for value in criterion.get("values", []) if value.get("alternativeId") in geographic_ids],
+            }
+            for criterion in context.get("criteria", [])
+        ],
         "snapshot": "frozen_issue_sources",
         "terrainModel": "current_cartography",
     }

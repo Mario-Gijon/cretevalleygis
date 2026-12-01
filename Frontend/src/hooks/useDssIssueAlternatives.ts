@@ -96,6 +96,7 @@ export function useDssIssueAlternatives(issueId: string | null) {
       const next = await response.json() as IssueContext;
       if (generation !== generationRef.current || controller.signal.aborted) return;
       if (!next?.issue?.id || !Array.isArray(next.alternatives) || !Array.isArray(next.criteria)) throw new Error("GIS recibió un contexto de problema incompleto.");
+      next.alternatives = next.alternatives.filter((alternative) => alternative.geographic && Boolean(alternative.geometry));
       const format = new GeoJSON();
       const areaByAlternative = new globalThis.Map<string, number>();
       const features = next.alternatives.flatMap((alternative) => {
