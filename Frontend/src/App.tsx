@@ -257,7 +257,9 @@ function hasSavedTerrain3DStyle(): boolean {
 }
 
 export default function App() {
-  const { user: sessionUser, dssReturnUrl, logout: logoutDssSession, draftHandoff: dssIntegrationState } = useGISSession();
+  const { user: sessionUser, dssReturnUrl, logout: logoutDssSession, draftHandoff: dssIntegrationState, draftId } = useGISSession();
+  const sharedDraftReturnUrl = draftId && dssReturnUrl ? new URL(dssReturnUrl) : null;
+  if (sharedDraftReturnUrl && draftId) sharedDraftReturnUrl.searchParams.set("draft", draftId);
   const issueViewParams = new URLSearchParams(window.location.search);
   const requestedIssueId = issueViewParams.get("dss_issue_id")?.trim() ?? "";
   const dssIssueId = /^[a-f0-9]{24}$/i.test(requestedIssueId) ? requestedIssueId : null;
@@ -1708,7 +1710,7 @@ export default function App() {
               }}>Gestionar proyectos</button>}
               {dssIntegrationState
                 ? <button role="menuitem" type="button" onClick={() => { void returnToDssWithoutImport(); }}>Volver al DSS sin importar</button>
-                : !dssIssueId && <a role="menuitem" href={dssReturnUrl}>Ir al DSS</a>}
+                : !dssIssueId && <a role="menuitem" href={sharedDraftReturnUrl?.toString() ?? dssReturnUrl}>{draftId ? "Continuar en DSS" : "Ir al DSS"}</a>}
               <button role="menuitem" type="button" onClick={() => { void logoutDssSession(); }}>Cerrar sesión</button>
             </div>
           </details>

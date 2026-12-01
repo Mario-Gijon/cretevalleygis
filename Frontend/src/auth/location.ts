@@ -1,4 +1,5 @@
 const STATE = /^[A-Za-z0-9_-]{32,128}$/;
+const DRAFT_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const ISSUE_ID = /^[a-f0-9]{24}$/i;
 const LOGIN_ATTEMPT_KEY = "cv-gis-login-attempt";
 
@@ -19,6 +20,7 @@ export function readGisLocation(source: URL) {
   const target = new URL("/", source.origin);
   const keys = [...source.searchParams.keys()];
   const state = source.searchParams.get("dss_state");
+  const draftId = source.searchParams.get("dss_draft_id");
   const issueId = source.searchParams.get("dss_issue_id");
   const view = source.searchParams.get("dss_return_view");
   const tab = source.searchParams.get("dss_return_tab");
@@ -31,13 +33,17 @@ export function readGisLocation(source: URL) {
     target.searchParams.set("dss_issue_id", issueId);
     if (view) target.searchParams.set("dss_return_view", view);
     if (tab) target.searchParams.set("dss_return_tab", tab);
-    return { target, state: null, invalid: false };
+    return { target, state: null, draftId: null, invalid: false };
   }
   if (source.pathname === "/" && !source.hash && keys.length === 1 && state && STATE.test(state)) {
     target.searchParams.set("dss_state", state);
-    return { target, state, invalid: false };
+    return { target, state, draftId: null, invalid: false };
   }
-  return { target, state: null, invalid: source.pathname !== "/" || keys.length > 0 || Boolean(source.hash) };
+  if (source.pathname === "/" && !source.hash && keys.length === 1 && draftId && DRAFT_ID.test(draftId)) {
+    target.searchParams.set("dss_draft_id", draftId);
+    return { target, state: null, draftId, invalid: false };
+  }
+  return { target, state: null, draftId: null, invalid: source.pathname !== "/" || keys.length > 0 || Boolean(source.hash) };
 }
 
 export function buildLoginUrl(target: URL): URL | null {

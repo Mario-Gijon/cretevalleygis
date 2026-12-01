@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { LoaderCircle, LogIn, RefreshCw, ShieldCheck } from "lucide-react";
 import { buildLoginUrl, clearLoginRedirect, configuredDssLocation, readGisLocation, reserveLoginRedirect } from "./location";
 import { establishSession, SessionCheckError, validateDraftHandoff } from "./session";
+import { getSharedIssueDraft, IssueDraftApiError } from "@/lib/issue-drafts-api";
 import { invalidateProtectedRequests, watchUnauthorized } from "./protectedFetch";
 
 type Status = "loading" | "ready" | "login" | "denied" | "error" | "context";
@@ -49,6 +50,11 @@ export function AuthGate({ children }: { children: ReactNode }) {
         checkingDraft = true;
         await validateDraftHandoff(location.state, controller.signal);
       }
+      if (location.draftId) {
+        checkingDraft = true;
+        const draft = await getSharedIssueDraft(location.draftId, controller.signal);
+        if (draft.state !== "active") throw new IssueDraftApiError("El borrador ya no está disponible.", 404);
+      }
       if (controller.signal.aborted) return;
       setUser(current);
       setStatus("ready");
@@ -57,7 +63,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       if (controller.signal.aborted) return;
       invalidateProtectedRequests();
       setUser(null);
-      const code = error instanceof SessionCheckError ? error.status : null;
+      const code = error instanceof SessionCheckError || error instanceof IssueDraftApiError ? error.status : null;
       if (code === 401) {
         setStatus("login");
         const redirect = buildLoginUrl(location.target);
@@ -116,7 +122,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
   if (status === "ready" && user) {
     return (
       <GISSessionContext.Provider key={user.user_id} value={{
-        user, dssReturnUrl: DSS_RETURN_URL?.toString() ?? "", draftHandoff: location.state, logout,
+        user, dssReturnUrl: DSS_RETURN_URL?.toString() ?? "", draftHandoff: location.state, draftId: location.draftId, logout,
       }}>
         {children}
       </GISSessionContext.Provider>

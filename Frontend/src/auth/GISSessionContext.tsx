@@ -12,6 +12,7 @@ type GISSessionContextValue = {
   user: GISSessionUser;
   dssReturnUrl: string;
   draftHandoff: string | null;
+  draftId: string | null;
   logout: () => Promise<void>;
 };
 
