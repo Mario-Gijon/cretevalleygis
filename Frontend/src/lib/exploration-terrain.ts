@@ -77,9 +77,9 @@ export function initialExplorationThemeOpacities(): Record<ExplorationTerrainRep
   try {
     for (const theme of Object.keys(defaults) as ExplorationTerrainRepresentation[]) {
       const stored = window.localStorage.getItem(`${EXPLORATION_TERRAIN.themeOpacityStorageKey}-${theme}`);
-      if (stored !== null) {
+      if (stored !== null && stored.trim() !== "") {
         const value = Number(stored);
-        if (Number.isFinite(value)) defaults[theme] = Math.max(0, Math.min(80, value));
+        if (Number.isFinite(value) && value >= 0 && value <= 80) defaults[theme] = value;
       }
     }
   } catch {
@@ -229,8 +229,10 @@ export function initialExplorationElevationMode(): ExplorationElevationMode {
 
 function readBooleanPreference(key: string, defaultValue: boolean): boolean {
   try {
-    const value = window.localStorage.getItem(key);
-    return value === null ? defaultValue : value === "true";
+    const stored = window.localStorage.getItem(key);
+    if (stored === "true") return true;
+    if (stored === "false") return false;
+    return defaultValue;
   } catch {
     return defaultValue;
   }

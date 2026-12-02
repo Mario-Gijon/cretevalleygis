@@ -82,6 +82,7 @@ import {
   type SatelliteImageryStatus,
 } from "@/lib/cartographic-layers";
 import type { GlobalContourInterval } from "@/lib/global-terrain-contours";
+import { booleanPreferenceOrDefault, choicePreferenceOrDefault, colorPreferenceOrDefault, isBoundedPreferenceNumber, numberPreferenceOrDefault, readStoredBooleanPreference } from "@/lib/display-preferences";
 import { useNasaGibsDates } from "@/hooks/useNasaGibsDates";
 import type { NasaGibsProductId } from "@/lib/nasa-gibs";
 import {
@@ -114,7 +115,7 @@ const IsolatedTerrainView = lazy(() => import("@/components/IsolatedTerrainView"
 
 function initialTheme(): ThemeMode {
   try {
-    return window.localStorage.getItem("cv-gis-theme") === "dark" ? "dark" : "light";
+    return choicePreferenceOrDefault(window.localStorage.getItem("cv-gis-theme"), ["light", "dark"], "light");
   } catch {
     return "light";
   }
@@ -122,7 +123,7 @@ function initialTheme(): ThemeMode {
 
 function initialSatelliteImagerySource(): NasaGibsProductId {
   try {
-    return window.localStorage.getItem("cv-gis-satellite-source") === "modis" ? "modis" : "viirs";
+    return choicePreferenceOrDefault(window.localStorage.getItem("cv-gis-satellite-source"), ["viirs", "modis"], "viirs");
   } catch {
     return "viirs";
   }
@@ -130,8 +131,7 @@ function initialSatelliteImagerySource(): NasaGibsProductId {
 
 function initialSatelliteImageryOpacity(): number {
   try {
-    const stored = Number(window.localStorage.getItem("cv-gis-satellite-opacity"));
-    return Number.isFinite(stored) ? Math.max(0, Math.min(100, stored)) : 90;
+    return numberPreferenceOrDefault(window.localStorage.getItem("cv-gis-satellite-opacity"), 90, 0, 100);
   } catch {
     return 90;
   }
@@ -143,7 +143,8 @@ function initialBaseMap(): BaseMapId {
     if (saved === "satellite") {
       // Migrate the former satellite basemap to the single imagery overlay.
       window.localStorage.setItem("cv-gis-base-map", "positron");
-      window.localStorage.setItem("cv-gis-high-resolution-visible", "true");
+      const imageryVisibility = readStoredBooleanPreference(window.localStorage.getItem("cv-gis-high-resolution-visible"));
+      if (imageryVisibility.status !== "valid") window.localStorage.setItem("cv-gis-high-resolution-visible", "true");
       return "positron";
     }
     if (saved === "positron" || saved === "dark" || saved === "liberty" || saved === "osm" || saved === "qgis" || saved === "none") return saved;
@@ -172,8 +173,7 @@ function initialHighResolutionImageryMode(): HighResolutionImageryMode {
 
 function initialHighResolutionImageryOpacity(): number {
   try {
-    const value = Number(window.localStorage.getItem("cv-gis-high-resolution-opacity"));
-    return Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : 100;
+    return numberPreferenceOrDefault(window.localStorage.getItem("cv-gis-high-resolution-opacity"), 100, 0, 100);
   } catch {
     return 100;
   }
@@ -215,7 +215,7 @@ function initialTopographicOpacities(): TopographicOpacity {
       const parsed = JSON.parse(saved) as Partial<TopographicOpacity>;
       return Object.fromEntries(Object.entries(DEFAULT_TOPOGRAPHIC_OPACITY).map(([id, fallback]) => {
         const value = parsed[id as TopographicLayerId];
-        return [id, typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.min(100, value)) : fallback];
+        return [id, isBoundedPreferenceNumber(value, 0, 100) ? value : fallback];
       })) as TopographicOpacity;
     }
   } catch {
@@ -253,13 +253,12 @@ function initialGlobalContourInterval(): GlobalContourInterval {
 
 function initialGlobalContourNumber(key: string, fallback: number, minimum: number, maximum: number): number {
   try {
-    const stored = Number(window.localStorage.getItem(key));
-    return Number.isFinite(stored) ? Math.max(minimum, Math.min(maximum, stored)) : fallback;
+    return numberPreferenceOrDefault(window.localStorage.getItem(key), fallback, minimum, maximum);
   } catch { return fallback; }
 }
 
 function initialGlobalContourBoolean(key: string, fallback = false): boolean {
-  try { return window.localStorage.getItem(key) === null ? fallback : window.localStorage.getItem(key) === "true"; }
+  try { return booleanPreferenceOrDefault(window.localStorage.getItem(key), fallback); }
   catch { return fallback; }
 }
 
@@ -427,7 +426,7 @@ export default function App() {
   const [contourLabels, setContourLabels] = useState(() => initialGlobalContourBoolean("cv-gis-global-contour-labels", true));
   const [contourLineWidth, setContourLineWidth] = useState(() => initialGlobalContourNumber("cv-gis-global-contour-line-width", 1.25, 0.5, 3));
   const [contourLineColor, setContourLineColor] = useState(() => {
-    try { return window.localStorage.getItem("cv-gis-global-contour-line-color") || "#263b45"; }
+    try { return colorPreferenceOrDefault(window.localStorage.getItem("cv-gis-global-contour-line-color"), "#263b45"); }
     catch { return "#263b45"; }
   });
   const [contourStatus, setContourStatus] = useState<"disabled" | "loading" | "available" | "partial" | "no-data" | "error">("disabled");

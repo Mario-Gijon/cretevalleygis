@@ -500,6 +500,9 @@ export default function MapView({
       attributions: '<a href="https://earthdata.nasa.gov/gibs" target="_blank" rel="noreferrer">NASA GIBS · ESDIS</a>',
     });
     const nasaObservationLayer = new TileLayer({ source: nasaObservationSource, visible: false, opacity: satelliteImageryOpacity / 100, zIndex: 15 });
+    nasaObservationLayer.set("imagerySourceKey", `${satelliteImagerySourceId}:${satelliteObservationDate ?? "2000-01-01"}`);
+    nasaObservationLayer.set("imageryInitialized", false);
+    nasaObservationLayer.set("imageryLoaded", false);
     const naturalEarthAttribution = '<a href="https://www.naturalearthdata.com/" target="_blank" rel="noreferrer">Made with Natural Earth</a>';
     const qgisSource = new ImageWMS({
       url: "/qgis/ogc/world",
@@ -1103,19 +1106,28 @@ export default function MapView({
     const layer = baseLayersRef.current?.nasaObservation;
     if (!layer) return;
     const sourceId = satelliteImagerySourceId;
-    const source = new XYZ({
-      urls: buildGibsTileUrls(sourceId, satelliteObservationDate ?? "2000-01-01"),
-      maxZoom: NASA_GIBS_PRODUCTS[sourceId].maxZoom,
-      crossOrigin: "anonymous",
-      attributions: '<a href="https://earthdata.nasa.gov/gibs" target="_blank" rel="noreferrer">NASA GIBS · ESDIS</a>',
-    });
-    let loaded = false;
+    const sourceKey = `${sourceId}:${satelliteObservationDate ?? "2000-01-01"}`;
+    if (layer.get("imagerySourceKey") !== sourceKey || layer.get("imageryInitialized") !== true) {
+      layer.setSource(new XYZ({
+        urls: buildGibsTileUrls(sourceId, satelliteObservationDate ?? "2000-01-01"),
+        maxZoom: NASA_GIBS_PRODUCTS[sourceId].maxZoom,
+        crossOrigin: "anonymous",
+        attributions: '<a href="https://earthdata.nasa.gov/gibs" target="_blank" rel="noreferrer">NASA GIBS · ESDIS</a>',
+      }));
+      layer.set("imagerySourceKey", sourceKey);
+      layer.set("imageryInitialized", true);
+      layer.set("imageryLoaded", false);
+    }
+    const source = layer.getSource();
+    if (!source) return;
+    let loaded = layer.get("imageryLoaded") === true;
     const handleTileLoadStart = () => {
       if (layer.getSource() === source && layer.getVisible()) onSatelliteImageryStatusChange(loaded ? "available" : "loading");
     };
     const handleTileLoad = () => {
       if (layer.getSource() !== source) return;
       loaded = true;
+      layer.set("imageryLoaded", true);
       onSatelliteImageryStatusChange("available");
     };
     const handleTileError = () => {
@@ -1126,7 +1138,7 @@ export default function MapView({
     const visible = active && satelliteImageryVisible && Boolean(satelliteObservationDate);
     layer.setOpacity(satelliteImageryOpacity / 100);
     layer.setVisible(visible);
-    onSatelliteImageryStatusChange(visible ? "loading" : satelliteImageryVisible && !satelliteObservationDate ? "error" : "disabled");
+    onSatelliteImageryStatusChange(visible ? loaded ? "available" : "loading" : satelliteImageryVisible && !satelliteObservationDate ? "error" : "disabled");
     return () => unByKey(sourceKeys);
   }, [active, baseLayersRef, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate, onSatelliteImageryStatusChange]);
 
@@ -1265,7 +1277,15 @@ export default function MapView({
       clearTimers();
       unByKey(keys);
     };
-  }, [active, baseLayersRef, highResolutionImageryVisible, highResolutionImageryOpacity, highResolutionImagerySource, onHighResolutionImageryDisplayedSourceChange, onHighResolutionImageryStatusChange]);
+  }, [active, baseLayersRef, highResolutionImageryVisible, highResolutionImagerySource, onHighResolutionImageryDisplayedSourceChange, onHighResolutionImageryStatusChange]);
+
+  useEffect(() => {
+    const layers = baseLayersRef.current;
+    if (!layers) return;
+    const opacity = highResolutionImageryOpacity / 100;
+    layers.highResolutionImagery.setOpacity(opacity);
+    layers.highResolutionImageryPending.setOpacity(opacity);
+  }, [baseLayersRef, highResolutionImageryOpacity]);
 
   useEffect(() => {
     const layers = baseLayersRef.current;

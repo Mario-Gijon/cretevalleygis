@@ -4,6 +4,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { AlertCircle, ArrowLeft, ArrowRight, ArrowUp, Compass, LoaderCircle, Mountain, RefreshCw, RotateCcw, X } from "lucide-react";
 import { formatArea } from "@/lib/geometry-metrics";
+import { booleanPreferenceOrDefault, isBoundedPreferenceNumber, numberPreferenceOrDefault } from "@/lib/display-preferences";
 import {
   buildTerrainMesh,
   buildTerrainWireframeIndices,
@@ -132,8 +133,7 @@ function readChoice<T extends string>(key: string, choices: readonly T[], fallba
 
 function readSessionBoolean(key: string, fallback: boolean): boolean {
   try {
-    const stored = window.sessionStorage.getItem(key);
-    return stored === null ? fallback : stored === "true";
+    return booleanPreferenceOrDefault(window.sessionStorage.getItem(key), fallback);
   } catch {
     return fallback;
   }
@@ -141,8 +141,7 @@ function readSessionBoolean(key: string, fallback: boolean): boolean {
 
 function readSessionExaggeration(): number {
   try {
-    const stored = Number(window.sessionStorage.getItem(MODEL_EXAGGERATION_STORAGE_KEY));
-    return Number.isFinite(stored) && stored >= 0.5 && stored <= 3 ? stored : 1;
+    return numberPreferenceOrDefault(window.sessionStorage.getItem(MODEL_EXAGGERATION_STORAGE_KEY), 1, 0.5, 3);
   } catch {
     return 1;
   }
@@ -150,8 +149,7 @@ function readSessionExaggeration(): number {
 
 function readSessionRatio(key: string, fallback: number, minimum: number, maximum: number): number {
   try {
-    const stored = Number(window.sessionStorage.getItem(key));
-    return Number.isFinite(stored) && stored >= minimum && stored <= maximum ? stored : fallback;
+    return numberPreferenceOrDefault(window.sessionStorage.getItem(key), fallback, minimum, maximum);
   } catch {
     return fallback;
   }
@@ -168,8 +166,8 @@ function readTextureState(defaults?: TerrainImagePreferences): TerrainTextureSta
   try {
     const stored = JSON.parse(window.sessionStorage.getItem(TERRAIN_TEXTURES_STORAGE_KEY) ?? "null") as Partial<TerrainTextureState> | null;
     if (!stored || typeof stored !== "object") return fallback;
-    const opacity = (value: unknown, initial: number) => typeof value === "number" && Number.isFinite(value)
-      ? Math.max(0, Math.min(100, value)) : initial;
+    const opacity = (value: unknown, initial: number) => isBoundedPreferenceNumber(value, 0, 100)
+      ? value : initial;
     const storedVisibility = stored.geographicVisibility;
     return {
       imageryVisible: typeof stored.imageryVisible === "boolean" ? stored.imageryVisible : fallback.imageryVisible,

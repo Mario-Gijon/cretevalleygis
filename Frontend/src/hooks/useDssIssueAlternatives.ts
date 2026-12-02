@@ -14,6 +14,16 @@ import Stroke from "ol/style/Stroke.js";
 import Style from "ol/style/Style.js";
 import type { FeatureLike } from "ol/Feature.js";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
+import {
+  emptyIssueAlternativeDisplayState,
+  issueAlternativeDisplayStorageKey,
+  isLatestIssueAlternativeRequest,
+  parseIssueAlternativeDisplayState,
+  reconcileIssueAlternativeDisplayState,
+  serializeIssueAlternativeDisplayState,
+  shouldDiscardIssueDisplayState,
+  toggleAlternativeVisibility,
+} from "@/lib/issue-alternative-display-state";
 
 export type IssueGeoJSON = { type: string; coordinates: unknown };
 export type DssIssueAlternative = {
@@ -52,6 +62,18 @@ function makeLayerStyle(feature: FeatureLike, alternatives: DssIssueAlternative[
   });
 }
 
+function saveAlternativeDisplayState(state: ReturnType<typeof emptyIssueAlternativeDisplayState>): void {
+  if (!state.issueId) return;
+  try {
+    window.sessionStorage.setItem(issueAlternativeDisplayStorageKey(state.issueId), serializeIssueAlternativeDisplayState(state));
+  } catch { /* the map remains usable when session storage is unavailable */ }
+}
+
+function discardAlternativeDisplayState(issueId: string): void {
+  try { window.sessionStorage.removeItem(issueAlternativeDisplayStorageKey(issueId)); }
+  catch { /* preferences are never used unless the issue is authorized again */ }
+}
+
 export function useDssIssueAlternatives(issueId: string | null) {
   const [context, setContext] = useState<IssueContext | null>(null);
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -60,6 +82,7 @@ export function useDssIssueAlternatives(issueId: string | null) {
   const [visibleIds, setVisibleIds] = useState<Set<string>>(new Set());
   const abortRef = useRef<AbortController | null>(null);
   const generationRef = useRef(0);
+  const displayStateRef = useRef(emptyIssueAlternativeDisplayState());
   const [layer] = useState(() => new VectorLayer({
     source: new VectorSource<Feature<Geometry>>(), visible: true, zIndex: 20,
   }));
@@ -70,6 +93,21 @@ export function useDssIssueAlternatives(issueId: string | null) {
     const controller = new AbortController();
     abortRef.current = controller;
     const generation = ++generationRef.current;
+    if (displayStateRef.current.issueId !== issueId) {
+      let restored: ReturnType<typeof parseIssueAlternativeDisplayState> = null;
+      try {
+        restored = parseIssueAlternativeDisplayState(
+          window.sessionStorage.getItem(issueAlternativeDisplayStorageKey(issueId)), issueId,
+        );
+      } catch { /* use fresh defaults when session storage is unavailable */ }
+      displayStateRef.current = restored ?? emptyIssueAlternativeDisplayState(issueId);
+    }
+    let clearDisplayPreferences = false;
+    layer.setVisible(false);
+    layer.getSource()?.clear(true);
+    setContext(null);
+    setVisibleIds(new Set());
+    setSelectedId(null);
     setStatus("loading");
     setError(null);
     const getContext = () => protectedFetch("/api/dss/issues/" + encodeURIComponent(issueId) + "/alternatives", {
@@ -84,6 +122,7 @@ export function useDssIssueAlternatives(issueId: string | null) {
         if (refreshed.ok) response = await getContext();
       }
       if (!response.ok) {
+        clearDisplayPreferences = shouldDiscardIssueDisplayState(response.status);
         const payload = await response.json().catch(() => ({}));
         const detail = String(payload?.detail ?? "");
         if (response.status === 401) throw new Error("La sesión DSS ha caducado. Vuelve al DSS e inicia sesión de nuevo.");
@@ -94,7 +133,7 @@ export function useDssIssueAlternatives(issueId: string | null) {
         throw new Error(detail || "No se pudieron recuperar las alternativas geográficas.");
       }
       const next = await response.json() as IssueContext;
-      if (generation !== generationRef.current || controller.signal.aborted) return;
+      if (!isLatestIssueAlternativeRequest(generation, generationRef.current, controller.signal.aborted)) return;
       if (!next?.issue?.id || !Array.isArray(next.alternatives) || !Array.isArray(next.criteria)) throw new Error("GIS recibió un contexto de problema incompleto.");
       next.alternatives = next.alternatives.filter((alternative) => alternative.geographic && Boolean(alternative.geometry));
       const format = new GeoJSON();
@@ -119,34 +158,65 @@ export function useDssIssueAlternatives(issueId: string | null) {
         ...alternative,
         ...(areaByAlternative.has(alternative.id) ? { areaM2: areaByAlternative.get(alternative.id) } : {}),
       }));
+      const nextDisplayState = reconcileIssueAlternativeDisplayState(
+        issueId,
+        next.alternatives.filter((item) => item.geographic).map((item) => item.id),
+        displayStateRef.current,
+      );
+      displayStateRef.current = nextDisplayState;
+      saveAlternativeDisplayState(nextDisplayState);
+      features.forEach((feature) => feature.set("visible", nextDisplayState.visibleIds.has(String(feature.get("alternativeId")))));
       const source = layer.getSource();
       source?.clear(true);
       source?.addFeatures(features);
       setContext(next);
-      setVisibleIds(new Set(next.alternatives.filter((item) => item.geographic).map((item) => item.id)));
-      setSelectedId((previous) => next.alternatives.some((item) => item.id === previous)
-        ? previous : next.alternatives[0]?.id ?? null);
+      setVisibleIds(nextDisplayState.visibleIds);
+      setSelectedId(nextDisplayState.selectedId);
+      layer.setVisible(true);
       setStatus("ready");
     } catch (reason) {
-      if (controller.signal.aborted || generation !== generationRef.current) return;
+      if (!isLatestIssueAlternativeRequest(generation, generationRef.current, controller.signal.aborted)) return;
+      layer.setVisible(false);
       layer.getSource()?.clear(true);
       setContext(null);
       setVisibleIds(new Set());
       setSelectedId(null);
+      if (clearDisplayPreferences) {
+        displayStateRef.current = emptyIssueAlternativeDisplayState();
+        discardAlternativeDisplayState(issueId);
+      }
       setError(reason instanceof Error ? reason.message : "No se pudo cargar la consulta GIS.");
       setStatus("error");
     }
   }, [issueId, layer]);
 
   useEffect(() => {
-    if (!issueId) { setContext(null); setStatus("idle"); layer.getSource()?.clear(true); return; }
+    if (!issueId) {
+      displayStateRef.current = emptyIssueAlternativeDisplayState();
+      setContext(null);
+      setStatus("idle");
+      setVisibleIds(new Set());
+      setSelectedId(null);
+      layer.setVisible(false);
+      layer.getSource()?.clear(true);
+      return;
+    }
     void load();
-    const revalidate = () => { if (!document.hidden) void load(); };
+    let lastRevalidationAt = 0;
+    const revalidate = () => {
+      if (document.hidden) return;
+      const now = Date.now();
+      if (now - lastRevalidationAt < 500) return;
+      lastRevalidationAt = now;
+      void load();
+    };
     window.addEventListener("focus", revalidate);
+    document.addEventListener("visibilitychange", revalidate);
     return () => {
       generationRef.current += 1;
       abortRef.current?.abort();
       window.removeEventListener("focus", revalidate);
+      document.removeEventListener("visibilitychange", revalidate);
     };
   }, [issueId, layer, load]);
 
@@ -154,15 +224,18 @@ export function useDssIssueAlternatives(issueId: string | null) {
     layer.setStyle((feature) => makeLayerStyle(feature, context?.alternatives ?? [], selectedId));
   }, [context?.alternatives, layer, selectedId, visibleIds]);
 
-  const select = useCallback((id: string) => setSelectedId(id), []);
+  const select = useCallback((id: string) => {
+    displayStateRef.current = { ...displayStateRef.current, selectedId: id };
+    saveAlternativeDisplayState(displayStateRef.current);
+    setSelectedId(id);
+  }, []);
   const toggleVisibility = useCallback((id: string) => {
-    setVisibleIds((current) => {
-      const next = new Set(current);
-      const visible = !next.has(id);
-      if (visible) next.add(id); else next.delete(id);
-      layer.getSource()?.getFeatures().find((feature) => feature.get("alternativeId") === id)?.set("visible", visible);
-      return next;
-    });
+    const next = toggleAlternativeVisibility(displayStateRef.current.visibleIds, id);
+    displayStateRef.current = { ...displayStateRef.current, visibleIds: next };
+    saveAlternativeDisplayState(displayStateRef.current);
+    const visible = next.has(id);
+    layer.getSource()?.getFeatures().find((feature) => feature.get("alternativeId") === id)?.set("visible", visible);
+    setVisibleIds(next);
   }, [layer]);
   const fitAll = useCallback((map: Map) => {
     const extent = createEmpty();
@@ -177,6 +250,8 @@ export function useDssIssueAlternatives(issueId: string | null) {
     const feature = layer.getSource()?.getFeatures().find((item) => item.get("alternativeId") === id);
     const geometry = feature?.getGeometry();
     if (!geometry || !map) return;
+    displayStateRef.current = { ...displayStateRef.current, selectedId: id };
+    saveAlternativeDisplayState(displayStateRef.current);
     setSelectedId(id);
     map.getView().fit(geometry.getExtent(), { padding: [110, 100, 110, 100], maxZoom: 13, duration: 450 });
   }, [layer]);
