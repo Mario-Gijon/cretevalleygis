@@ -5,6 +5,7 @@ import type { SelectedElementInfo } from "@/hooks/useDrawingTools";
 import type { ElevationProfileState } from "@/hooks/useElevationProfiles";
 import type { BufferInputGeometry, GeometryBufferState } from "@/hooks/useGeometryBuffer";
 import { GeometryBufferControl } from "@/components/GeometryBufferControl";
+import type { BufferDirection } from "@/lib/geometry-buffer-state";
 import { TerrainAnalysisPanel } from "@/components/TerrainAnalysisPanel";
 import type { AreaAnalysisHydration, AreaAnalysisState } from "@/lib/terrain-analysis";
 import { formatArea, formatCoordinate, formatDistance } from "@/lib/geometry-metrics";
@@ -20,6 +21,7 @@ type GeometryDetailsProps = {
   elevationProfile?: ElevationProfileState;
   bufferState?: GeometryBufferState | null;
   bufferGeometry?: BufferInputGeometry;
+  sourceAreaSquareMeters?: number;
   previewActionsAvailable?: boolean;
   onBackToList: () => void;
   onAnalyzeArea: () => void;
@@ -30,13 +32,13 @@ type GeometryDetailsProps = {
   onRename: (id: string, name: string) => void;
   onGenerateProfile: () => void;
   onCancelProfile: () => void;
-  onGenerateBuffer: (distanceMeters: number) => void;
-  onConfirmBuffer: (name: string) => void;
+  onGenerateBuffer: (direction: BufferDirection, distanceMeters: number) => void;
+  onConfirmBuffer: (name: string, direction: BufferDirection, distanceMeters: number) => void;
   onCancelBuffer: () => void;
   persistenceActions?: ReactNode;
 };
 
-export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, batchBusy = false, elevationProfile, bufferState, bufferGeometry, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
+export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, batchBusy = false, elevationProfile, bufferState, bufferGeometry, sourceAreaSquareMeters, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
   const [name, setName] = useState(element?.name ?? "");
 
   useEffect(() => setName(element?.name ?? ""), [element?.id, element?.name]);
@@ -115,6 +117,8 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
         <GeometryBufferControl
           key={`${element.id}-${element.geometryRevision}`}
           sourceName={element.name}
+          sourceGeometryType={element.geometryType}
+          sourceAreaSquareMeters={sourceAreaSquareMeters}
           state={bufferState}
           onGenerate={onGenerateBuffer}
           onConfirm={onConfirmBuffer}

@@ -135,6 +135,96 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
                 self.assertEqual(status, 200, identical)
                 self.assertEqual(identical["geometry_revision"], 1)
 
+    def test_geometry_buffer_api_directions_empty_validation_auth_and_body_limit(self) -> None:
+        source = {
+            "type": "Polygon",
+            "coordinates": [[[-3.71, 40.39], [-3.69, 40.39], [-3.69, 40.41], [-3.71, 40.41], [-3.71, 40.39]]],
+        }
+        original = json.loads(json.dumps(source))
+        status, _, outward = http_request("POST", "/api/geometry/buffer", {"geometry": source, "distance_m": 100})
+        self.assertEqual(status, 200, outward)
+        self.assertEqual(outward["direction"], "outward")
+        self.assertEqual(outward["result_status"], "success")
+        self.assertEqual(outward["result_geometry_type"], outward["geometry"]["type"])
+
+        status, _, inward = http_request(
+            "POST", "/api/geometry/buffer", {"geometry": source, "distance_m": 100, "direction": "inward"}
+        )
+        self.assertEqual(status, 200, inward)
+        self.assertEqual(inward["direction"], "inward")
+        self.assertEqual(inward["result_status"], "success")
+        self.assertEqual(inward["result_geometry_type"], "Polygon")
+        self.assertEqual(source, original)
+
+        tiny = {
+            "type": "Polygon",
+            "coordinates": [[[-3.70005, 40.39995], [-3.69995, 40.39995], [-3.69995, 40.40005], [-3.70005, 40.40005], [-3.70005, 40.39995]]],
+        }
+        status, _, empty = http_request(
+            "POST", "/api/geometry/buffer", {"geometry": tiny, "distance_m": 100, "direction": "inward"}
+        )
+        self.assertEqual(status, 200, empty)
+        self.assertEqual(empty["result_status"], "empty")
+        self.assertIsNone(empty["geometry"])
+        self.assertIsNone(empty["result_geometry_type"])
+        self.assertTrue(empty["warnings"])
+
+        for invalid in (
+            {"geometry": source, "distance_m": 0},
+            {"geometry": source, "distance_m": -1},
+            {"geometry": source, "distance_m": True},
+            {"geometry": source, "distance_m": 100, "direction": "sideways"},
+            {"geometry": {"type": "Point", "coordinates": [-3.7, 40.4]}, "distance_m": 100, "direction": "inward"},
+        ):
+            status, _, error = http_request("POST", "/api/geometry/buffer", invalid)
+            self.assertEqual(status, 422, error)
+
+        status, _, unauthorized = http_request(
+            "POST", "/api/geometry/buffer", {"geometry": source, "distance_m": 100}, headers={"Cookie": ""}
+        )
+        self.assertEqual(status, 401, unauthorized)
+
+        status, _, too_large = http_request(
+            "POST",
+            "/api/geometry/buffer",
+            headers={"Content-Type": "application/json", "Content-Length": str(8 * 1024 * 1024 + 1)},
+        )
+        self.assertEqual(status, 413, too_large)
+
+    def test_buffer_result_can_be_persisted_loaded_and_reused(self) -> None:
+        source = {
+            "type": "Polygon",
+            "coordinates": [[[-3.71, 40.39], [-3.69, 40.39], [-3.69, 40.41], [-3.71, 40.41], [-3.71, 40.39]]],
+        }
+        source_path, _, _ = self.create_geometry("buffer source", source)
+        status, _, response = http_request(
+            "POST", "/api/geometry/buffer", {"geometry": source, "distance_m": 100, "direction": "inward"}
+        )
+        self.assertEqual(status, 200, response)
+        self.assertEqual(response["result_status"], "success")
+
+        result_path, _, saved_result = self.create_geometry("interior buffer", response["geometry"])
+        status, _, reloaded_source = http_request("GET", source_path)
+        self.assertEqual(status, 200, reloaded_source)
+        self.assertEqual(reloaded_source["geometry"], source)
+        status, _, reloaded_result = http_request("GET", result_path)
+        self.assertEqual(status, 200, reloaded_result)
+        self.assertEqual(reloaded_result["geometry"], saved_result["geometry"])
+        self.assertEqual(reloaded_result["geometry"]["type"], "Polygon")
+
+        third_area = {
+            "type": "Polygon",
+            "coordinates": [[[-3.70, 40.40], [-3.68, 40.40], [-3.68, 40.42], [-3.70, 40.42], [-3.70, 40.40]]],
+        }
+        status, _, reused = http_request(
+            "POST",
+            "/api/geometry/overlay/multiple",
+            {"operation": "union", "geometries": [reloaded_result["geometry"], third_area]},
+        )
+        self.assertEqual(status, 200, reused)
+        self.assertEqual(reused["result_status"], "success")
+        self.assertIn(reused["result_geometry_type"], {"Polygon", "MultiPolygon"})
+
     def test_large_overlay_result_can_be_persisted_loaded_and_reused(self) -> None:
         area_a = {
             "type": "Polygon",

@@ -198,8 +198,14 @@ def _validate_output_geometry(
         raise GeometryOperationError(f"Región geográfica no compatible: el resultado alcanza una latitud polar fuera de EPSG:3857.")
 
 
-def create_buffer(geojson_geometry: dict[str, Any], distance_m: float) -> dict[str, Any]:
-    """Return a positive, round-ended buffer transformed back to WGS84."""
+def create_buffer(
+    geojson_geometry: dict[str, Any],
+    distance_m: float,
+    direction: str = "outward",
+) -> dict[str, Any]:
+    """Return a bounded round-ended buffer transformed back to WGS84."""
+    if direction not in ("outward", "inward"):
+        raise GeometryOperationError("La dirección del buffer debe ser outward o inward.")
     if isinstance(distance_m, bool) or not isinstance(distance_m, (int, float)):
         raise GeometryOperationError("La distancia debe ser un número expresado en metros.")
     if not math.isfinite(distance_m) or distance_m <= 0.0:
@@ -212,6 +218,10 @@ def create_buffer(geojson_geometry: dict[str, Any], distance_m: float) -> dict[s
         metric_operation=True,
         max_input_vertices=MAX_BUFFER_INPUT_VERTICES,
     )
+    input_geometry_type = geometry_wgs84.GetGeometryName().upper()
+    if direction == "inward" and input_geometry_type not in {"POLYGON", "MULTIPOLYGON"}:
+        raise GeometryOperationError("El buffer interior solo admite geometrías Polygon y MultiPolygon.")
+
     processing_crs, metric_reference = _metric_spatial_reference(bbox)
 
     try:
@@ -222,7 +232,8 @@ def create_buffer(geojson_geometry: dict[str, Any], distance_m: float) -> dict[s
         raise GeometryOperationError("No se pudo proyectar la geometría al CRS métrico local.") from error
 
     try:
-        buffered_metric = geometry_metric.Buffer(float(distance_m), BUFFER_QUADRANT_SEGMENTS)
+        signed_distance = float(distance_m) if direction == "outward" else -float(distance_m)
+        buffered_metric = geometry_metric.Buffer(signed_distance, BUFFER_QUADRANT_SEGMENTS)
     except RuntimeError as error:
         if "geos" in str(error).lower():
             raise GeometryEngineUnavailable("GEOS no está disponible en esta instalación de GDAL.") from error
@@ -231,12 +242,39 @@ def create_buffer(geojson_geometry: dict[str, Any], distance_m: float) -> dict[s
     if buffered_metric is None:
         raise GeometryEngineUnavailable("GEOS no devolvió un resultado de buffer.")
     if buffered_metric.IsEmpty():
-        raise GeometryOperationError("El buffer produjo un resultado vacío.")
+        if direction == "inward":
+            return {
+                "operation": "buffer",
+                "input_geometry_type": {
+                    "POINT": "Point",
+                    "LINESTRING": "LineString",
+                    "POLYGON": "Polygon",
+                    "MULTIPOLYGON": "MultiPolygon",
+                }[input_geometry_type],
+                "result_geometry_type": None,
+                "distance_m": float(distance_m),
+                "direction": direction,
+                "result_status": "empty",
+                "processing_crs": processing_crs,
+                "geometry": None,
+                "warnings": ["La reducción interior eliminó toda la superficie."],
+            }
+        raise GeometryOperationError("El buffer exterior produjo un resultado vacío.")
+
+    result_geometry_type = buffered_metric.GetGeometryName().upper()
+    if result_geometry_type not in {"POLYGON", "MULTIPOLYGON"}:
+        raise GeometryOperationError("El resultado del buffer no es una superficie Polygon o MultiPolygon.")
 
     metric_min_x, metric_max_x, metric_min_y, metric_max_y = buffered_metric.GetEnvelope()
     if max(metric_max_x - metric_min_x, metric_max_y - metric_min_y) > MAX_BUFFERED_SPAN_METERS:
         raise GeometryOperationError(
             f"La extensión procesada supera el límite de {MAX_BUFFERED_SPAN_METERS / 1000:g} km."
+        )
+    result_vertex_count = _count_vertices(buffered_metric)
+    if result_vertex_count > MAX_PERSISTED_GEOMETRY_VERTICES:
+        raise GeometryOperationError(
+            "Complejidad excesiva: el resultado del buffer supera el límite de persistencia de "
+            f"{MAX_PERSISTED_GEOMETRY_VERTICES:,} vértices."
         )
     if not buffered_metric.IsValid():
         raise GeometryOperationError("El resultado del buffer no es topológicamente válido.")
@@ -248,13 +286,35 @@ def create_buffer(geojson_geometry: dict[str, Any], distance_m: float) -> dict[s
     except (RuntimeError, ValueError) as error:
         raise GeometryOperationError("No se pudo transformar el buffer de vuelta a WGS84.") from error
 
+    if _count_vertices(buffered_wgs84) > MAX_PERSISTED_GEOMETRY_VERTICES:
+        raise GeometryOperationError(
+            "Complejidad excesiva: el resultado del buffer supera el límite de persistencia de "
+            f"{MAX_PERSISTED_GEOMETRY_VERTICES:,} vértices."
+        )
     _validate_output_geometry(buffered_wgs84, metric_operation=True)
     try:
         result_geometry = json.loads(buffered_wgs84.ExportToJson())
     except (TypeError, ValueError, RuntimeError) as error:
         raise GeometryOperationError("No se pudo serializar la geometría resultante.") from error
 
-    result_type = buffered_wgs84.GetGeometryName().upper()
+    try:
+        validate_geojson_geometry(result_geometry)
+    except GeoJSONValidationError as error:
+        message = str(error)
+        if "vertex limit" in message:
+            raise GeometryOperationError(
+                "Complejidad excesiva: el resultado del buffer supera el límite de persistencia de "
+                f"{MAX_PERSISTED_GEOMETRY_VERTICES:,} vértices."
+            ) from error
+        if "size limit" in message:
+            raise GeometryOperationError(
+                "Complejidad excesiva: el GeoJSON resultante del buffer supera el límite de persistencia de "
+                f"{MAX_PERSISTED_GEOMETRY_JSON_BYTES / (1024 * 1024):g} MiB."
+            ) from error
+        raise GeometryOperationError(
+            "El GeoJSON resultante del buffer no cumple el contrato de persistencia."
+        ) from error
+
     geometry_type_names = {
         "POINT": "Point",
         "LINESTRING": "LineString",
@@ -263,9 +323,11 @@ def create_buffer(geojson_geometry: dict[str, Any], distance_m: float) -> dict[s
     }
     return {
         "operation": "buffer",
-        "input_geometry_type": geometry_type_names[geometry_wgs84.GetGeometryName().upper()],
-        "result_geometry_type": geometry_type_names[result_type],
+        "input_geometry_type": geometry_type_names[input_geometry_type],
+        "result_geometry_type": geometry_type_names[result_geometry_type],
         "distance_m": float(distance_m),
+        "direction": direction,
+        "result_status": "success",
         "processing_crs": processing_crs,
         "geometry": result_geometry,
         "warnings": [],

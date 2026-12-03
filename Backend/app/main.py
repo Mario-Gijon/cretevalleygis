@@ -138,7 +138,8 @@ class GeometryBufferRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     geometry: dict[str, Any]
-    distance_m: float = Field(gt=0, le=MAX_BUFFER_DISTANCE_M)
+    distance_m: float = Field(gt=0, le=MAX_BUFFER_DISTANCE_M, strict=True)
+    direction: Literal["outward", "inward"] = "outward"
 
 
 class GeometryOverlayRequest(BaseModel):
@@ -1757,7 +1758,7 @@ def search_place_endpoint(q: str = Query(min_length=2, max_length=80)) -> dict[s
 @app.post("/api/geometry/buffer")
 def create_geometry_buffer_endpoint(request: GeometryBufferRequest) -> dict[str, Any]:
     try:
-        return create_buffer(request.geometry, request.distance_m)
+        return create_buffer(request.geometry, request.distance_m, request.direction)
     except GeometryEngineUnavailable as error:
         logger.error("The local geometry engine is unavailable: %s", error)
         raise HTTPException(

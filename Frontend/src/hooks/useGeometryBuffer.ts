@@ -9,16 +9,25 @@ import VectorLayer from "ol/layer/Vector.js";
 import VectorSource from "ol/source/Vector.js";
 import { Fill, Stroke, Style } from "ol/style.js";
 import type { DrawingGeometry } from "@/hooks/useDrawingTools";
+import { getGeometryInfo } from "@/lib/geometry-metrics";
 import { isSurfaceGeometryType, type GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
+import {
+  geometryBufferDirectionIsSupported,
+  geometryBufferIdentityIsCurrent,
+  geometryBufferRequestIsCurrent,
+  geometryBufferResultState,
+  type BufferDirection,
+  type GeometryBufferIdentity,
+} from "@/lib/geometry-buffer-state";
 
 export type BufferInputGeometry = GeoJSONPoint | GeoJSONLineString | GeoJSONSurfaceGeometry;
 
-export type GeometryBufferState = {
-  status: "loading" | "preview" | "error";
-  sourceId: string;
-  geometryRevision: number;
-  distanceMeters: number;
+export type GeometryBufferState = GeometryBufferIdentity & {
+  status: "loading" | "preview" | "empty" | "error";
   geometry?: GeoJSONSurfaceGeometry;
+  resultAreaSquareMeters?: number;
+  resultPerimeterMeters?: number;
+  resultPolygonCount?: number;
   processingCrs?: string;
   warnings: string[];
   message?: string;
@@ -32,10 +41,12 @@ export type GeometryBufferElementRef = {
 
 type BufferApiResponse = {
   operation?: string;
-  result_geometry_type?: string;
+  result_geometry_type?: string | null;
+  result_status?: "success" | "empty";
+  direction?: BufferDirection;
   distance_m?: number;
   processing_crs?: string;
-  geometry?: GeoJSONSurfaceGeometry | { type: string; coordinates: unknown };
+  geometry?: GeoJSONSurfaceGeometry | { type: string; coordinates: unknown } | null;
   warnings?: string[];
 };
 
@@ -70,6 +81,8 @@ export function useGeometryBuffer() {
   const [bufferState, setBufferState] = useState<GeometryBufferState | null>(null);
   const bufferStateRef = useRef(bufferState);
   const currentElementsRef = useRef(new Map<string, { geometryType: DrawingGeometry; geometryRevision: number }>());
+  const currentContextKeyRef = useRef("");
+  const currentIdentityRef = useRef<GeometryBufferIdentity | null>(null);
   const activeControllerRef = useRef<AbortController | null>(null);
   const requestTokenRef = useRef(0);
   bufferStateRef.current = bufferState;
@@ -83,37 +96,69 @@ export function useGeometryBuffer() {
     requestTokenRef.current += 1;
     activeControllerRef.current?.abort();
     activeControllerRef.current = null;
+    currentIdentityRef.current = null;
     previewSource.clear(true);
     publish(null);
   }, [previewSource, publish]);
 
-  const syncElements = useCallback((elements: GeometryBufferElementRef[]) => {
+  const syncElements = useCallback((elements: GeometryBufferElementRef[], contextKey: string, selectedSourceId: string | null) => {
     const next = new Map(elements.map((element) => [element.id, {
       geometryType: element.geometryType,
       geometryRevision: element.geometryRevision,
     }]));
     currentElementsRef.current = next;
+    currentContextKeyRef.current = contextKey;
     const currentState = bufferStateRef.current;
     if (!currentState) return;
     const currentSource = next.get(currentState.sourceId);
-    if (!currentSource || currentSource.geometryRevision !== currentState.geometryRevision) clearPreview();
+    if (currentState.contextKey !== contextKey || currentState.sourceId !== selectedSourceId || !currentSource
+      || currentSource.geometryRevision !== currentState.geometryRevision
+      || currentSource.geometryType !== currentState.inputGeometryType) clearPreview();
   }, [clearPreview]);
 
   const generatePreview = useCallback(async (
     sourceId: string,
     geometryRevision: number,
     geometry: BufferInputGeometry,
+    direction: BufferDirection,
     distanceMeters: number,
+    contextKey: string,
   ) => {
-    const sourceElement = currentElementsRef.current.get(sourceId);
-    if (!sourceElement || sourceElement.geometryRevision !== geometryRevision) {
-      publish({
-        status: "error",
+    const identity: GeometryBufferIdentity = {
+      sourceId,
+      geometryRevision,
+      inputGeometryType: geometry.type,
+      direction,
+      distanceMeters,
+      contextKey,
+    };
+    const getCurrentElementIdentity = () => {
+      const current = currentElementsRef.current.get(sourceId);
+      return current ? {
         sourceId,
-        geometryRevision,
-        distanceMeters,
+        geometryRevision: current.geometryRevision,
+        inputGeometryType: current.geometryType,
+      } : null;
+    };
+
+    if (!geometryBufferDirectionIsSupported(geometry.type, direction)) {
+      clearPreview();
+      publish({
+        ...identity,
+        status: "error",
         warnings: [],
-        message: "El elemento ha cambiado o ya no está disponible. Selecciónalo de nuevo para calcular otra vista previa.",
+        message: "El buffer interior solo está disponible para Polygon y MultiPolygon.",
+      });
+      return;
+    }
+    if (contextKey !== currentContextKeyRef.current
+      || !geometryBufferIdentityIsCurrent(identity, identity, getCurrentElementIdentity(), currentContextKeyRef.current)) {
+      clearPreview();
+      publish({
+        ...identity,
+        status: "error",
+        warnings: [],
+        message: "El elemento o el contexto han cambiado. Selecciona de nuevo la geometría antes de calcular.",
       });
       return;
     }
@@ -122,25 +167,32 @@ export function useGeometryBuffer() {
     previewSource.clear(true);
     const controller = new AbortController();
     activeControllerRef.current = controller;
+    currentIdentityRef.current = identity;
     const token = ++requestTokenRef.current;
-    const requestIsCurrent = () => requestTokenRef.current === token && !controller.signal.aborted;
-    publish({ status: "loading", sourceId, geometryRevision, distanceMeters, warnings: [] });
+    const requestIsCurrent = () => geometryBufferRequestIsCurrent(
+      token,
+      requestTokenRef.current,
+      controller.signal.aborted,
+      identity,
+      currentIdentityRef.current,
+      getCurrentElementIdentity(),
+      currentContextKeyRef.current,
+    );
+    publish({ ...identity, status: "loading", warnings: [] });
 
     try {
       const response = await protectedFetch("/api/geometry/buffer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ geometry, distance_m: distanceMeters }),
+        body: JSON.stringify({ geometry, distance_m: distanceMeters, direction }),
         signal: controller.signal,
       });
       const body = await parseResponse(response);
       if (!requestIsCurrent()) return;
       if (!response.ok || !body) {
         publish({
+          ...identity,
           status: "error",
-          sourceId,
-          geometryRevision,
-          distanceMeters,
           warnings: [],
           message: responseMessage(body as BufferApiError | null, "No se pudo calcular la zona de influencia."),
         });
@@ -149,12 +201,25 @@ export function useGeometryBuffer() {
 
       const result = body as BufferApiResponse;
       const warnings = Array.isArray(result.warnings) ? result.warnings : [];
-      if (!result.geometry || !isSurfaceGeometryType(result.geometry.type)) {
+      const resultState = geometryBufferResultState({
+        resultStatus: result.result_status,
+        geometry: result.geometry,
+        resultGeometryType: result.result_geometry_type,
+      });
+      if (resultState === "empty") {
         publish({
+          ...identity,
+          status: "empty",
+          processingCrs: result.processing_crs,
+          warnings,
+          message: warnings[0] ?? "La reducción interior eliminó toda la superficie.",
+        });
+        return;
+      }
+      if (resultState !== "success" || !result.geometry || !isSurfaceGeometryType(result.geometry.type)) {
+        publish({
+          ...identity,
           status: "error",
-          sourceId,
-          geometryRevision,
-          distanceMeters,
           processingCrs: result.processing_crs,
           warnings,
           message: "El backend devolvió una geometría vacía o no compatible con la incorporación actual.",
@@ -163,21 +228,16 @@ export function useGeometryBuffer() {
       }
 
       // The API payload is validated at runtime above; its generic GeoJSON shape
-      // does not preserve the Polygon/MultiPolygon discriminator through `json()`.
+      // does not preserve the Polygon/MultiPolygon discriminator through json().
       const surfaceGeometry = result.geometry as GeoJSONSurfaceGeometry;
-
-      const currentSource = currentElementsRef.current.get(sourceId);
-      if (!currentSource || currentSource.geometryRevision !== geometryRevision) return;
       const projectedGeometry = geoJsonFormat.readGeometry(surfaceGeometry, {
         dataProjection: "EPSG:4326",
         featureProjection: "EPSG:3857",
       });
       if (!(projectedGeometry instanceof Polygon) && !(projectedGeometry instanceof MultiPolygon)) {
         publish({
+          ...identity,
           status: "error",
-          sourceId,
-          geometryRevision,
-          distanceMeters,
           processingCrs: result.processing_crs,
           warnings,
           message: "El backend devolvió una geometría de superficie que no se puede mostrar en el mapa.",
@@ -186,34 +246,43 @@ export function useGeometryBuffer() {
       }
       if (projectedGeometry.getType() !== surfaceGeometry.type || projectedGeometry.getCoordinates().length === 0) {
         publish({
+          ...identity,
           status: "error",
-          sourceId,
-          geometryRevision,
-          distanceMeters,
           processingCrs: result.processing_crs,
           warnings,
           message: "El backend devolvió una geometría de superficie vacía o incompatible.",
         });
         return;
       }
+      const info = getGeometryInfo(projectedGeometry, "EPSG:3857");
+      if (info?.kind !== "Area") {
+        publish({
+          ...identity,
+          status: "error",
+          processingCrs: result.processing_crs,
+          warnings,
+          message: "No se pudieron calcular las métricas de la superficie resultante.",
+        });
+        return;
+      }
+      if (!requestIsCurrent()) return;
 
       previewSource.addFeature(new Feature<Geometry>({ geometry: projectedGeometry }));
       publish({
+        ...identity,
         status: "preview",
-        sourceId,
-        geometryRevision,
-        distanceMeters,
         geometry: surfaceGeometry,
+        resultAreaSquareMeters: info.area,
+        resultPerimeterMeters: info.perimeter,
+        resultPolygonCount: info.polygonCount,
         processingCrs: result.processing_crs,
         warnings,
       });
     } catch (error) {
       if (controller.signal.aborted) return;
       publish({
+        ...identity,
         status: "error",
-        sourceId,
-        geometryRevision,
-        distanceMeters,
         warnings: [],
         message: error instanceof Error && error.name === "AbortError"
           ? "La vista previa se canceló."
@@ -222,14 +291,18 @@ export function useGeometryBuffer() {
     } finally {
       if (activeControllerRef.current === controller) activeControllerRef.current = null;
     }
-  }, [previewSource, publish]);
+  }, [clearPreview, previewSource, publish]);
 
-  const getConfirmableSurfaceGeometry = useCallback((sourceId: string, geometryRevision: number): GeoJSONSurfaceGeometry | null => {
+  const getConfirmableSurfaceGeometry = useCallback((identity: GeometryBufferIdentity): GeoJSONSurfaceGeometry | null => {
     const current = bufferStateRef.current;
-    const sourceElement = currentElementsRef.current.get(sourceId);
-    if (current?.status !== "preview" || current.sourceId !== sourceId
-      || current.geometryRevision !== geometryRevision || !current.geometry
-      || !sourceElement || sourceElement.geometryRevision !== geometryRevision) return null;
+    const sourceElement = currentElementsRef.current.get(identity.sourceId);
+    const elementIdentity = sourceElement ? {
+      sourceId: identity.sourceId,
+      geometryRevision: sourceElement.geometryRevision,
+      inputGeometryType: sourceElement.geometryType,
+    } : null;
+    if (current?.status !== "preview" || !current.geometry
+      || !geometryBufferIdentityIsCurrent(identity, current, elementIdentity, currentContextKeyRef.current)) return null;
     return current.geometry;
   }, []);
 

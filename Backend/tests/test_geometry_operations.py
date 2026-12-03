@@ -11,6 +11,7 @@ from osgeo import ogr, osr
 
 from app.geometry_operations import (
     MAX_BUFFER_INPUT_VERTICES,
+    MAX_BUFFER_DISTANCE_M,
     MAX_GEOMETRY_VERTICES,
     MAX_OVERLAY_INPUT_VERTICES,
     GeometryOperationError,
@@ -18,7 +19,7 @@ from app.geometry_operations import (
     create_multiple_overlay,
     create_overlay,
 )
-from app.geojson_validation import validate_geojson_geometry
+from app.geojson_validation import GeoJSONValidationError, validate_geojson_geometry
 from terrain_request import selected_tiles, validate_bbox_values
 
 
@@ -55,16 +56,28 @@ def regular_polygon(vertex_count: int, center: tuple[float, float] = (-3.7, 40.4
     return polygon(ring)
 
 
-def projected_area(geojson: dict) -> float:
+def projected_area(geojson: dict, target_epsg: int = 3857) -> float:
     geometry = ogr.CreateGeometryFromJson(json.dumps(geojson))
     geographic = osr.SpatialReference()
     projected = osr.SpatialReference()
     geographic.ImportFromEPSG(4326)
-    projected.ImportFromEPSG(3857)
+    projected.ImportFromEPSG(target_epsg)
     geographic.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     projected.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
     geometry.Transform(osr.CoordinateTransformation(geographic, projected))
     return geometry.GetArea()
+
+
+def projected_geometry(geojson: dict, target_epsg: int) -> ogr.Geometry:
+    geometry = ogr.CreateGeometryFromJson(json.dumps(geojson))
+    geographic = osr.SpatialReference()
+    projected = osr.SpatialReference()
+    geographic.ImportFromEPSG(4326)
+    projected.ImportFromEPSG(target_epsg)
+    geographic.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    projected.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    geometry.Transform(osr.CoordinateTransformation(geographic, projected))
+    return geometry
 
 
 class GeometryOperationTests(unittest.TestCase):
@@ -215,12 +228,145 @@ class GeometryOperationTests(unittest.TestCase):
         result = create_buffer({"type": "Point", "coordinates": [-3.7, 40.4]}, 1000)
         self.assertEqual(result["processing_crs"], "EPSG:32630")
         self.assertEqual(result["result_geometry_type"], "Polygon")
+        self.assertEqual(result["direction"], "outward")
+        self.assertEqual(result["result_status"], "success")
         with self.assertRaisesRegex(GeometryOperationError, "extensión máxima"):
             create_buffer(rectangle(-5, 40, 0, 41), 1000)
         with self.assertRaisesRegex(GeometryOperationError, "distancia máxima"):
             create_buffer({"type": "Point", "coordinates": [-3.7, 40.4]}, 50_001)
         with self.assertRaisesRegex(GeometryOperationError, "extensión procesada"):
             create_buffer(rectangle(0, 0, 4, 0.5), 50_000)
+
+    def test_outward_buffer_supports_all_existing_types_and_preserves_sources(self) -> None:
+        geometries = (
+            {"type": "Point", "coordinates": [-3.7, 40.4]},
+            {"type": "LineString", "coordinates": [[-3.71, 40.4], [-3.69, 40.4]]},
+            rectangle(-3.71, 40.39, -3.69, 40.41),
+            multipolygon(rectangle(-3.71, 40.39, -3.705, 40.395), rectangle(-3.695, 40.405, -3.69, 40.41)),
+        )
+        for geometry in geometries:
+            with self.subTest(geometry_type=geometry["type"]):
+                original = json.loads(json.dumps(geometry))
+                legacy = create_buffer(geometry, 100)
+                explicit = create_buffer(geometry, 100, "outward")
+                self.assertEqual(geometry, original)
+                self.assertEqual(legacy["geometry"], explicit["geometry"])
+                self.assertEqual(legacy["direction"], "outward")
+                self.assertEqual(legacy["result_status"], "success")
+                self.assertIn(legacy["result_geometry_type"], {"Polygon", "MultiPolygon"})
+                target_epsg = int(legacy["processing_crs"].split(":")[1])
+                source_area = projected_area(geometry, target_epsg) if geometry["type"] in {"Polygon", "MultiPolygon"} else 0
+                output_area = projected_area(legacy["geometry"], target_epsg)
+                self.assertGreater(output_area, source_area)
+                self.assertTrue(projected_geometry(geometry, target_epsg).Difference(
+                    projected_geometry(legacy["geometry"], target_epsg),
+                ).IsEmpty())
+
+    def test_inward_buffer_reduces_surface_in_its_local_metric_crs(self) -> None:
+        source = rectangle(-3.71, 40.39, -3.69, 40.41)
+        original = json.loads(json.dumps(source))
+        result = create_buffer(source, 100, "inward")
+        self.assertEqual(source, original)
+        self.assertEqual(result["direction"], "inward")
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["result_geometry_type"], "Polygon")
+        target_epsg = int(result["processing_crs"].split(":")[1])
+        source_area = projected_area(source, target_epsg)
+        output_area = projected_area(result["geometry"], target_epsg)
+        self.assertGreater(output_area, 0)
+        self.assertLess(output_area, source_area)
+        self.assertTrue(projected_geometry(result["geometry"], target_epsg).Difference(
+            projected_geometry(source, target_epsg),
+        ).IsEmpty())
+
+    def test_inward_buffer_expands_holes_without_repairing_geometry(self) -> None:
+        outer = [[-3.71, 40.39], [-3.69, 40.39], [-3.69, 40.41], [-3.71, 40.41], [-3.71, 40.39]]
+        hole = [[-3.705, 40.395], [-3.705, 40.405], [-3.695, 40.405], [-3.695, 40.395], [-3.705, 40.395]]
+        source = polygon(outer, hole)
+        original = json.loads(json.dumps(source))
+        result = create_buffer(source, 100, "inward")
+        self.assertEqual(source, original)
+        self.assertEqual(result["result_geometry_type"], "Polygon")
+        self.assertEqual(len(result["geometry"]["coordinates"]), 2)
+        target_epsg = int(result["processing_crs"].split(":")[1])
+        initial_hole_area = projected_area({"type": "Polygon", "coordinates": [hole]}, target_epsg)
+        resulting_hole_area = projected_area({"type": "Polygon", "coordinates": [result["geometry"]["coordinates"][1]]}, target_epsg)
+        self.assertGreater(resulting_hole_area, initial_hole_area)
+
+    def test_inward_buffer_can_drop_small_multipolygon_components(self) -> None:
+        large = rectangle(-3.72, 40.39, -3.70, 40.41)
+        small = rectangle(-3.695, 40.399, -3.6948, 40.3992)
+        source = multipolygon(large, small)
+        result = create_buffer(source, 100, "inward")
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["result_geometry_type"], "Polygon")
+        target_epsg = int(result["processing_crs"].split(":")[1])
+        self.assertLess(projected_area(result["geometry"], target_epsg), projected_area(source, target_epsg))
+
+    def test_inward_buffer_can_split_a_surface_across_a_narrow_neck(self) -> None:
+        dumbbell = polygon([
+            [-3.72, 40.40], [-3.70, 40.40], [-3.70, 40.4095], [-3.69, 40.4095],
+            [-3.69, 40.40], [-3.67, 40.40], [-3.67, 40.42], [-3.69, 40.42],
+            [-3.69, 40.4105], [-3.70, 40.4105], [-3.70, 40.42], [-3.72, 40.42],
+            [-3.72, 40.40],
+        ])
+        result = create_buffer(dumbbell, 100, "inward")
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["result_geometry_type"], "MultiPolygon")
+        self.assertEqual(len(result["geometry"]["coordinates"]), 2)
+
+    def test_inward_buffer_reports_empty_surface_without_invalid_geometry(self) -> None:
+        tiny = rectangle(-3.70005, 40.39995, -3.69995, 40.40005)
+        result = create_buffer(tiny, 100, "inward")
+        self.assertEqual(result["result_status"], "empty")
+        self.assertEqual(result["direction"], "inward")
+        self.assertIsNone(result["geometry"])
+        self.assertIsNone(result["result_geometry_type"])
+        self.assertIn("eliminó toda la superficie", result["warnings"][0])
+
+    def test_inward_buffer_rejects_points_and_lines(self) -> None:
+        for geometry in (
+            {"type": "Point", "coordinates": [-3.7, 40.4]},
+            {"type": "LineString", "coordinates": [[-3.71, 40.4], [-3.69, 40.4]]},
+        ):
+            with self.subTest(geometry_type=geometry["type"]):
+                with self.assertRaisesRegex(GeometryOperationError, "solo admite geometrías Polygon y MultiPolygon"):
+                    create_buffer(geometry, 100, "inward")
+
+    def test_inward_buffer_preserves_input_and_output_geographic_limits(self) -> None:
+        with self.assertRaisesRegex(GeometryOperationError, "extensión máxima"):
+            create_buffer(rectangle(-5, 40, 0, 41), 100, "inward")
+        with self.assertRaisesRegex(GeometryOperationError, "latitudes polares"):
+            create_buffer(rectangle(-1, 84, 1, 84.5), 100, "inward")
+        crossing = polygon([[179.8, 10], [-179.8, 10], [-179.8, 10.1], [179.8, 10.1], [179.8, 10]])
+        with self.assertRaisesRegex(GeometryOperationError, "antimeridiano"):
+            create_buffer(crossing, 100, "inward")
+
+    def test_buffer_rejects_invalid_direction_distance_and_geometry(self) -> None:
+        point = {"type": "Point", "coordinates": [-3.7, 40.4]}
+        for distance in (0, -1, float("nan"), float("inf"), MAX_BUFFER_DISTANCE_M + 1):
+            with self.subTest(distance=distance):
+                with self.assertRaises(GeometryOperationError):
+                    create_buffer(point, distance)
+        with self.assertRaisesRegex(GeometryOperationError, "dirección del buffer"):
+            create_buffer(point, 100, "sideways")
+        invalid = polygon([[0, 0], [2, 2], [0, 2], [2, 0], [0, 0]])
+        with self.assertRaisesRegex(GeometryOperationError, "Geometría inválida"):
+            create_buffer(invalid, 100, "inward")
+
+    def test_buffer_rejects_generated_results_over_persistence_limits(self) -> None:
+        point = {"type": "Point", "coordinates": [-3.7, 40.4]}
+        with mock.patch("app.geometry_operations.MAX_PERSISTED_GEOMETRY_VERTICES", 4):
+            with self.assertRaisesRegex(GeometryOperationError, "resultado del buffer supera el límite de persistencia"):
+                create_buffer(point, 100)
+
+        source = rectangle(-3.71, 40.39, -3.69, 40.41)
+        with mock.patch(
+            "app.geometry_operations.validate_geojson_geometry",
+            side_effect=(source, GeoJSONValidationError("geometry exceeds the size limit")),
+        ):
+            with self.assertRaisesRegex(GeometryOperationError, "GeoJSON resultante del buffer supera el límite de persistencia"):
+                create_buffer(source, 100)
 
     def test_buffer_vertex_limit_is_10k_and_exact_boundary_is_supported(self) -> None:
         at_limit = regular_polygon(MAX_BUFFER_INPUT_VERTICES)

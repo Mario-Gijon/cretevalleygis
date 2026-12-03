@@ -30,7 +30,15 @@
   gap: 6px;
 }
 
+.geometry-buffer-direction-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 152px;
+  align-items: center;
+  gap: 6px;
+}
+
 .geometry-buffer-distance-row label,
+.geometry-buffer-direction-row label,
 .geometry-buffer-name-label {
   color: var(--muted);
   font-size: 9px;
@@ -38,6 +46,7 @@
 
 .geometry-buffer-distance-row input,
 .geometry-buffer-distance-row select,
+.geometry-buffer-direction-row select,
 .geometry-buffer-name {
   width: 100%;
   min-width: 0;
@@ -53,6 +62,7 @@
 
 .geometry-buffer-distance-row input:focus-visible,
 .geometry-buffer-distance-row select:focus-visible,
+.geometry-buffer-direction-row select:focus-visible,
 .geometry-buffer-name:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--cv-teal) 60%, transparent);
   outline-offset: 1px;
@@ -79,12 +89,43 @@
 }
 
 .geometry-buffer-preview-summary {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 10px;
+  display: grid;
+  gap: 5px;
   color: var(--cv-blue);
   font-size: 9px;
   font-weight: 600;
+}
+
+.geometry-buffer-description {
+  margin: -2px 0 0;
+  color: var(--muted);
+  font-size: 9px;
+  line-height: 1.35;
+}
+
+.geometry-buffer-preview-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 10px;
+  margin: 0;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.geometry-buffer-preview-metrics div {
+  min-width: 0;
+}
+
+.geometry-buffer-preview-metrics dt {
+  color: var(--muted);
+  font-size: 8px;
+  font-weight: 500;
+}
+
+.geometry-buffer-preview-metrics dd {
+  margin: 1px 0 0;
+  overflow-wrap: anywhere;
+  font-size: 9px;
 }
 
 .app-shell[data-theme="dark"] .geometry-buffer-preview-summary {
@@ -114,5 +155,9 @@
 
   .geometry-buffer-actions button {
     min-height: 36px;
+  }
+
+  .geometry-buffer-direction-row {
+    grid-template-columns: minmax(0, 1fr) 120px;
   }
 }
