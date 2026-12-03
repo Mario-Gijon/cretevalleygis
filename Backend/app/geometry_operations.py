@@ -539,6 +539,7 @@ def _serialize_overlay_result(
     overlay_reference: osr.SpatialReference,
     *,
     result_vertex_limit: int = MAX_OVERLAY_RESULT_VERTICES,
+    preserve_multipolygon_container: bool = False,
 ) -> dict[str, Any]:
     surfaces, lower_dimension_count = _surface_components(result_projected)
     warnings: list[str] = []
@@ -563,8 +564,12 @@ def _serialize_overlay_result(
             raise GeometryOperationError("La unión no produjo una superficie válida.")
         return _empty_overlay_result(operation, warning)
 
-    result_surface_projected = surfaces[0] if len(surfaces) == 1 else ogr.Geometry(ogr.wkbMultiPolygon)
-    if len(surfaces) > 1:
+    result_surface_projected = (
+        surfaces[0]
+        if len(surfaces) == 1 and not preserve_multipolygon_container
+        else ogr.Geometry(ogr.wkbMultiPolygon)
+    )
+    if len(surfaces) > 1 or preserve_multipolygon_container:
         for surface in surfaces:
             if result_surface_projected.AddGeometry(surface) != ogr.OGRERR_NONE:
                 raise GeometryOperationError("No se pudieron conservar todos los componentes superficiales del resultado.")
@@ -777,6 +782,19 @@ def create_topology_preserving_simplification(
         raise GeometryEngineUnavailable("GEOS no devolvió un resultado para la simplificación topológica.")
     if simplified.IsEmpty():
         raise GeometryOperationError("La simplificación produjo una superficie vacía.")
+    simplified_type = simplified.GetGeometryName().upper()
+    if (
+        input_geometry_type == "MULTIPOLYGON"
+        and original_component_count == 1
+        and simplified_type == "POLYGON"
+    ):
+        # Some GDAL/GEOS builds collapse a one-member MultiPolygon to Polygon.
+        # Rewrap the unchanged Polygon so the input GeoJSON type is preserved.
+        multipolygon_result = ogr.Geometry(ogr.wkbMultiPolygon)
+        if multipolygon_result.AddGeometry(simplified) != ogr.OGRERR_NONE:
+            raise GeometryOperationError("No se pudo conservar el contenedor MultiPolygon simplificado.")
+        multipolygon_result.AssignSpatialReference(processing_reference)
+        simplified = multipolygon_result
     if simplified.GetGeometryName().upper() != input_geometry_type:
         raise GeometryOperationError("La simplificación no conservó el tipo de geometría superficial original.")
     simplified_components = _polygon_components(simplified)
@@ -801,6 +819,7 @@ def create_topology_preserving_simplification(
         simplified,
         processing_reference,
         result_vertex_limit=MAX_SIMPLIFY_RESULT_VERTICES,
+        preserve_multipolygon_container=input_geometry_type == "MULTIPOLYGON",
     )
     if response["result_status"] != "success" or not response.get("geometry"):
         raise GeometryOperationError("La simplificación no produjo una superficie compatible.")

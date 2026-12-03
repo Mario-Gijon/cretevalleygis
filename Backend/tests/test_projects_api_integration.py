@@ -381,6 +381,72 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200, buffered)
         self.assertEqual(buffered["result_status"], "success")
 
+    def test_single_component_multipolygon_simplification_contract_and_reuse(self) -> None:
+        outer = [
+            [12.0 + 0.1 * math.cos(2 * math.pi * index / 120), 48.0 + 0.1 * math.sin(2 * math.pi * index / 120)]
+            for index in range(120)
+        ]
+        hole = [
+            [12.0 + 0.025 * math.cos(2 * math.pi * index / 48), 48.0 + 0.025 * math.sin(2 * math.pi * index / 48)]
+            for index in range(48)
+        ]
+        source = {"type": "MultiPolygon", "coordinates": [[outer + [outer[0]], hole + [hole[0]]]]}
+        source_path, _, _ = self.create_geometry("single-component multipolygon source", source)
+
+        status, _, result = http_request(
+            "POST", "/api/geometry/simplify", {"geometry": source, "tolerance_m": 500}
+        )
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["result_geometry_type"], "MultiPolygon")
+        self.assertEqual(result["geometry"]["type"], "MultiPolygon")
+        self.assertEqual(len(result["geometry"]["coordinates"]), 1)
+        self.assertEqual(len(result["geometry"]["coordinates"][0]), 2)
+        self.assertEqual(result["input_vertex_count"], len(outer) + 1 + len(hole) + 1)
+        result_vertex_count = sum(len(ring) for ring in result["geometry"]["coordinates"][0])
+        self.assertEqual(result["result_vertex_count"], result_vertex_count)
+        self.assertLess(result_vertex_count, result["input_vertex_count"])
+
+        result_path, _, saved_result = self.create_geometry(
+            "single-component multipolygon simplified", result["geometry"]
+        )
+        status, _, reloaded_source = http_request("GET", source_path)
+        self.assertEqual(status, 200, reloaded_source)
+        self.assertEqual(reloaded_source["geometry"], source)
+        status, _, reloaded_result = http_request("GET", result_path)
+        self.assertEqual(status, 200, reloaded_result)
+        self.assertEqual(reloaded_result["geometry"], saved_result["geometry"])
+        self.assertEqual(reloaded_result["geometry"]["type"], "MultiPolygon")
+
+        additional = {
+            "type": "Polygon",
+            "coordinates": [[[12.2, 47.9], [12.3, 47.9], [12.3, 48.0], [12.2, 48.0], [12.2, 47.9]]],
+        }
+        status, _, reused = http_request(
+            "POST", "/api/geometry/overlay/multiple",
+            {"operation": "union", "geometries": [reloaded_result["geometry"], additional]},
+        )
+        self.assertEqual(status, 200, reused)
+        self.assertEqual(reused["result_status"], "success")
+        self.assertEqual(reused["result_geometry_type"], "MultiPolygon")
+        self.assertEqual(reused["geometry"]["type"], "MultiPolygon")
+        self.assertEqual(
+            set(reused),
+            {"operation", "geometry", "result_geometry_type", "result_status", "processing_crs", "warnings"},
+        )
+
+        status, _, reused = http_request(
+            "POST", "/api/geometry/overlay",
+            {"operation": "union", "geometry_a": reloaded_result["geometry"], "geometry_b": additional},
+        )
+        self.assertEqual(status, 200, reused)
+        self.assertEqual(reused["result_geometry_type"], "MultiPolygon")
+        self.assertEqual(reused["geometry"]["type"], "MultiPolygon")
+        self.assertEqual(
+            set(reused),
+            {"operation", "geometry", "result_geometry_type", "result_status", "processing_crs", "warnings"},
+        )
+
     def test_large_overlay_result_can_be_persisted_loaded_and_reused(self) -> None:
         area_a = {
             "type": "Polygon",

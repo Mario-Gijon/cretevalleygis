@@ -67,6 +67,12 @@ def regular_polygon(vertex_count: int, center: tuple[float, float] = (-3.7, 40.4
     return polygon(ring)
 
 
+def single_component_multipolygon_with_hole() -> dict:
+    outer = regular_polygon(121, center=(12.0, 48.0), radius=0.1)["coordinates"][0]
+    hole = regular_polygon(61, center=(12.0, 48.0), radius=0.025)["coordinates"][0]
+    return multipolygon(polygon(outer, hole))
+
+
 def projected_area(geojson: dict, target_epsg: int = 3857) -> float:
     geometry = ogr.CreateGeometryFromJson(json.dumps(geojson))
     geographic = osr.SpatialReference()
@@ -149,6 +155,15 @@ class GeometryOperationTests(unittest.TestCase):
 
     def test_small_areas_keep_previous_overlay_behavior(self) -> None:
         self.assert_overlay_areas(rectangle(-3.71, 40.40, -3.69, 40.42), rectangle(-3.70, 40.41, -3.68, 40.43))
+
+    def test_existing_overlay_response_contract_is_unchanged(self) -> None:
+        first = rectangle(-3.71, 40.40, -3.69, 40.42)
+        second = rectangle(-3.70, 40.41, -3.68, 40.43)
+        expected_keys = {"operation", "geometry", "result_geometry_type", "result_status", "processing_crs", "warnings"}
+        for result in (self.overlay("union", first, second), self.multiple("union", first, second)):
+            self.assertEqual(set(result), expected_keys)
+            self.assertEqual(result["result_geometry_type"], "Polygon")
+            self.assertEqual(result["geometry"]["type"], "Polygon")
 
     def test_central_spain_areas_can_have_a_joint_extent_over_four_degrees(self) -> None:
         # Approx. 56,000 km² and 37,000 km² around central Spain; together they span 6°.
@@ -691,6 +706,58 @@ class GeometryOperationTests(unittest.TestCase):
         self.assertEqual(result["input_vertex_count"], result["result_vertex_count"])
         self.assertTrue(any("no redujo" in warning for warning in result["warnings"]))
 
+    def test_simplification_preserves_single_component_multipolygon_type_holes_vertices_and_source(self) -> None:
+        source = single_component_multipolygon_with_hole()
+        original = json.loads(json.dumps(source))
+        expected_input_vertices = sum(
+            len(ring)
+            for polygon_coordinates in source["coordinates"]
+            for ring in polygon_coordinates
+        )
+
+        raw_engine_result = projected_geometry(source, 3857).SimplifyPreserveTopology(500)
+        self.assertIn(raw_engine_result.GetGeometryName().upper(), {"POLYGON", "MULTIPOLYGON"})
+        raw_result_wgs84 = raw_engine_result.Clone()
+        web_mercator = osr.SpatialReference()
+        geographic = osr.SpatialReference()
+        web_mercator.ImportFromEPSG(3857)
+        geographic.ImportFromEPSG(4326)
+        web_mercator.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        geographic.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        raw_result_wgs84.Transform(osr.CoordinateTransformation(web_mercator, geographic))
+        raw_polygon_coordinates = json.loads(raw_result_wgs84.ExportToJson())["coordinates"]
+
+        result = create_topology_preserving_simplification(source, 500)
+        self.assertEqual(source, original)
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["result_geometry_type"], "MultiPolygon")
+        self.assertEqual(result["geometry"]["type"], "MultiPolygon")
+        self.assertEqual(len(result["geometry"]["coordinates"]), 1)
+        self.assertEqual(result["geometry"]["coordinates"][0], raw_polygon_coordinates)
+        self.assertEqual(result["input_vertex_count"], expected_input_vertices)
+        expected_result_vertices = sum(
+            len(ring)
+            for polygon_coordinates in result["geometry"]["coordinates"]
+            for ring in polygon_coordinates
+        )
+        self.assertEqual(result["result_vertex_count"], expected_result_vertices)
+        self.assertLess(result["result_vertex_count"], result["input_vertex_count"])
+
+        projected_result = projected_geometry(result["geometry"], 3857)
+        self.assertTrue(projected_result.IsValid())
+        self.assertEqual(projected_result.GetGeometryCount(), 1)
+        self.assertEqual(projected_result.GetGeometryRef(0).GetGeometryCount() - 1, 1)
+
+    def test_single_component_multipolygon_without_reduction_keeps_geojson_type(self) -> None:
+        source = multipolygon(rectangle(-3.71, 40.39, -3.69, 40.41))
+        result = create_topology_preserving_simplification(source, 1)
+
+        self.assertEqual(result["geometry"]["type"], "MultiPolygon")
+        self.assertEqual(result["result_geometry_type"], "MultiPolygon")
+        self.assertEqual(result["input_vertex_count"], 5)
+        self.assertEqual(result["result_vertex_count"], 5)
+        self.assertTrue(any("no redujo" in warning for warning in result["warnings"]))
+
     def test_simplification_preserves_concavity_holes_components_and_hole_membership(self) -> None:
         concave = polygon([
             [-3.8, 40.3], [-3.6, 40.3], [-3.6, 40.5], [-3.7, 40.39], [-3.8, 40.5], [-3.8, 40.3],
@@ -707,7 +774,10 @@ class GeometryOperationTests(unittest.TestCase):
         source = multipolygon(first, second)
         result = create_topology_preserving_simplification(source, 100)
         self.assertEqual(result["geometry"]["type"], "MultiPolygon")
+        self.assertEqual(result["result_geometry_type"], "MultiPolygon")
         self.assertEqual(len(result["geometry"]["coordinates"]), 2)
+        self.assertEqual(result["input_vertex_count"], 15)
+        self.assertEqual(result["result_vertex_count"], 15)
         result_geometry = ogr.CreateGeometryFromJson(json.dumps(result["geometry"]))
         self.assertEqual([result_geometry.GetGeometryRef(i).GetGeometryCount() - 1 for i in range(2)], [1, 0])
         self.assertTrue(result_geometry.IsValid())
