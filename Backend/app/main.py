@@ -586,11 +586,11 @@ async def request_validation_handler(request: Request, error: RequestValidationE
                             "por extensión, teselas o píxeles."
                         )
                     },
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 )
         return JSONResponse(
             {"detail": "Request body or parameters are invalid for this GIS operation."},
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         )
     return await request_validation_exception_handler(request, error)
 

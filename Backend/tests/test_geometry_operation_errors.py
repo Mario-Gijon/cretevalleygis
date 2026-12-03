@@ -57,6 +57,20 @@ class GeometryOperationErrorResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 422)
         self.assertEqual(body["detail"], "Request body or parameters are invalid for this GIS operation.")
 
+    async def test_terrain_endpoint_reports_raster_pixel_caps_separately(self) -> None:
+        error = RequestValidationError([{
+            "loc": ("body", "geometry"),
+            "type": "value_error",
+            "msg": "Value error, projected raster exceeds pixel limit",
+            "input": {"type": "Polygon"},
+            "ctx": {"error": ValueError("projected raster at 100 m would contain 31 million pixels")},
+        }])
+        response = await request_validation_handler(request("/api/terrain/jobs"), error)
+        body = json.loads(response.body)
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("geometría vectorial puede guardarse", body["detail"])
+        self.assertIn("límites del análisis de terreno", body["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()
