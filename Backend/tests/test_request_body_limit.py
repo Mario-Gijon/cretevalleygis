@@ -81,6 +81,29 @@ class RequestBodyLimitTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(called)
         self.assertEqual(sent[0]["status"], 413)
 
+    async def test_rejects_oversized_simplification_before_route(self) -> None:
+        called = False
+        sent = []
+
+        async def app(scope, receive, send):
+            nonlocal called
+            called = True
+
+        async def receive():
+            return {"type": "http.request", "body": b"12", "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        middleware = ApiRequestBodyLimit(app, maximum_bytes=1)
+        await middleware(
+            {"type": "http", "path": "/api/geometry/simplify", "method": "POST", "headers": []},
+            receive,
+            send,
+        )
+        self.assertFalse(called)
+        self.assertEqual(sent[0]["status"], 413)
+
     async def test_does_not_limit_get_or_non_api_qgis_requests(self) -> None:
         calls = []
 

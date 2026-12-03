@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+import math
 import os
 import unittest
 from urllib.error import HTTPError, URLError
@@ -298,6 +299,68 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
         status, _, reloaded_result = http_request("GET", result_path)
         self.assertEqual(status, 200, reloaded_result)
         self.assertEqual(reloaded_result["geometry"], saved_result["geometry"])
+
+    def test_simplification_api_security_validation_persistence_and_reuse(self) -> None:
+        ring = [
+            [-3.7 + 0.1 * math.cos(2 * math.pi * index / 120), 40.4 + 0.1 * math.sin(2 * math.pi * index / 120)]
+            for index in range(120)
+        ]
+        source = {"type": "Polygon", "coordinates": [ring + [ring[0]] ]}
+        source_path, _, _ = self.create_geometry("simplification source", source)
+        status, _, result = http_request(
+            "POST", "/api/geometry/simplify", {"geometry": source, "tolerance_m": 250}
+        )
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["operation"], "simplify")
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["processing_crs"], "EPSG:3857")
+        self.assertEqual(result["tolerance_m"], 250)
+        self.assertLess(result["result_vertex_count"], result["input_vertex_count"])
+        self.assertIn(result["result_geometry_type"], {"Polygon", "MultiPolygon"})
+
+        for invalid in (
+            {"geometry": source, "tolerance_m": 0},
+            {"geometry": source, "tolerance_m": -1},
+            {"geometry": source, "tolerance_m": True},
+            {"geometry": source, "tolerance_m": "100"},
+            {"geometry": source, "tolerance_m": 50_001},
+            {"geometry": source, "tolerance_m": 100, "extra": "forbidden"},
+            {"geometry": {"type": "Point", "coordinates": [0, 0]}, "tolerance_m": 100},
+        ):
+            status, _, error = http_request("POST", "/api/geometry/simplify", invalid)
+            self.assertEqual(status, 422, error)
+            self.assertNotIn("coordinates", json.dumps(error))
+
+        status, _, unauthenticated = http_request(
+            "POST", "/api/geometry/simplify", {"geometry": source, "tolerance_m": 100}, headers={"Cookie": ""}
+        )
+        self.assertEqual(status, 401, unauthenticated)
+        status, _, wrong_origin = http_request(
+            "POST", "/api/geometry/simplify", {"geometry": source, "tolerance_m": 100},
+            headers={"Origin": "https://invalid.example"},
+        )
+        self.assertEqual(status, 403, wrong_origin)
+        status, _, too_large = http_request(
+            "POST", "/api/geometry/simplify",
+            headers={"Content-Type": "application/json", "Content-Length": str(8 * 1024 * 1024 + 1)},
+        )
+        self.assertEqual(status, 413, too_large)
+
+        result_path, _, saved_result = self.create_geometry("simplified area", result["geometry"])
+        status, _, reloaded_source = http_request("GET", source_path)
+        self.assertEqual(status, 200, reloaded_source)
+        self.assertEqual(reloaded_source["geometry"], source)
+        status, _, reloaded_result = http_request("GET", result_path)
+        self.assertEqual(status, 200, reloaded_result)
+        self.assertEqual(reloaded_result["geometry"], saved_result["geometry"])
+
+        additional = {"type": "Polygon", "coordinates": [[[-3.4, 40.3], [-3.3, 40.3], [-3.3, 40.4], [-3.4, 40.4], [-3.4, 40.3]]]}
+        status, _, reused = http_request(
+            "POST", "/api/geometry/overlay/multiple",
+            {"operation": "union", "geometries": [reloaded_result["geometry"], additional]},
+        )
+        self.assertEqual(status, 200, reused)
+        self.assertEqual(reused["result_status"], "success")
         self.assertEqual(reloaded_result["geometry"]["type"], "Polygon")
 
         adjacent_area = {

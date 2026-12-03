@@ -29,6 +29,9 @@ MAX_OVERLAY_INTERMEDIATE_VERTICES = MAX_OVERLAY_INPUT_VERTICES
 MAX_CONVEX_HULL_GEOMETRIES = 20
 MAX_CONVEX_HULL_INPUT_VERTICES = 100_000
 MAX_CONVEX_HULL_RESULT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
+MAX_SIMPLIFY_TOLERANCE_M = 50_000.0
+MAX_SIMPLIFY_INPUT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
+MAX_SIMPLIFY_RESULT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
 BUFFER_QUADRANT_SEGMENTS = 32
 MIN_BUFFER_SUPPORTED_LATITUDE = -80.0
 MAX_BUFFER_SUPPORTED_LATITUDE = 84.0
@@ -184,6 +187,7 @@ def _validate_output_geometry(
     result_label = {
         "El buffer": "El resultado del buffer",
         "La envolvente convexa": "El resultado de la envolvente convexa",
+        "La simplificación": "El resultado de la simplificación",
     }.get(operation_label, "El resultado de la operación geométrica")
     if geometry.IsEmpty():
         raise GeometryOperationError(f"{operation_label} no produjo una geometría.")
@@ -706,3 +710,111 @@ def create_convex_hull(geometries_json: list[dict[str, Any]]) -> dict[str, Any]:
         overlay_reference,
         result_vertex_limit=MAX_CONVEX_HULL_RESULT_VERTICES,
     )
+
+
+def _polygon_components(geometry: ogr.Geometry) -> list[ogr.Geometry]:
+    geometry_type = geometry.GetGeometryName().upper()
+    if geometry_type == "POLYGON":
+        return [geometry]
+    if geometry_type == "MULTIPOLYGON":
+        return [geometry.GetGeometryRef(index) for index in range(geometry.GetGeometryCount())]
+    raise GeometryOperationError("La simplificación solo admite Polygon y MultiPolygon.")
+
+
+def _component_hole_counts(geometry: ogr.Geometry) -> list[int]:
+    return [max(0, component.GetGeometryCount() - 1) for component in _polygon_components(geometry)]
+
+
+def _simplify_preserving_topology(geometry: ogr.Geometry, tolerance_m: float) -> ogr.Geometry:
+    return geometry.SimplifyPreserveTopology(tolerance_m)
+
+
+def create_topology_preserving_simplification(
+    geojson_geometry: dict[str, Any],
+    tolerance_m: float,
+) -> dict[str, Any]:
+    """Simplify one polygonal geometry in the map's Web Mercator plane."""
+    if isinstance(tolerance_m, bool) or not isinstance(tolerance_m, (int, float)):
+        raise GeometryOperationError("La tolerancia debe ser un número expresado en metros proyectados.")
+    if not math.isfinite(tolerance_m) or tolerance_m <= 0.0:
+        raise GeometryOperationError("La tolerancia debe ser mayor que cero y finita.")
+    if tolerance_m > MAX_SIMPLIFY_TOLERANCE_M:
+        raise GeometryOperationError(
+            f"La tolerancia máxima es {MAX_SIMPLIFY_TOLERANCE_M / 1000:g} km proyectados."
+        )
+
+    original, _ = _load_and_validate_geometry(
+        geojson_geometry,
+        max_input_vertices=MAX_SIMPLIFY_INPUT_VERTICES,
+    )
+    input_geometry_type = original.GetGeometryName().upper()
+    if input_geometry_type not in {"POLYGON", "MULTIPOLYGON"}:
+        raise GeometryOperationError("La simplificación solo admite geometrías Polygon y MultiPolygon.")
+    input_vertex_count = _count_vertices(original)
+    original_component_count = len(_polygon_components(original))
+    original_hole_counts = _component_hole_counts(original)
+
+    processing_reference = _web_mercator_spatial_reference()
+    try:
+        to_processing = osr.CoordinateTransformation(_wgs84_spatial_reference(), processing_reference)
+        projected = original.Clone()
+        projected.Transform(to_processing)
+    except (RuntimeError, ValueError) as error:
+        raise GeometryOperationError("No se pudo proyectar la geometría a EPSG:3857.") from error
+
+    if projected is None or projected.IsEmpty() or not projected.IsValid():
+        raise GeometryOperationError("Geometría inválida: la superficie no es válida en EPSG:3857.")
+
+    try:
+        simplified = _simplify_preserving_topology(projected, float(tolerance_m))
+    except AttributeError as error:
+        raise GeometryEngineUnavailable(
+            "La instalación de GDAL/OGR no expone la simplificación topológica GEOS."
+        ) from error
+    except RuntimeError as error:
+        _raise_geos_operation_error(error, "GEOS no pudo simplificar la geometría con preservación topológica.")
+    if simplified is None:
+        raise GeometryEngineUnavailable("GEOS no devolvió un resultado para la simplificación topológica.")
+    if simplified.IsEmpty():
+        raise GeometryOperationError("La simplificación produjo una superficie vacía.")
+    if simplified.GetGeometryName().upper() != input_geometry_type:
+        raise GeometryOperationError("La simplificación no conservó el tipo de geometría superficial original.")
+    simplified_components = _polygon_components(simplified)
+    if len(simplified_components) != original_component_count:
+        raise GeometryOperationError("La simplificación no conservó todos los componentes poligonales.")
+    if _component_hole_counts(simplified) != original_hole_counts:
+        raise GeometryOperationError("La simplificación no conservó los huecos en sus componentes originales.")
+    if not simplified.IsValid() or not math.isfinite(simplified.GetArea()) or simplified.GetArea() <= 0.0:
+        raise GeometryOperationError("Geometría inválida: el resultado simplificado no es una superficie válida.")
+
+    result_vertex_count = _count_vertices(simplified)
+    if result_vertex_count > input_vertex_count:
+        raise GeometryOperationError("La simplificación aumentó el número de vértices de la geometría.")
+    if result_vertex_count > MAX_SIMPLIFY_RESULT_VERTICES:
+        raise GeometryOperationError(
+            "Complejidad excesiva: el resultado supera el límite de "
+            f"{MAX_SIMPLIFY_RESULT_VERTICES:,} vértices."
+        )
+
+    response = _serialize_overlay_result(
+        "simplify",
+        simplified,
+        processing_reference,
+        result_vertex_limit=MAX_SIMPLIFY_RESULT_VERTICES,
+    )
+    if response["result_status"] != "success" or not response.get("geometry"):
+        raise GeometryOperationError("La simplificación no produjo una superficie compatible.")
+    result_geometry = ogr.CreateGeometryFromJson(json.dumps(response["geometry"], allow_nan=False))
+    if result_geometry is None or result_geometry.GetGeometryName().upper() != input_geometry_type:
+        raise GeometryOperationError("La serialización no conservó el tipo superficial simplificado.")
+    if len(_polygon_components(result_geometry)) != original_component_count:
+        raise GeometryOperationError("La serialización no conservó todos los componentes poligonales.")
+    if _component_hole_counts(result_geometry) != original_hole_counts:
+        raise GeometryOperationError("La serialización no conservó la pertenencia de los huecos.")
+
+    response["input_vertex_count"] = input_vertex_count
+    response["result_vertex_count"] = _count_vertices(result_geometry)
+    response["tolerance_m"] = float(tolerance_m)
+    if response["result_vertex_count"] == input_vertex_count:
+        response["warnings"].append("La tolerancia aplicada no redujo el número de vértices.")
+    return response

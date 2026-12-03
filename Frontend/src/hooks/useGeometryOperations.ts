@@ -32,7 +32,10 @@ export type GeometryOperationPreview = GeometryOperationIdentity & {
   status: GeometryOperationPreviewStatus;
   geometry?: GeoJSONSurfaceGeometry;
   geometryInfo?: Extract<GeometryInfo, { kind: "Area" }>;
+  inputGeometryInfo?: Extract<GeometryInfo, { kind: "Area" }>;
+  inputVertexCount?: number;
   resultVertexCount?: number;
+  toleranceM?: number;
   processingCrs?: string;
   warnings: string[];
   message?: string;
@@ -44,6 +47,8 @@ type GeometryOverlayResponse = {
   result_geometry_type?: string | null;
   result_status?: "success" | "empty";
   result_vertex_count?: number;
+  input_vertex_count?: number;
+  tolerance_m?: number;
   processing_crs?: string;
   warnings?: string[];
 };
@@ -189,6 +194,7 @@ export function useGeometryOperations() {
     operation: GeometryOverlayOperation,
     areaIds: string[],
     contextKey: string,
+    toleranceM?: number,
   ) => {
     const uniqueIds = [...new Set(areaIds)];
     const selectedAreas = uniqueIds.map((id) => currentAreasRef.current.get(id));
@@ -198,6 +204,7 @@ export function useGeometryOperations() {
       || selectedAreas.some((area) => !hasGeometry(area)
         || !geometryOperationInputIsSupported(operation, area.geometryType)
         || (operation !== "convex_hull" && !hasSurface(area)))
+      || (operation === "simplify" && (!Number.isFinite(toleranceM) || (toleranceM ?? 0) <= 0 || (toleranceM ?? Infinity) > 50_000))
     ) {
       previewSource.clear(true);
       const currentInputs = areaIds.map((id) => currentAreasRef.current.get(id));
@@ -211,6 +218,8 @@ export function useGeometryOperations() {
         warnings: [],
         message: operation === "convex_hull"
           ? "Selecciona entre 1 y 20 geometrías disponibles para calcular la envolvente convexa."
+          : operation === "simplify"
+          ? "Selecciona exactamente una superficie y una tolerancia válida para simplificarla."
           : operation === "symmetric_difference"
           ? "La diferencia simétrica necesita exactamente dos áreas disponibles."
           : "Selecciona al menos dos áreas disponibles y distintas.",
@@ -225,6 +234,7 @@ export function useGeometryOperations() {
       areaGeometryRevisions: validAreas.map((area) => area.geometryRevision),
       areaGeometryTypes: validAreas.map((area) => area.geometryType),
       contextKey,
+      ...(operation === "simplify" ? { toleranceM } : {}),
     };
     if (!selectionIsCurrent(identity, currentContextRef.current, currentAreasRef.current)) {
       previewSource.clear(true);
@@ -255,10 +265,14 @@ export function useGeometryOperations() {
       const geometries = validAreas.map((area) => area.geometry!);
       const path = operation === "convex_hull"
         ? "/api/geometry/convex-hull"
-        : "/api/geometry/overlay/multiple";
+        : operation === "simplify"
+          ? "/api/geometry/simplify"
+          : "/api/geometry/overlay/multiple";
       const requestBody = operation === "convex_hull"
         ? { geometries }
-        : { operation, geometries };
+        : operation === "simplify"
+          ? { geometry: geometries[0], tolerance_m: toleranceM }
+          : { operation, geometries };
       const response = await protectedFetch(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -281,6 +295,10 @@ export function useGeometryOperations() {
       const warnings = Array.isArray(result.warnings) ? result.warnings : [];
       if (result.operation !== operation) {
         publish({ status: "error", ...identity, warnings, message: "El backend devolvió otra operación. Inténtalo de nuevo." });
+        return;
+      }
+      if (operation === "simplify" && result.tolerance_m !== toleranceM) {
+        publish({ status: "error", ...identity, warnings, message: "El backend devolvió otra tolerancia. Genera una vista previa nueva." });
         return;
       }
       const resultState = geometryOperationResultState(result.result_status, result.geometry, result.result_geometry_type);
@@ -353,6 +371,34 @@ export function useGeometryOperations() {
         });
         return;
       }
+      if (operation === "simplify" && (
+        !Number.isInteger(result.input_vertex_count)
+        || !Number.isInteger(result.result_vertex_count)
+        || (result.input_vertex_count ?? 0) < 1
+        || (result.result_vertex_count ?? 0) < 1
+        || (result.result_vertex_count ?? Infinity) > (result.input_vertex_count ?? 0)
+      )) {
+        publish({ status: "error", ...identity, processingCrs: result.processing_crs, warnings, message: "El backend no devolvió recuentos válidos de vértices." });
+        return;
+      }
+
+      let inputGeometryInfo: Extract<GeometryInfo, { kind: "Area" }> | undefined;
+      if (operation === "simplify") {
+        const inputProjectedGeometry = geoJsonFormat.readGeometry(geometries[0], {
+          dataProjection: "EPSG:4326",
+          featureProjection: "EPSG:3857",
+        });
+        if (!inputProjectedGeometry) {
+          publish({ status: "error", ...identity, processingCrs: result.processing_crs, warnings, message: "No se pudo representar la geometría original." });
+          return;
+        }
+        const info = getGeometryInfo(inputProjectedGeometry, "EPSG:3857");
+        if (!info || info.kind !== "Area" || !Number.isFinite(info.area) || info.area <= 0) {
+          publish({ status: "error", ...identity, processingCrs: result.processing_crs, warnings, message: "No se pudieron medir la superficie original." });
+          return;
+        }
+        inputGeometryInfo = info;
+      }
 
       if (!requestIsCurrent()) return;
       previewSource.addFeature(new Feature<Geometry>({ geometry: projectedGeometry }));
@@ -361,7 +407,10 @@ export function useGeometryOperations() {
         ...identity,
         geometry: result.geometry,
         geometryInfo,
+        inputGeometryInfo,
+        inputVertexCount: result.input_vertex_count,
         resultVertexCount: result.result_vertex_count,
+        toleranceM: result.tolerance_m,
         processingCrs: result.processing_crs,
         warnings,
       });
@@ -384,6 +433,7 @@ export function useGeometryOperations() {
     operation: GeometryOverlayOperation,
     areaIds: string[],
     contextKey: string,
+    toleranceM?: number,
   ): GeoJSONSurfaceGeometry | null => {
     const current = previewRef.current;
     const expected: GeometryOperationIdentity = {
@@ -392,6 +442,7 @@ export function useGeometryOperations() {
       areaGeometryRevisions: areaIds.map((id) => currentAreasRef.current.get(id)?.geometryRevision ?? -1),
       areaGeometryTypes: areaIds.map((id) => currentAreasRef.current.get(id)?.geometryType ?? "Point"),
       contextKey,
+      ...(operation === "simplify" ? { toleranceM } : {}),
     };
     if (
       current?.status !== "preview"

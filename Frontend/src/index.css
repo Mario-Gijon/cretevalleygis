@@ -2053,6 +2053,22 @@ button {
   font-size: 10px;
 }
 
+.geometry-operations-tolerance-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 64px;
+  gap: 5px;
+}
+
+.geometry-operations-tolerance-hint {
+  color: var(--muted);
+  font-size: 8px;
+  font-weight: 450;
+}
+
+.geometry-operations-field input[aria-invalid="true"] {
+  border-color: var(--danger, #ad3b36);
+}
+
 .geometry-operations-area-picker {
   min-width: 0;
   margin: 0;

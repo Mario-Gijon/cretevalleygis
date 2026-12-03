@@ -6,6 +6,13 @@ import type { GeometryOperationPreview, GeometryOverlayOperation } from "@/hooks
 import { formatArea, formatDistance } from "@/lib/geometry-metrics";
 import { isSurfaceGeometryType, type DrawingGeometryType } from "@/lib/geometry-types";
 import {
+  convertSimplificationToleranceValue,
+  getSimplificationMetrics,
+  MAX_SIMPLIFICATION_TOLERANCE_M,
+  normalizeSimplificationTolerance,
+  type SimplificationToleranceUnit,
+} from "@/lib/geometry-simplification-state";
+import {
   differenceAreaIds,
   geometryOperationIdentityIsCurrent,
   geometryOperationSelectionIsValid,
@@ -19,8 +26,8 @@ type GeometryOperationsPanelProps = {
   areas: DrawnElement[];
   contextKey: string;
   preview: GeometryOperationPreview | null;
-  onGeneratePreview: (operation: GeometryOverlayOperation, areaIds: string[]) => void;
-  onConfirm: (operation: GeometryOverlayOperation, areaIds: string[], name: string) => void;
+  onGeneratePreview: (operation: GeometryOverlayOperation, areaIds: string[], toleranceM?: number) => void;
+  onConfirm: (operation: GeometryOverlayOperation, areaIds: string[], name: string, toleranceM?: number) => void;
   onClearPreview: () => void;
   onClose: () => void;
 };
@@ -31,6 +38,7 @@ const operationDescriptions: Record<GeometryOverlayOperation, string> = {
   difference: "Conserva el área principal y resta la unión de las exclusiones.",
   symmetric_difference: "Conserva las partes exclusivas y elimina la superficie compartida.",
   convex_hull: "Crea el polígono convexo mínimo; puede cubrir zonas adicionales y elimina huecos y concavidades.",
+  simplify: "Reduce vértices con preservación topológica; la tolerancia se mide en el plano EPSG:3857 del mapa.",
 };
 
 const operationLabels: Record<GeometryOverlayOperation, string> = {
@@ -39,6 +47,7 @@ const operationLabels: Record<GeometryOverlayOperation, string> = {
   difference: "Diferencia",
   symmetric_difference: "Diferencia simétrica",
   convex_hull: "Envolvente convexa",
+  simplify: "Simplificación topológica",
 };
 
 const geometryLabels: Record<DrawingGeometryType, string> = {
@@ -49,6 +58,8 @@ const geometryLabels: Record<DrawingGeometryType, string> = {
 };
 
 const operations = Object.entries(operationLabels) as [GeometryOverlayOperation, string][];
+const percentFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2, signDisplay: "always" });
+const reductionFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 });
 
 function sameAreaIds(first: string[], second: string[]): boolean {
   return first.length === second.length && first.every((id, index) => id === second[index]);
@@ -78,6 +89,8 @@ export function GeometryOperationsPanel({
   const [mainAreaId, setMainAreaId] = useState(surfaceElements[0]?.id ?? "");
   const [exclusionIds, setExclusionIds] = useState(surfaceElements.filter((element) => element.id !== surfaceElements[0]?.id).slice(0, 1).map((element) => element.id));
   const [operation, setOperation] = useState<GeometryOverlayOperation>(initialOperation);
+  const [toleranceValue, setToleranceValue] = useState("100");
+  const [toleranceUnit, setToleranceUnit] = useState<SimplificationToleranceUnit>("m");
   const [name, setName] = useState("Resultado geométrico");
   const [selectionNotice, setSelectionNotice] = useState("");
 
@@ -92,6 +105,7 @@ export function GeometryOperationsPanel({
     ? differenceAreaIds(selectionState.mainAreaId, selectionState.exclusionIds)
     : selectionState.selectedIds;
   const selectedAreas = activeSelection.map((id) => availableElements.find((element) => element.id === id)).filter((element): element is DrawnElement => Boolean(element));
+  const toleranceM = normalizeSimplificationTolerance(toleranceValue, toleranceUnit);
   const currentIdentity = preview && preview.operation === operation && preview.contextKey === contextKey
     ? geometryOperationIdentityIsCurrent(preview, {
       operation,
@@ -99,6 +113,7 @@ export function GeometryOperationsPanel({
       areaGeometryRevisions: selectedAreas.map((area) => area.geometryRevision),
       areaGeometryTypes: selectedAreas.map((area) => area.geometryType),
       contextKey,
+      ...(operation === "simplify" && toleranceM !== null ? { toleranceM } : {}),
     }, new Map(availableElements.map((area) => [area.id, area.geometryRevision])))
     : false;
   const currentPreview = currentIdentity && preview?.status === "preview" ? preview : null;
@@ -108,7 +123,18 @@ export function GeometryOperationsPanel({
   const resultWarnings = currentPreview?.warnings
     ?? currentEmpty?.warnings.filter((warning) => warning !== currentEmpty.message)
     ?? [];
-  const selectionReady = geometryOperationSelectionIsValid(operation, activeSelection);
+  const selectionReady = geometryOperationSelectionIsValid(operation, activeSelection)
+    && (operation !== "simplify" || toleranceM !== null);
+  const simplificationMetrics = operation === "simplify" && currentPreview?.inputGeometryInfo && currentPreview.geometryInfo
+    && Number.isInteger(currentPreview.inputVertexCount) && Number.isInteger(currentPreview.resultVertexCount)
+    ? getSimplificationMetrics(
+      currentPreview.inputVertexCount!,
+      currentPreview.resultVertexCount!,
+      currentPreview.inputGeometryInfo.area,
+      currentPreview.geometryInfo.area,
+    )
+    : null;
+  const hasVertexReduction = Boolean(simplificationMetrics && simplificationMetrics.removedVertices > 0);
 
   useEffect(() => {
     const changed = !sameAreaIds(selectedIds, selectionState.selectedIds)
@@ -161,7 +187,11 @@ export function GeometryOperationsPanel({
   };
 
   const mainArea = surfaceElements.find((area) => area.id === selectionState.mainAreaId);
-  const exactDescription = operation === "convex_hull"
+  const exactDescription = operation === "simplify"
+    ? selectedAreas.length === 1
+      ? `Simplifica «${selectedAreas[0].name}» sin cambiar su geometría original.`
+      : "Selecciona exactamente una superficie."
+    : operation === "convex_hull"
     ? `Usa ${activeSelection.length} ${activeSelection.length === 1 ? "elemento" : "elementos"}; puede cubrir zonas adicionales y eliminar huecos o concavidades.`
     : operation !== "difference"
       ? operationDescriptions[operation]
@@ -176,7 +206,7 @@ export function GeometryOperationsPanel({
       <div className="geometry-operations-heading">
         <div>
           <h3 id="geometry-operations-title"><GitCompareArrows size={15} aria-hidden="true" /> Operaciones geométricas</h3>
-          <p>Resultado independiente · máximo 20 elementos</p>
+          <p>Vista previa temporal · resultado independiente</p>
         </div>
         <Button variant="ghost" size="icon" aria-label="Cerrar operaciones geométricas" onClick={onClose}>
           <X size={16} aria-hidden="true" />
@@ -195,6 +225,48 @@ export function GeometryOperationsPanel({
         </select>
       </label>
       <p className="geometry-operations-description" title={operationDescriptions[operation]}>{exactDescription}</p>
+
+      {operation === "simplify" && (
+        <label className="geometry-operations-field" htmlFor="geometry-simplification-tolerance">
+          <span>Tolerancia · máximo 50 km</span>
+          <span className="geometry-operations-tolerance-row">
+            <input
+              id="geometry-simplification-tolerance"
+              type="number"
+              min={toleranceUnit === "km" ? "0.000001" : "0.001"}
+              max={toleranceUnit === "km" ? MAX_SIMPLIFICATION_TOLERANCE_M / 1000 : MAX_SIMPLIFICATION_TOLERANCE_M}
+              step="any"
+              value={toleranceValue}
+              aria-invalid={toleranceM === null}
+              onChange={(event) => {
+                setToleranceValue(event.currentTarget.value);
+                onClearPreview();
+              }}
+            />
+            <select
+              aria-label="Unidad de tolerancia"
+              value={toleranceUnit}
+              onChange={(event) => {
+                const nextUnit = event.currentTarget.value as SimplificationToleranceUnit;
+                setToleranceValue((value) => convertSimplificationToleranceValue(value, toleranceUnit, nextUnit));
+                setToleranceUnit(nextUnit);
+                onClearPreview();
+              }}
+            >
+              <option value="m">m</option>
+              <option value="km">km</option>
+            </select>
+          </span>
+          <small className="geometry-operations-tolerance-hint" title="EPSG:3857 es el plano proyectado del mapa; su escala y distorsión varían con la latitud.">
+            Metros proyectados · distorsión según la latitud
+          </small>
+        </label>
+      )}
+      {operation === "simplify" && toleranceM === null && (
+        <p className="geometry-operations-message geometry-operations-message--error" role="alert">
+          Introduce una tolerancia mayor que 0 y hasta 50 km.
+        </p>
+      )}
 
       {operation === "difference" ? (
         <>
@@ -230,14 +302,14 @@ export function GeometryOperationsPanel({
             </div>
           </fieldset>
         </>
-      ) : operation !== "convex_hull" && surfaceElements.length < 2 ? (
+      ) : operation !== "convex_hull" && operation !== "simplify" && surfaceElements.length < 2 ? (
         <p className="geometry-operations-message">Se necesitan dos áreas disponibles.</p>
       ) : availableElements.length === 0 ? (
         <p className="geometry-operations-message">No hay geometrías válidas disponibles.</p>
       ) : (
         <fieldset className="geometry-operations-area-picker" disabled={loading}>
           <legend>
-            {operation === "convex_hull" ? "Elementos" : "Áreas"} · {activeSelection.length}/{operation === "symmetric_difference" ? "2" : "20"}
+            {operation === "convex_hull" ? "Elementos" : operation === "simplify" ? "Superficies · elige una" : "Áreas"} · {activeSelection.length}/{operation === "symmetric_difference" ? "2" : operation === "simplify" ? "1" : "20"}
           </legend>
           <div className="geometry-operations-area-list">
             {availableElements.map((area) => (
@@ -280,10 +352,24 @@ export function GeometryOperationsPanel({
       {loading && <p className="geometry-operations-message" role="status">Calculando la vista previa…</p>}
       {currentPreview?.geometryInfo && (
         <div className="geometry-operations-result" role="status">
-          <strong>Vista previa · {operationLabels[operation]} · {activeSelection.length} {operation === "convex_hull" ? "elementos" : "áreas"}</strong>
-          <span>Superficie {formatArea(currentPreview.geometryInfo.area)}</span>
-          <span>Perímetro {formatDistance(currentPreview.geometryInfo.perimeter)}</span>
-          <span>{currentPreview.geometryInfo.polygonCount} {currentPreview.geometryInfo.polygonCount === 1 ? "polígono" : "polígonos"}</span>
+          <strong>Vista previa · {operationLabels[operation]} · {activeSelection.length} {operation === "convex_hull" ? "elementos" : operation === "simplify" ? "superficie" : "áreas"}</strong>
+          {operation === "simplify" && simplificationMetrics && currentPreview.inputGeometryInfo ? (
+            <>
+              <span>{simplificationMetrics.removedVertices > 0
+                ? `${simplificationMetrics.inputVertices} → ${simplificationMetrics.resultVertices} vértices · ${simplificationMetrics.removedVertices} menos (${reductionFormat.format(simplificationMetrics.reductionPercent)}% de reducción)`
+                : `${simplificationMetrics.inputVertices} vértices · sin reducción`}</span>
+              <span>Superficie original {formatArea(currentPreview.inputGeometryInfo.area)} · resultante {formatArea(currentPreview.geometryInfo.area)}</span>
+              <span>Variación de superficie {simplificationMetrics.areaDelta > 0 ? "aumento" : simplificationMetrics.areaDelta < 0 ? "reducción" : "sin cambio"} · {formatArea(Math.abs(simplificationMetrics.areaDelta))} ({percentFormat.format(simplificationMetrics.areaDeltaPercent)}%)</span>
+              <span>Perímetro {formatDistance(currentPreview.inputGeometryInfo.perimeter)} → {formatDistance(currentPreview.geometryInfo.perimeter)}</span>
+              <span>{currentPreview.geometryInfo.polygonCount} {currentPreview.geometryInfo.polygonCount === 1 ? "componente" : "componentes"} · tolerancia {formatDistance(currentPreview.toleranceM ?? toleranceM ?? 0)}</span>
+            </>
+          ) : (
+            <>
+              <span>Superficie {formatArea(currentPreview.geometryInfo.area)}</span>
+              <span>Perímetro {formatDistance(currentPreview.geometryInfo.perimeter)}</span>
+              <span>{currentPreview.geometryInfo.polygonCount} {currentPreview.geometryInfo.polygonCount === 1 ? "polígono" : "polígonos"}</span>
+            </>
+          )}
           {operation === "convex_hull" && currentPreview.resultVertexCount !== undefined && (
             <span>{currentPreview.resultVertexCount} vértices (incluye el cierre de anillos)</span>
           )}
@@ -303,7 +389,7 @@ export function GeometryOperationsPanel({
           variant="outline"
           size="small"
           disabled={!selectionReady || loading}
-          onClick={() => onGeneratePreview(operation, activeSelection)}
+          onClick={() => onGeneratePreview(operation, activeSelection, operation === "simplify" ? toleranceM ?? undefined : undefined)}
         >
           {loading ? <LoaderCircle size={14} className="spinner" aria-hidden="true" /> : <GitCompareArrows size={14} aria-hidden="true" />}
           {loading ? "Calculando…" : "Generar vista previa"}
@@ -312,10 +398,10 @@ export function GeometryOperationsPanel({
           <Button
             variant="primary"
             size="small"
-            disabled={!name.trim()}
-            onClick={() => onConfirm(operation, activeSelection, name.trim())}
+            disabled={!name.trim() || (operation === "simplify" && !hasVertexReduction)}
+            onClick={() => onConfirm(operation, activeSelection, name.trim(), operation === "simplify" ? toleranceM ?? undefined : undefined)}
           >
-            <Sparkles size={14} aria-hidden="true" /> Añadir área
+            <Sparkles size={14} aria-hidden="true" /> {operation === "simplify" && !hasVertexReduction ? "Sin reducción" : "Añadir área"}
           </Button>
         ) : loading ? (
           <Button variant="ghost" size="small" onClick={onClearPreview}><X size={14} aria-hidden="true" /> Cancelar</Button>

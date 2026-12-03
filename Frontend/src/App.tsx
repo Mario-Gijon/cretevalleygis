@@ -1257,16 +1257,21 @@ export default function App() {
     setGeometryOperationsOpen(true);
   };
 
-  const generateGeometryOperationPreview = (operation: Parameters<typeof geometryOperations.generatePreview>[0], areaIds: string[]) => {
-    void geometryOperations.generatePreview(operation, areaIds, geometryOperationContextKey);
+  const generateGeometryOperationPreview = (
+    operation: Parameters<typeof geometryOperations.generatePreview>[0],
+    areaIds: string[],
+    toleranceM?: number,
+  ) => {
+    void geometryOperations.generatePreview(operation, areaIds, geometryOperationContextKey, toleranceM);
   };
 
   const confirmGeometryOperation = (
     operation: Parameters<typeof geometryOperations.getConfirmableResult>[0],
     areaIds: string[],
     name: string,
+    toleranceM?: number,
   ) => {
-    const result = geometryOperations.getConfirmableResult(operation, areaIds, geometryOperationContextKey);
+    const result = geometryOperations.getConfirmableResult(operation, areaIds, geometryOperationContextKey, toleranceM);
     if (!result) return;
     geometryOperations.clearPreview();
     const id = drawingTools.addSurfaceGeometryFromGeoJSON(result, name);

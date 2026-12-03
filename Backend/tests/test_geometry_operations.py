@@ -14,11 +14,13 @@ from app.geometry_operations import (
     MAX_BUFFER_DISTANCE_M,
     MAX_GEOMETRY_VERTICES,
     MAX_OVERLAY_INPUT_VERTICES,
+    MAX_SIMPLIFY_TOLERANCE_M,
     GeometryOperationError,
     create_buffer,
     create_convex_hull,
     create_multiple_overlay,
     create_overlay,
+    create_topology_preserving_simplification,
 )
 from app.geojson_validation import GeoJSONValidationError, validate_geojson_geometry
 from terrain_request import selected_tiles, validate_bbox_values
@@ -105,10 +107,21 @@ class GeometryOperationTests(unittest.TestCase):
         uncovered = projected_source.Difference(projected_hull)
         self.assertTrue(uncovered.IsEmpty(), "the hull must contain every selected geometry in EPSG:3857")
 
-    def assert_hull_is_convex(self, result: dict) -> None:
+    def hull_is_convex(self, result: dict) -> bool:
         projected_hull = projected_geometry(result["geometry"], 3857)
-        outside_hull = projected_hull.Difference(projected_hull.ConvexHull())
-        self.assertTrue(outside_hull.IsEmpty(), "the output must be convex in EPSG:3857")
+        convex_hull = projected_hull.ConvexHull()
+        symmetric_difference = projected_hull.SymDifference(convex_hull)
+        area_tolerance = max(1e-4, convex_hull.GetArea() * 1e-12)
+        return symmetric_difference.IsEmpty() or symmetric_difference.GetArea() <= area_tolerance
+
+    def assert_hull_is_convex(self, result: dict) -> None:
+        self.assertTrue(self.hull_is_convex(result), "the output must equal its convex hull in EPSG:3857")
+
+    def test_convexity_assertion_detects_a_concave_polygon(self) -> None:
+        concave = polygon([
+            [0, 0], [4, 0], [4, 4], [2, 1], [0, 4], [0, 0],
+        ])
+        self.assertFalse(self.hull_is_convex({"geometry": concave}))
 
     def assert_overlay_areas(self, a: dict, b: dict) -> None:
         before_a = json.loads(json.dumps(a))
@@ -654,6 +667,103 @@ class GeometryOperationTests(unittest.TestCase):
         with mock.patch("app.geometry_operations.validate_geojson_geometry", side_effect=reject_serialized_result):
             with self.assertRaisesRegex(GeometryOperationError, "resultado supera el límite de persistencia"):
                 self.convex_hull(area)
+
+    def test_simplification_reduces_complex_polygon_and_keeps_source_unchanged(self) -> None:
+        source = regular_polygon(201, center=(12.0, 48.0), radius=0.1)
+        original = json.loads(json.dumps(source))
+        result = create_topology_preserving_simplification(source, 250)
+
+        self.assertEqual(source, original)
+        self.assertEqual(result["operation"], "simplify")
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["processing_crs"], "EPSG:3857")
+        self.assertEqual(result["tolerance_m"], 250.0)
+        self.assertEqual(result["geometry"]["type"], "Polygon")
+        self.assertEqual(result["input_vertex_count"], 201)
+        self.assertLess(result["result_vertex_count"], result["input_vertex_count"])
+        self.assertTrue(projected_geometry(result["geometry"], 3857).IsValid())
+        self.assertEqual(len(result["geometry"]["coordinates"]), 1)
+
+    def test_simplification_without_reduction_is_a_successful_result(self) -> None:
+        source = rectangle(-3.71, 40.39, -3.69, 40.41)
+        result = create_topology_preserving_simplification(source, 1)
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["input_vertex_count"], result["result_vertex_count"])
+        self.assertTrue(any("no redujo" in warning for warning in result["warnings"]))
+
+    def test_simplification_preserves_concavity_holes_components_and_hole_membership(self) -> None:
+        concave = polygon([
+            [-3.8, 40.3], [-3.6, 40.3], [-3.6, 40.5], [-3.7, 40.39], [-3.8, 40.5], [-3.8, 40.3],
+        ])
+        concave_result = create_topology_preserving_simplification(concave, 500)
+        self.assertEqual(concave_result["result_geometry_type"], "Polygon")
+        self.assertTrue(projected_geometry(concave_result["geometry"], 3857).IsValid())
+
+        first = polygon(
+            [[-4.0, 39.0], [-2.0, 39.0], [-2.0, 41.0], [-4.0, 41.0], [-4.0, 39.0]],
+            [[-3.7, 39.4], [-3.7, 40.6], [-2.3, 40.6], [-2.3, 39.4], [-3.7, 39.4]],
+        )
+        second = rectangle(-1.5, 39.0, -0.5, 41.0)
+        source = multipolygon(first, second)
+        result = create_topology_preserving_simplification(source, 100)
+        self.assertEqual(result["geometry"]["type"], "MultiPolygon")
+        self.assertEqual(len(result["geometry"]["coordinates"]), 2)
+        result_geometry = ogr.CreateGeometryFromJson(json.dumps(result["geometry"]))
+        self.assertEqual([result_geometry.GetGeometryRef(i).GetGeometryCount() - 1 for i in range(2)], [1, 0])
+        self.assertTrue(result_geometry.IsValid())
+
+    def test_simplification_keeps_national_extents_multipolygon_and_narrow_details_valid(self) -> None:
+        sources = (
+            rectangle(-10, 35, 18, 60),  # spans several UTM zones and remains within Web Mercator
+            multipolygon(rectangle(-8, 37, -7, 38), rectangle(8, 54, 9, 55)),
+            polygon([
+                [-3.72, 40.39], [-3.68, 40.39], [-3.68, 40.41], [-3.6999, 40.401],
+                [-3.7001, 40.401], [-3.72, 40.41], [-3.72, 40.39],
+            ]),
+        )
+        for source in sources:
+            with self.subTest(geometry=source["type"]):
+                result = create_topology_preserving_simplification(source, 100)
+                self.assertEqual(result["geometry"]["type"], source["type"])
+                self.assertTrue(projected_geometry(result["geometry"], 3857).IsValid())
+
+    def test_simplification_rejects_bad_types_tolerances_world_edges_and_complexity(self) -> None:
+        area = rectangle(-3.71, 40.39, -3.69, 40.41)
+        for geometry in (point(0, 0), line((0, 0), (1, 1))):
+            with self.subTest(geometry=geometry["type"]):
+                with self.assertRaisesRegex(GeometryOperationError, "Polygon y MultiPolygon"):
+                    create_topology_preserving_simplification(geometry, 10)
+        invalid = polygon([[0, 0], [2, 2], [0, 2], [2, 0], [0, 0]])
+        with self.assertRaisesRegex(GeometryOperationError, "Geometría inválida"):
+            create_topology_preserving_simplification(invalid, 10)
+        for tolerance in (0, -1, float("nan"), float("inf"), True, "10", MAX_SIMPLIFY_TOLERANCE_M + 1):
+            with self.subTest(tolerance=tolerance):
+                with self.assertRaises(GeometryOperationError):
+                    create_topology_preserving_simplification(area, tolerance)
+        self.assertEqual(create_topology_preserving_simplification(area, MAX_SIMPLIFY_TOLERANCE_M)["result_status"], "success")
+
+        over_limit = regular_polygon(MAX_GEOMETRY_VERTICES + 1)
+        with self.assertRaisesRegex(GeometryOperationError, "límite de entrada"):
+            create_topology_preserving_simplification(over_limit, 1)
+
+        antimeridian_slab = polygon([
+            [-170, -10], [0, -10], [170, -10], [170, 10], [0, 10], [-170, 10], [-170, -10],
+        ])
+        with self.assertRaisesRegex(GeometryOperationError, "antimeridiano"):
+            create_topology_preserving_simplification(antimeridian_slab, 1)
+
+    def test_simplification_rejects_invalid_engine_result_and_output_budget(self) -> None:
+        source = regular_polygon(101)
+        invalid_result = ogr.CreateGeometryFromJson(json.dumps(polygon([
+            [-3.7, 40.4], [-3.6, 40.5], [-3.7, 40.5], [-3.6, 40.4], [-3.7, 40.4],
+        ])))
+        with mock.patch("app.geometry_operations._simplify_preserving_topology", return_value=invalid_result):
+            with self.assertRaisesRegex(GeometryOperationError, "no es una superficie válida"):
+                create_topology_preserving_simplification(source, 100)
+
+        with mock.patch("app.geometry_operations.MAX_SIMPLIFY_RESULT_VERTICES", 4):
+            with self.assertRaisesRegex(GeometryOperationError, "límite de 4 vértices"):
+                create_topology_preserving_simplification(rectangle(-3, 40, -2, 41), 1)
 
     def test_all_existing_overlay_operations_still_reject_points_and_lines(self) -> None:
         first = point(0, 0)

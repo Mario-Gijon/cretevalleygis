@@ -59,12 +59,14 @@ from app.terrain_model import (
 )
 from app.geometry_operations import (
     MAX_BUFFER_DISTANCE_M,
+    MAX_SIMPLIFY_TOLERANCE_M,
     GeometryEngineUnavailable,
     GeometryOperationError,
     create_buffer,
     create_convex_hull,
     create_multiple_overlay,
     create_overlay,
+    create_topology_preserving_simplification,
 )
 from app.place_search import PlaceSearchUnavailable, SOURCE_LABEL as PLACE_SEARCH_SOURCE, search_places
 
@@ -162,6 +164,22 @@ class GeometryConvexHullRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
     geometries: list[dict[str, Any]] = Field(min_length=1, max_length=20)
+
+
+class GeometrySimplifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    geometry: dict[str, Any]
+    tolerance_m: float = Field(gt=0, le=MAX_SIMPLIFY_TOLERANCE_M)
+
+    @field_validator("tolerance_m", mode="before")
+    @classmethod
+    def validate_tolerance_number(cls, value: Any) -> Any:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("tolerance_m must be a finite positive number")
+        if not math.isfinite(value):
+            raise ValueError("tolerance_m must be a finite positive number")
+        return value
 
 
 class TerrainModelPoint(BaseModel):
@@ -581,6 +599,7 @@ async def request_validation_handler(request: Request, error: RequestValidationE
         "/api/geometry/overlay",
         "/api/geometry/overlay/multiple",
         "/api/geometry/convex-hull",
+        "/api/geometry/simplify",
     }:
         # Do not echo submitted geometry fragments or parser internals.
         if request.url.path in {"/api/analysis/jobs", "/api/terrain/jobs"}:
@@ -1818,6 +1837,23 @@ def create_geometry_overlay_multiple_endpoint(request: GeometryOverlayMultipleRe
 def create_geometry_convex_hull_endpoint(request: GeometryConvexHullRequest) -> dict[str, Any]:
     try:
         return create_convex_hull(request.geometries)
+    except GeometryEngineUnavailable as error:
+        logger.error("The local geometry engine is unavailable: %s", error)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="El motor geométrico no está disponible en este momento.",
+        ) from error
+    except GeometryOperationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+
+
+@app.post("/api/geometry/simplify")
+def create_geometry_simplify_endpoint(request: GeometrySimplifyRequest) -> dict[str, Any]:
+    try:
+        return create_topology_preserving_simplification(request.geometry, request.tolerance_m)
     except GeometryEngineUnavailable as error:
         logger.error("The local geometry engine is unavailable: %s", error)
         raise HTTPException(
