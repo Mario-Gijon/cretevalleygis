@@ -150,7 +150,13 @@ class ObjectiveComparisonApiIntegrationTests(unittest.TestCase):
         self.assertNotIn("analysis_uuid", analyzed_cells["geometry-area-ha"]["provenance"])
         self.assertNotIn("source", analyzed_cells["geometry-area-ha"]["provenance"])
         self.assertEqual(analyzed_cells["elevation-minimum-m"]["provenance"]["analysis_uuid"], saved_analysis_a["id"])
-        self.assertIn(analyzed_cells["slope-up-to-15-percent"]["status"], {"available", "insufficient_data"})
+        slope_cell = analyzed_cells["slope-up-to-15-percent"]
+        self.assertIn(slope_cell["status"], {"available", "partial_data", "insufficient_data"})
+        if slope_cell["status"] == "partial_data":
+            self.assertIsInstance(slope_cell["value"], (int, float))
+            self.assertIsInstance(slope_cell["quality"], dict)
+            self.assertGreater(slope_cell["quality"].get("valid_pixel_count", 0), 0)
+            self.assertEqual(slope_cell["provenance"]["analysis_uuid"], saved_analysis_a["id"])
         self.assertEqual(second_cells["elevation-minimum-m"]["provenance"]["analysis_uuid"], saved_analysis_b["id"])
         self.assertEqual(preview["selection"]["alternatives"][1]["analysis_id"], saved_analysis_b["id"])
 
