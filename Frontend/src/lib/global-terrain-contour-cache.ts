@@ -1,6 +1,7 @@
 import type { GlobalContourCollection, DemTileCoordinate } from "./global-terrain-contours.ts";
 
 const TILE_SIZE = 256;
+const TILE_PIXEL_COUNT = TILE_SIZE * TILE_SIZE;
 const MIN_VALIDITY = 0.99;
 
 export type GlobalDemSamplesSignature = {
@@ -16,6 +17,11 @@ export type GlobalContourNeighborSignatures = {
   south?: GlobalDemSamplesSignature;
   southeast?: GlobalDemSamplesSignature;
 };
+
+export type GlobalContourNeighborState =
+  | { status: "not-requested" }
+  | { status: "request-failed" }
+  | { status: "loaded"; completeness: "complete" | "partial"; failedRequests: boolean };
 
 type HashState = { first: number; second: number };
 
@@ -70,12 +76,28 @@ export function globalContourTileCacheKey(
   ].join("/");
 }
 
+/** Distinguishes an omitted neighbor from a requested tile that failed to produce a DEM. */
+export function globalContourNeighborState(
+  requested: boolean,
+  stats?: { validPixels: number; missingPixels: number; failedRequests: boolean } | null,
+): GlobalContourNeighborState {
+  if (!requested) return { status: "not-requested" };
+  if (!stats) return { status: "request-failed" };
+  return {
+    status: "loaded",
+    completeness: stats.validPixels === TILE_PIXEL_COUNT && stats.missingPixels === 0 ? "complete" : "partial",
+    failedRequests: stats.failedRequests,
+  };
+}
+
 /** Failed requests can expose fallback pixels, but their results should not be retained as complete. */
 export function canCacheGlobalContourTile(
   ownFailedRequests: boolean,
-  neighborFailedRequests: Array<boolean | undefined>,
+  neighbors: GlobalContourNeighborState[],
 ): boolean {
-  return !ownFailedRequests && neighborFailedRequests.every((failed) => failed !== true);
+  return !ownFailedRequests && neighbors.every((neighbor) =>
+    neighbor.status === "not-requested"
+    || (neighbor.status === "loaded" && !neighbor.failedRequests));
 }
 
 export function countGlobalContourSegments(collection: GlobalContourCollection): number {

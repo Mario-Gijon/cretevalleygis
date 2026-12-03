@@ -5,7 +5,7 @@ import {
 } from "../src/lib/global-terrain-contours.ts";
 import {
   canCacheGlobalContourTile, countGlobalContourSegments, createGlobalContourCollectionCache,
-  globalContourTileCacheKey, signatureGlobalDemSamples,
+  globalContourNeighborState, globalContourTileCacheKey, signatureGlobalDemSamples,
 } from "../src/lib/global-terrain-contour-cache.ts";
 
 const makeTile = (elevationAt) => {
@@ -20,6 +20,72 @@ const makeTile = (elevationAt) => {
   }
   return data;
 };
+
+const makeSingleCellTile = (values, valid = [true, true, true, true]) => {
+  const data = new Float32Array(256 * 256 * 2);
+  const corners = [[0, 0], [1, 0], [1, 1], [0, 1]];
+  corners.forEach(([x, y], index) => {
+    const offset = (y * 256 + x) * 2;
+    data[offset] = values[index];
+    data[offset + 1] = valid[index] ? 1 : 0;
+  });
+  return data;
+};
+
+const tileCoordinate = { z: 8, x: 120, y: 100 };
+const toLocalPixel = ([longitude, latitude]) => {
+  const scale = 256 * 2 ** tileCoordinate.z;
+  return [
+    ((longitude + 180) / 360) * scale - tileCoordinate.x * 256 - 0.5,
+    ((1 - Math.asinh(Math.tan(latitude * Math.PI / 180)) / Math.PI) / 2) * scale - tileCoordinate.y * 256 - 0.5,
+  ];
+};
+const edgeName = ([x, y]) => {
+  if (Math.abs(y) < 1e-7) return "top";
+  if (Math.abs(x - 1) < 1e-7) return "right";
+  if (Math.abs(y - 1) < 1e-7) return "bottom";
+  if (Math.abs(x) < 1e-7) return "left";
+  return "saddle";
+};
+const marchingSquareSegments = (values, valid = [true, true, true, true]) => {
+  const collection = buildGlobalContoursFromDemTile(makeSingleCellTile(values, valid), tileCoordinate, 100);
+  const feature = collection.features.find((item) => item.properties.elevation_m === 0);
+  return (feature?.geometry.coordinates ?? []).map((line) => line.map(toLocalPixel));
+};
+const edgePairings = (segments) => segments.map((segment) => segment.map(edgeName).sort().join("-")).sort();
+
+const ambiguousDiagonal = [9, -1, 9, -1];
+const expectedAmbiguousPairings = ["bottom-left", "right-top"];
+const rotateClockwise = ([topLeft, topRight, bottomRight, bottomLeft]) => [bottomLeft, topLeft, topRight, bottomRight];
+const rotateEdgeClockwise = { top: "right", right: "bottom", bottom: "left", left: "top" };
+let rotatedValues = ambiguousDiagonal;
+let rotatedPairings = expectedAmbiguousPairings;
+for (let rotation = 0; rotation < 4; rotation += 1) {
+  assert.deepEqual(edgePairings(marchingSquareSegments(rotatedValues)), rotatedPairings,
+    `bilinear saddle connectivity must rotate consistently (${rotation * 90} degrees)`);
+  rotatedValues = rotateClockwise(rotatedValues);
+  rotatedPairings = rotatedPairings.map((pair) => pair.split("-").map((edge) => rotateEdgeClockwise[edge]).sort().join("-")).sort();
+}
+assert.deepEqual(edgePairings(marchingSquareSegments([1, -9, 1, -9])), ["bottom-right", "left-top"],
+  "the opposite bilinear determinant sign must select the other saddle connectivity");
+const mirroredValues = [ambiguousDiagonal[1], ambiguousDiagonal[0], ambiguousDiagonal[3], ambiguousDiagonal[2]];
+const mirrorEdge = { top: "top", right: "left", bottom: "bottom", left: "right" };
+assert.deepEqual(edgePairings(marchingSquareSegments(mirroredValues)),
+  expectedAmbiguousPairings.map((pair) => pair.split("-").map((edge) => mirrorEdge[edge]).sort().join("-")).sort(),
+  "saddle connectivity must remain consistent under reflection");
+
+const exactSaddleSegments = marchingSquareSegments([1, -1, 1, -1]);
+assert.equal(exactSaddleSegments.length, 4, "an exact bilinear saddle emits four branches meeting at the interpolated saddle point");
+assert.ok(exactSaddleSegments.every((segment) => segment.length === 2
+  && segment.some((point) => Math.abs(point[0] - 0.5) < 1e-7 && Math.abs(point[1] - 0.5) < 1e-7)),
+  "all exact saddle branches meet at the center sample interpolation");
+const equalLevelSegments = marchingSquareSegments([0, -1, 1, 1]);
+assert.equal(equalLevelSegments.length, 1, "samples exactly on the contour level produce one non-degenerate segment");
+assert.ok(equalLevelSegments[0].length === 2
+  && Math.hypot(equalLevelSegments[0][0][0] - equalLevelSegments[0][1][0], equalLevelSegments[0][0][1] - equalLevelSegments[0][1][1]) > 1e-7,
+  "equal-level corner intersections are deduplicated without a zero-length segment");
+assert.equal(marchingSquareSegments([1, -1, 1, -1], [true, true, false, true]).length, 0,
+  "NoData corners must suppress the cell instead of creating artificial contour segments");
 
 const tile = makeTile((x) => x);
 const contours = buildGlobalContoursFromDemTile(tile, { z: 8, x: 120, y: 100 }, 50);
@@ -63,15 +129,30 @@ const ownSignature = signatureGlobalDemSamples(topLeft);
 const eastFailedKey = globalContourTileCacheKey(leftTile, 100, ownSignature, { east: eastFailedSignature });
 const eastRecoveredKey = globalContourTileCacheKey(leftTile, 100, ownSignature, { east: eastRecoveredSignature });
 assert.notEqual(eastFailedKey, eastRecoveredKey, "recovered east-edge validity/elevations must change the cache key");
-assert.equal(canCacheGlobalContourTile(false, [true]), false, "a tile result must not be cached while a neighbor request failed");
+const notRequested = globalContourNeighborState(false);
+const requestFailed = globalContourNeighborState(true, null);
+const loadedComplete = globalContourNeighborState(true, { validPixels: 256 * 256, missingPixels: 0, failedRequests: false });
+const loadedPartial = globalContourNeighborState(true, { validPixels: 1, missingPixels: 256 * 256 - 1, failedRequests: false });
+const loadedWithFailedFallback = globalContourNeighborState(true, { validPixels: 10, missingPixels: 256 * 256 - 10, failedRequests: true });
+assert.equal(notRequested.status, "not-requested", "a neighbor omitted from the requested tile set is distinct from failure");
+assert.equal(requestFailed.status, "request-failed", "a requested neighbor that throws is recorded as a failure");
+assert.deepEqual(loadedComplete, { status: "loaded", completeness: "complete", failedRequests: false });
+assert.deepEqual(loadedPartial, { status: "loaded", completeness: "partial", failedRequests: false },
+  "a successfully loaded neighbor with NoData samples remains explicitly partial");
+assert.deepEqual(loadedWithFailedFallback, { status: "loaded", completeness: "partial", failedRequests: true });
+assert.equal(canCacheGlobalContourTile(false, [notRequested]), true, "an unrequested neighbor does not make the available geometry incomplete");
+assert.equal(canCacheGlobalContourTile(false, [requestFailed]), false, "a requested neighbor exception must block contour caching");
+assert.equal(canCacheGlobalContourTile(false, [loadedComplete]), true);
+assert.equal(canCacheGlobalContourTile(false, [loadedPartial]), true, "partial validity is signed and can be cached when no request failed");
+assert.equal(canCacheGlobalContourTile(false, [loadedWithFailedFallback]), false, "failed parent requests must block caching of fallback-derived edges");
 const withoutEast = buildGlobalContoursFromDemTile(topLeft, leftTile, 100, { east: emptyNeighbor });
 const withRecoveredEast = buildGlobalContoursFromDemTile(topLeft, leftTile, 100, { east: topRight });
 assert.ok(!containsLevelPoint(withoutEast, 300, eastSeamPoint), "failed east neighbor has no edge contour");
 assert.ok(containsLevelPoint(withRecoveredEast, 300, eastSeamPoint), "recovered east neighbor restores the shared contour");
 const recoveryCache = createGlobalContourCollectionCache(4, 10_000);
-if (canCacheGlobalContourTile(false, [true])) recoveryCache.remember(eastFailedKey, withoutEast);
+if (canCacheGlobalContourTile(false, [requestFailed])) recoveryCache.remember(eastFailedKey, withoutEast);
 assert.equal(recoveryCache.size, 0, "geometry generated while the east neighbor is failed must not be retained");
-if (canCacheGlobalContourTile(false, [false])) recoveryCache.remember(eastRecoveredKey, withRecoveredEast);
+if (canCacheGlobalContourTile(false, [loadedComplete])) recoveryCache.remember(eastRecoveredKey, withRecoveredEast);
 assert.equal(recoveryCache.get(eastRecoveredKey), withRecoveredEast, "recovered east geometry can be cached under its sample signature");
 
 const southFailedSignature = signatureGlobalDemSamples(emptyNeighbor);
@@ -83,7 +164,7 @@ const withoutSouth = buildGlobalContoursFromDemTile(topLeft, leftTile, 100, { so
 const withRecoveredSouth = buildGlobalContoursFromDemTile(topLeft, leftTile, 100, { south: bottomLeft });
 assert.ok(!containsLevelPoint(withoutSouth, 300, southSeamPoint), "failed south neighbor has no edge contour");
 assert.ok(containsLevelPoint(withRecoveredSouth, 300, southSeamPoint), "recovered south neighbor restores the shared contour");
-assert.equal(canCacheGlobalContourTile(false, [undefined, true]), false, "a failed south request must also block caching");
+assert.equal(canCacheGlobalContourTile(false, [notRequested, requestFailed]), false, "a failed south request must also block caching");
 
 const changedEastElevation = topRight.slice();
 changedEastElevation[(7 * 256) * 2] += 123;
@@ -98,6 +179,22 @@ assert.notEqual(
   southRecoveredKey,
   globalContourTileCacheKey(leftTile, 100, ownSignature, { south: signatureGlobalDemSamples(changedSouthElevation) }),
   "a south-edge elevation change with unchanged validity must alter the cache key",
+);
+const southeastSignature = signatureGlobalDemSamples(bottomRight);
+const southeastKey = globalContourTileCacheKey(leftTile, 100, ownSignature, { southeast: southeastSignature });
+const changedSoutheastCorner = bottomRight.slice();
+changedSoutheastCorner[0] += 123;
+assert.notEqual(
+  southeastKey,
+  globalContourTileCacheKey(leftTile, 100, ownSignature, { southeast: signatureGlobalDemSamples(changedSoutheastCorner) }),
+  "changing the southeast tile's northwest corner must invalidate the shared corner-cell geometry",
+);
+const invalidSoutheastCorner = bottomRight.slice();
+invalidSoutheastCorner[1] = 0;
+assert.notEqual(
+  southeastKey,
+  globalContourTileCacheKey(leftTile, 100, ownSignature, { southeast: signatureGlobalDemSamples(invalidSoutheastCorner) }),
+  "changing southeast-corner validity must invalidate its shared corner-cell geometry",
 );
 
 const changedOwn = topLeft.slice();

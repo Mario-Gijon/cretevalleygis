@@ -184,6 +184,39 @@ function crossing(
   return [first[0] + (second[0] - first[0]) * ratio, first[1] + (second[1] - first[1]) * ratio];
 }
 
+function uniqueCrossings(points: Array<[number, number] | null>): Array<[number, number]> {
+  const unique: Array<[number, number]> = [];
+  for (const point of points) {
+    if (!point || unique.some((known) => Math.hypot(known[0] - point[0], known[1] - point[1]) < 1e-10)) continue;
+    unique.push(point);
+  }
+  return unique;
+}
+
+/** Resolves the saddle using the bilinear DEM interpolant, not the arithmetic corner mean. */
+function saddleSegments(
+  heights: [number, number, number, number],
+  points: Array<[number, number]>,
+  level: number,
+  cellX: number,
+  cellY: number,
+): Array<Array<[number, number]>> {
+  const [topLeft, topRight, bottomRight, bottomLeft] = heights;
+  const determinant = (topLeft - level) * (bottomRight - level)
+    - (topRight - level) * (bottomLeft - level);
+  if (determinant > 0) return [[points[0], points[1]], [points[2], points[3]]];
+  if (determinant < 0) return [[points[0], points[3]], [points[1], points[2]]];
+
+  // At an exact bilinear saddle the contour passes through the critical point.
+  const mixed = topLeft - topRight + bottomRight - bottomLeft;
+  if (mixed === 0) return [];
+  const saddle: [number, number] = [
+    cellX + (topLeft - bottomLeft) / mixed,
+    cellY + (topLeft - topRight) / mixed,
+  ];
+  return points.map((point) => [point, saddle]);
+}
+
 /** Extracts contours from a real interleaved DEM tile; missing samples are never interpolated. */
 export function buildGlobalContoursFromDemTile(
   data: Float32Array,
@@ -210,12 +243,12 @@ export function buildGlobalContoursFromDemTile(
       const lastLevel = Math.floor(maximum / intervalM) * intervalM;
       const corners: Array<[number, number]> = [[x, y], [x + 1, y], [x + 1, y + 1], [x, y + 1]];
       for (let level = firstLevel; level <= lastLevel; level += intervalM) {
-        const points = [
+        const points = uniqueCrossings([
           crossing(heights[0], heights[1], corners[0], corners[1], level),
           crossing(heights[1], heights[2], corners[1], corners[2], level),
           crossing(heights[2], heights[3], corners[2], corners[3], level),
           crossing(heights[3], heights[0], corners[3], corners[0], level),
-        ].filter((point): point is [number, number] => point !== null);
+        ]);
         if (points.length !== 2 && points.length !== 4) continue;
         let segments = segmentsByLevel.get(level);
         if (!segments) {
@@ -223,11 +256,7 @@ export function buildGlobalContoursFromDemTile(
           segmentsByLevel.set(level, segments);
         }
         if (points.length === 2) segments.push(points);
-        else {
-          const centerAbove = heights.reduce((sum, value) => sum + value, 0) / 4 >= level;
-          segments.push(centerAbove ? [points[0], points[3]] : [points[0], points[1]]);
-          segments.push(centerAbove ? [points[1], points[2]] : [points[2], points[3]]);
-        }
+        else segments.push(...saddleSegments(heights as [number, number, number, number], points, level, x, y));
       }
     }
   }

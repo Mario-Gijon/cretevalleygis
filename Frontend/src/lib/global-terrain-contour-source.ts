@@ -4,7 +4,7 @@ import {
   type GlobalContourCollection, type DemTileCoordinate, type GlobalContourNeighbors,
 } from "@/lib/global-terrain-contours";
 import {
-  canCacheGlobalContourTile, createGlobalContourCollectionCache, globalContourTileCacheKey,
+  canCacheGlobalContourTile, createGlobalContourCollectionCache, globalContourNeighborState, globalContourTileCacheKey,
   signatureGlobalDemSamples,
   type GlobalDemSamplesSignature,
 } from "@/lib/global-terrain-contour-cache";
@@ -89,7 +89,9 @@ export async function loadGlobalContourCollections(
     const south = southTile?.data;
     const southeast = southeastTile?.data;
     const cacheable = canCacheGlobalContourTile(dem.stats.failedRequests, [
-      eastTile?.stats.failedRequests, southTile?.stats.failedRequests, southeastTile?.stats.failedRequests,
+      globalContourNeighborState(indexes.east !== undefined, eastTile?.stats),
+      globalContourNeighborState(indexes.south !== undefined, southTile?.stats),
+      globalContourNeighborState(indexes.southeast !== undefined, southeastTile?.stats),
     ]);
     const cacheKey = cacheable ? globalContourTileCacheKey(tile, effectiveIntervalM, signatureFor(dem.data), {
       ...(east ? { east: signatureFor(east) } : {}),
