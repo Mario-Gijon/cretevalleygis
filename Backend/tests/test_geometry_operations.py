@@ -9,6 +9,8 @@ import unittest
 from osgeo import ogr, osr
 
 from app.geometry_operations import (
+    MAX_BUFFER_INPUT_VERTICES,
+    MAX_GEOMETRY_VERTICES,
     GeometryOperationError,
     create_buffer,
     create_overlay,
@@ -35,6 +37,19 @@ def multipolygon(*polygons: dict) -> dict:
         "type": "MultiPolygon",
         "coordinates": [geometry["coordinates"] for geometry in polygons],
     }
+
+
+def regular_polygon(vertex_count: int, center: tuple[float, float] = (-3.7, 40.4), radius: float = 0.01) -> dict:
+    unique_count = vertex_count - 1
+    ring = [
+        [
+            center[0] + radius * math.cos(2 * math.pi * index / unique_count),
+            center[1] + radius * math.sin(2 * math.pi * index / unique_count),
+        ]
+        for index in range(unique_count)
+    ]
+    ring.append(ring[0])
+    return polygon(ring)
 
 
 def projected_area(geojson: dict) -> float:
@@ -200,6 +215,49 @@ class GeometryOperationTests(unittest.TestCase):
             create_buffer({"type": "Point", "coordinates": [-3.7, 40.4]}, 50_001)
         with self.assertRaisesRegex(GeometryOperationError, "extensión procesada"):
             create_buffer(rectangle(0, 0, 4, 0.5), 50_000)
+
+    def test_buffer_vertex_limit_is_10k_and_exact_boundary_is_supported(self) -> None:
+        at_limit = regular_polygon(MAX_BUFFER_INPUT_VERTICES)
+        result = create_buffer(at_limit, 1)
+        self.assertEqual(result["result_geometry_type"], "Polygon")
+
+        over_limit = regular_polygon(MAX_BUFFER_INPUT_VERTICES + 1)
+        with self.assertRaisesRegex(GeometryOperationError, r"límite de entrada.*10,000 vértices"):
+            create_buffer(over_limit, 1)
+
+        beyond_persistence_limit = regular_polygon(MAX_GEOMETRY_VERTICES + 1)
+        with self.assertRaisesRegex(GeometryOperationError, r"límite de entrada.*10,000 vértices"):
+            create_buffer(beyond_persistence_limit, 1)
+
+    def test_overlay_keeps_50k_per_geometry_limit_independent_of_buffer(self) -> None:
+        detailed_area = regular_polygon(MAX_BUFFER_INPUT_VERTICES + 1)
+        contained = rectangle(-3.705, 40.395, -3.695, 40.405)
+        result = self.overlay("union", detailed_area, contained)
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["result_geometry_type"], "Polygon")
+
+        too_detailed = regular_polygon(MAX_GEOMETRY_VERTICES + 1)
+        with self.assertRaisesRegex(GeometryOperationError, r"límite de entrada.*50,000 vértices"):
+            self.overlay("union", too_detailed, contained)
+
+    def test_buffers_accept_point_line_and_polygon_and_reject_antimeridian_crossing(self) -> None:
+        geometries = (
+            {"type": "Point", "coordinates": [-3.7, 40.4]},
+            {"type": "LineString", "coordinates": [[-3.71, 40.4], [-3.69, 40.4]]},
+            rectangle(-3.71, 40.39, -3.69, 40.41),
+        )
+        for geometry in geometries:
+            with self.subTest(geometry_type=geometry["type"]):
+                result = create_buffer(geometry, 100)
+                self.assertEqual(result["result_geometry_type"], "Polygon")
+
+        crossing_input = polygon([
+            [179.8, 10.0], [-179.8, 10.0], [-179.8, 10.1], [179.8, 10.1], [179.8, 10.0],
+        ])
+        with self.assertRaisesRegex(GeometryOperationError, "antimeridiano"):
+            create_buffer(crossing_input, 1000)
+        with self.assertRaisesRegex(GeometryOperationError, "antimeridiano"):
+            create_buffer({"type": "Point", "coordinates": [179.9, 10]}, 50_000)
 
     def test_raster_extent_tile_and_pixel_caps_remain_unchanged(self) -> None:
         with self.assertRaisesRegex(ValueError, "maximum of 4°"):

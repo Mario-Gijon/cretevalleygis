@@ -18,6 +18,7 @@ from terrain_request import local_metric_crs
 
 
 MAX_BUFFER_DISTANCE_M = 50_000.0
+MAX_BUFFER_INPUT_VERTICES = 10_000
 MAX_BUFFER_GEOMETRY_SPAN_DEGREES = 4.0
 MAX_BUFFERED_SPAN_METERS = 500_000.0
 MAX_GEOMETRY_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
@@ -99,6 +100,7 @@ def _load_and_validate_geometry(
     geojson_geometry: dict[str, Any],
     *,
     metric_operation: bool = False,
+    max_input_vertices: int = MAX_GEOMETRY_VERTICES,
 ) -> tuple[ogr.Geometry, tuple[float, float, float, float]]:
     if not isinstance(geojson_geometry, dict):
         raise GeometryOperationError("geometry debe ser una geometría GeoJSON.")
@@ -106,10 +108,14 @@ def _load_and_validate_geometry(
         validate_geojson_geometry(geojson_geometry)
     except GeoJSONValidationError as error:
         message = str(error)
-        if "vertex limit" in message or "size limit" in message:
+        if "vertex limit" in message:
             raise GeometryOperationError(
-                "Complejidad excesiva: la geometría supera el máximo de "
-                f"{MAX_GEOMETRY_VERTICES:,} vértices o {MAX_PERSISTED_GEOMETRY_JSON_BYTES / (1024 * 1024):g} MiB."
+                f"Complejidad excesiva: el límite de entrada de esta operación es {max_input_vertices:,} vértices."
+            ) from error
+        if "size limit" in message:
+            raise GeometryOperationError(
+                "Complejidad excesiva: la geometría supera el límite de "
+                f"{MAX_PERSISTED_GEOMETRY_JSON_BYTES / (1024 * 1024):g} MiB."
             ) from error
         raise GeometryOperationError(f"Geometría inválida: {message}.") from error
 
@@ -124,9 +130,13 @@ def _load_and_validate_geometry(
     if geometry.GetGeometryName().upper() not in {"POINT", "LINESTRING", "POLYGON", "MULTIPOLYGON"}:
         raise GeometryOperationError("Solo se admiten GeoJSON Point, LineString, Polygon y MultiPolygon.")
     vertex_count = _count_vertices(geometry)
-    if vertex_count < 1 or vertex_count > MAX_GEOMETRY_VERTICES:
+    if vertex_count < 1:
         raise GeometryOperationError(
-            f"Complejidad excesiva: la geometría debe contener entre 1 y {MAX_GEOMETRY_VERTICES:,} vértices."
+            "Complejidad excesiva: la geometría debe contener al menos un vértice."
+        )
+    if vertex_count > max_input_vertices:
+        raise GeometryOperationError(
+            f"Complejidad excesiva: el límite de entrada de esta operación es {max_input_vertices:,} vértices."
         )
     if geometry.GetGeometryName().upper() == "LINESTRING" and vertex_count < 2:
         raise GeometryOperationError("La línea necesita al menos dos vértices.")
@@ -170,8 +180,6 @@ def _validate_output_geometry(
         raise GeometryOperationError(f"{operation_label} no produjo una geometría.")
     if geometry.GetGeometryName().upper() not in {"POLYGON", "MULTIPOLYGON"}:
         raise GeometryOperationError(f"{operation_label} produjo un tipo de geometría no compatible.")
-    if not geometry.IsValid():
-        raise GeometryOperationError(f"Geometría inválida: {result_label.lower()} no es topológicamente válido.")
 
     min_x, max_x, min_y, max_y = geometry.GetEnvelope()
     if not all(math.isfinite(value) for value in (min_x, max_x, min_y, max_y)):
@@ -179,6 +187,8 @@ def _validate_output_geometry(
     if min_x < -180.0 or max_x > 180.0 or min_y < -90.0 or max_y > 90.0:
         raise GeometryOperationError(f"{result_label} rebasa los límites WGS84.")
     _validate_no_antimeridian_crossing(geometry)
+    if not geometry.IsValid():
+        raise GeometryOperationError(f"Geometría inválida: {result_label.lower()} no es topológicamente válido.")
     if metric_operation and (min_y <= MIN_BUFFER_SUPPORTED_LATITUDE or max_y >= MAX_BUFFER_SUPPORTED_LATITUDE):
         raise GeometryOperationError(f"{result_label} alcanza una región polar no compatible con el buffer.")
     if not metric_operation and (min_y <= -MAX_WEB_MERCATOR_LATITUDE or max_y >= MAX_WEB_MERCATOR_LATITUDE):
@@ -194,7 +204,11 @@ def create_buffer(geojson_geometry: dict[str, Any], distance_m: float) -> dict[s
     if distance_m > MAX_BUFFER_DISTANCE_M:
         raise GeometryOperationError(f"La distancia máxima admitida es {MAX_BUFFER_DISTANCE_M / 1000:g} km.")
 
-    geometry_wgs84, bbox = _load_and_validate_geometry(geojson_geometry, metric_operation=True)
+    geometry_wgs84, bbox = _load_and_validate_geometry(
+        geojson_geometry,
+        metric_operation=True,
+        max_input_vertices=MAX_BUFFER_INPUT_VERTICES,
+    )
     processing_crs, metric_reference = _metric_spatial_reference(bbox)
 
     try:
