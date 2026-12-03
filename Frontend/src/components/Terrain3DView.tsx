@@ -20,7 +20,7 @@ import {
   type SatelliteImageryStatus,
 } from "@/lib/cartographic-layers";
 import type { CartographicLayerId } from "@/lib/cartographic-layers";
-import { buildGibsTileUrls, NASA_GIBS_PRODUCTS, type NasaGibsProductId } from "@/lib/nasa-gibs";
+import { buildGibsTileUrls, gibsTileCoordinate, inspectNasaGibsTile, nasaOpacityRatio, NASA_GIBS_PRODUCTS, type NasaGibsProductId, type NasaGibsTileCoverage } from "@/lib/nasa-gibs";
 import { subscribeTerrariumDemTiles, TERRARIUM_DEM_TILE_TEMPLATE, type TerrariumDemTileEvent } from "@/lib/terrarium-dem-protocol";
 import { EXPLORATION_TERRAIN } from "@/lib/exploration-terrain";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
@@ -54,6 +54,7 @@ type Terrain3DViewProps = {
   satelliteImageryOpacity: number;
   satelliteImagerySourceId: NasaGibsProductId;
   satelliteObservationDate: string | null;
+  satelliteImageryRetryRevision: number;
   highResolutionImageryVisible: boolean;
   highResolutionImageryOpacity: number;
   highResolutionImagerySource: HighResolutionImagerySourceId | null;
@@ -215,6 +216,7 @@ export default function Terrain3DView({
   satelliteImageryOpacity,
   satelliteImagerySourceId,
   satelliteObservationDate,
+  satelliteImageryRetryRevision,
   highResolutionImageryVisible,
   highResolutionImageryOpacity,
   highResolutionImagerySource,
@@ -246,6 +248,7 @@ export default function Terrain3DView({
   const satelliteImageryOpacityRef = useRef(satelliteImageryOpacity);
   const satelliteImagerySourceRef = useRef(satelliteImagerySourceId);
   const satelliteObservationDateRef = useRef(satelliteObservationDate);
+  const satelliteImageryRetryRevisionRef = useRef(satelliteImageryRetryRevision);
   const highResolutionVisibleRef = useRef(highResolutionImageryVisible);
   const highResolutionOpacityRef = useRef(highResolutionImageryOpacity);
   const highResolutionSourceRef = useRef(highResolutionImagerySource);
@@ -278,6 +281,7 @@ export default function Terrain3DView({
   highResolutionOpacityRef.current = highResolutionImageryOpacity;
   highResolutionSourceRef.current = highResolutionImagerySource;
   satelliteImageryStatusRef.current = onSatelliteImageryStatusChange;
+  satelliteImageryRetryRevisionRef.current = satelliteImageryRetryRevision;
   highResolutionStatusRef.current = onHighResolutionImageryStatusChange;
 
   useEffect(() => {
@@ -413,7 +417,9 @@ export default function Terrain3DView({
     };
     refreshContoursRef.current = refreshGlobalContours;
 
-    let satelliteLoadedOnce = false;
+    let satelliteProbeStatus: NasaGibsTileCoverage | null = null;
+    let satelliteProbeKey = "";
+    let satelliteProbeController: AbortController | null = null;
     let satelliteSourceKey = "";
     let highResolutionLoadedOnce = false;
     let highResolutionHadError = false;
@@ -425,12 +431,15 @@ export default function Terrain3DView({
       }
       const productId = satelliteImagerySourceRef.current;
       const date = satelliteObservationDateRef.current;
-      const nextSatelliteKey = `${productId}:${date ?? "unavailable"}`;
+      const nextSatelliteKey = `${productId}:${date ?? "unavailable"}:${satelliteImageryRetryRevisionRef.current}`;
       if (satelliteSourceKey !== nextSatelliteKey) {
+        satelliteProbeController?.abort();
+        satelliteProbeController = null;
+        satelliteProbeKey = "";
+        satelliteProbeStatus = null;
         if (map.getLayer(SATELLITE_LAYER_ID)) map.removeLayer(SATELLITE_LAYER_ID);
         if (map.getSource(SATELLITE_SOURCE_ID)) map.removeSource(SATELLITE_SOURCE_ID);
         satelliteSourceKey = nextSatelliteKey;
-        satelliteLoadedOnce = false;
       }
       if (!map.getSource(SATELLITE_SOURCE_ID)) {
         map.addSource(SATELLITE_SOURCE_ID, {
@@ -455,15 +464,42 @@ export default function Terrain3DView({
           // Keep the layer visible to the map zoom cap; the source itself
           // supplies and overzooms its last native raster tiles.
           maxzoom: MAX_MAP_ZOOM,
-          paint: { "raster-opacity": satelliteImageryOpacityRef.current / 100 },
+          paint: { "raster-opacity": nasaOpacityRatio(satelliteImageryOpacityRef.current) },
         }, beforeId);
       }
       const nasaVisible = satelliteImageryVisibleRef.current && Boolean(date);
       map.setLayoutProperty(SATELLITE_LAYER_ID, "visibility", nasaVisible ? "visible" : "none");
-      map.setPaintProperty(SATELLITE_LAYER_ID, "raster-opacity", satelliteImageryOpacityRef.current / 100);
-      satelliteImageryStatusRef.current(nasaVisible
-        ? satelliteLoadedOnce ? "available" : "loading"
-        : satelliteImageryVisibleRef.current && !date ? "error" : "disabled");
+      map.setPaintProperty(SATELLITE_LAYER_ID, "raster-opacity", nasaOpacityRatio(satelliteImageryOpacityRef.current));
+      if (!nasaVisible) {
+        satelliteProbeController?.abort();
+        satelliteProbeController = null;
+        satelliteProbeKey = "";
+        satelliteProbeStatus = null;
+        satelliteImageryStatusRef.current(satelliteImageryVisibleRef.current ? "no-observations" : "disabled");
+      } else {
+        const center = map.getCenter();
+        const coordinate = gibsTileCoordinate(center.lng, center.lat, map.getZoom());
+        const probeKey = `${nextSatelliteKey}:${coordinate.z}/${coordinate.x}/${coordinate.y}`;
+        if (probeKey !== satelliteProbeKey) {
+          satelliteProbeController?.abort();
+          const controller = new AbortController();
+          satelliteProbeController = controller;
+          satelliteProbeKey = probeKey;
+          satelliteProbeStatus = null;
+          satelliteImageryStatusRef.current("loading");
+          void inspectNasaGibsTile(productId, date as string, coordinate, controller.signal).then((coverage) => {
+            if (controller.signal.aborted || satelliteProbeController !== controller) return;
+            satelliteProbeStatus = coverage;
+            satelliteImageryStatusRef.current(coverage);
+          }).catch(() => {
+            if (controller.signal.aborted || satelliteProbeController !== controller) return;
+            satelliteProbeStatus = "error";
+            satelliteImageryStatusRef.current("error");
+          });
+        } else if (satelliteProbeStatus) {
+          satelliteImageryStatusRef.current(satelliteProbeStatus);
+        }
+      }
 
       const applyImageryOrder = () => {
         const anchor = map.getLayer(GEOMETRY_FILL_LAYER_ID)?.id
@@ -710,6 +746,7 @@ export default function Terrain3DView({
 
     const handleMoveEnd = () => {
       updateVisibleTerrain();
+      updateSatelliteImageryRef.current?.();
       onCameraChange(readCamera());
     };
     const handleError = (event: MapLibreErrorEvent) => {
@@ -719,7 +756,8 @@ export default function Terrain3DView({
       // Those cancellations are expected and should not be shown as terrain failures.
       if ((event.error as Error & { name?: string }).name === "AbortError" || /signal is aborted|aborterror/i.test(message)) return;
       if (sourceId === SATELLITE_SOURCE_ID) {
-        satelliteImageryStatusRef.current(satelliteLoadedOnce ? "available" : "error");
+        if (satelliteProbeStatus === "available") satelliteImageryStatusRef.current("partial");
+        else if (satelliteProbeStatus !== "no-coverage") satelliteImageryStatusRef.current("error");
         return;
       }
       if (sourceId === HIGH_RES_SOURCE_ID) {
@@ -733,10 +771,6 @@ export default function Terrain3DView({
     };
     const handleSatelliteSourceData = (event: { sourceId?: string; isSourceLoaded?: boolean }) => {
       if (!event.isSourceLoaded) return;
-      if (event.sourceId === SATELLITE_SOURCE_ID && satelliteImageryVisibleRef.current && satelliteObservationDateRef.current) {
-        satelliteLoadedOnce = true;
-        satelliteImageryStatusRef.current("available");
-      }
       if (event.sourceId === HIGH_RES_SOURCE_ID && highResolutionVisibleRef.current) {
         highResolutionLoadedOnce = true;
         highResolutionStatusRef.current(highResolutionImageryLoadStatus(highResolutionLoadedOnce, highResolutionHadError));
@@ -768,6 +802,7 @@ export default function Terrain3DView({
       map.off("error", handleError);
       map.off("sourcedata", handleSatelliteSourceData);
       map.getCanvas().removeEventListener("webglcontextlost", handleContextLost);
+      satelliteProbeController?.abort();
       onCameraReaderChange(null);
       onLocateElementReaderChange(null);
       map.remove();
@@ -781,7 +816,7 @@ export default function Terrain3DView({
   useEffect(() => {
     updateSatelliteImageryRef.current?.();
     refreshContoursRef.current?.();
-  }, [cartographicLayerOrder, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate,
+  }, [cartographicLayerOrder, satelliteImageryOpacity, satelliteImageryRetryRevision, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate,
     highResolutionImageryVisible, highResolutionImageryOpacity, highResolutionImagerySource,
     contoursVisible, contourInterval, contourOpacity, contourMajorLines, contourLabels, contourLineWidth, contourLineColor, theme]);
 

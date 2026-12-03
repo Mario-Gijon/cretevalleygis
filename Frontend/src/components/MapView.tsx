@@ -11,6 +11,7 @@ import XYZ from "ol/source/XYZ.js";
 import type DataTileSource from "ol/source/DataTile.js";
 import ImageWMS from "ol/source/ImageWMS.js";
 import type DataTile from "ol/DataTile.js";
+import type ImageTile from "ol/ImageTile.js";
 import type { TileSourceEvent } from "ol/source/Tile.js";
 import OlMap from "ol/Map.js";
 import LayerGroup from "ol/layer/Group.js";
@@ -46,7 +47,7 @@ import {
   type SatelliteImageryStatus,
   type GeographicOverlayId,
 } from "@/lib/cartographic-layers";
-import { buildGibsTileUrls, NASA_GIBS_PRODUCTS, type NasaGibsProductId } from "@/lib/nasa-gibs";
+import { buildGibsTileUrls, NASA_GIBS_PRODUCTS, nasaOpacityRatio, nasaReflectancePixelsContainData, type NasaGibsProductId } from "@/lib/nasa-gibs";
 import { TOPOGRAPHIC_LAYERS, type TopographicLayerId, type TopographicOpacity, type TopographicVisibility } from "@/lib/topographic-layers";
 import { CRETE_CENTER } from "@/lib/map-config";
 import {
@@ -137,6 +138,26 @@ function globalContourStyles(
 
 function colorChannel(color: string, channel: number): number {
   return Number.parseInt(color.slice(1 + channel * 2, 3 + channel * 2), 16);
+}
+
+function nasaTileContainsData(tile: ImageTile): boolean | null {
+  const image = tile.getImage();
+  if (!image) return null;
+  const dimensions = image as HTMLImageElement & HTMLCanvasElement & HTMLVideoElement;
+  const width = dimensions.naturalWidth || dimensions.videoWidth || dimensions.width;
+  const height = dimensions.naturalHeight || dimensions.videoHeight || dimensions.height;
+  if (!width || !height) return null;
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 32;
+    canvas.height = 32;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return null;
+    context.drawImage(image, 0, 0, 32, 32);
+    return nasaReflectancePixelsContainData(context.getImageData(0, 0, 32, 32).data);
+  } catch {
+    return null;
+  }
 }
 
 function interpolateChannel(input: unknown[], stops: Array<{ value: number; color: string }>, channel: number) {
@@ -366,6 +387,7 @@ type MapViewProps = {
   satelliteImageryOpacity: number;
   satelliteImagerySourceId: NasaGibsProductId;
   satelliteObservationDate: string | null;
+  satelliteImageryRetryRevision: number;
   highResolutionImageryVisible: boolean;
   highResolutionImageryOpacity: number;
   highResolutionImagerySource: HighResolutionImagerySourceId | null;
@@ -424,6 +446,7 @@ export default function MapView({
   satelliteImageryOpacity,
   satelliteImagerySourceId,
   satelliteObservationDate,
+  satelliteImageryRetryRevision,
   highResolutionImageryVisible,
   highResolutionImageryOpacity,
   highResolutionImagerySource,
@@ -499,10 +522,11 @@ export default function MapView({
       crossOrigin: "anonymous",
       attributions: '<a href="https://earthdata.nasa.gov/gibs" target="_blank" rel="noreferrer">NASA GIBS · ESDIS</a>',
     });
-    const nasaObservationLayer = new TileLayer({ source: nasaObservationSource, visible: false, opacity: satelliteImageryOpacity / 100, zIndex: 15 });
-    nasaObservationLayer.set("imagerySourceKey", `${satelliteImagerySourceId}:${satelliteObservationDate ?? "2000-01-01"}`);
+    const nasaObservationLayer = new TileLayer({ source: nasaObservationSource, visible: false, opacity: nasaOpacityRatio(satelliteImageryOpacity), zIndex: 15 });
+    nasaObservationLayer.set("imagerySourceKey", `${satelliteImagerySourceId}:${satelliteObservationDate ?? "2000-01-01"}:${satelliteImageryRetryRevision}`);
     nasaObservationLayer.set("imageryInitialized", false);
     nasaObservationLayer.set("imageryLoaded", false);
+    nasaObservationLayer.set("imageryStatus", "loading");
     const naturalEarthAttribution = '<a href="https://www.naturalearthdata.com/" target="_blank" rel="noreferrer">Made with Natural Earth</a>';
     const qgisSource = new ImageWMS({
       url: "/qgis/ogc/world",
@@ -1106,7 +1130,7 @@ export default function MapView({
     const layer = baseLayersRef.current?.nasaObservation;
     if (!layer) return;
     const sourceId = satelliteImagerySourceId;
-    const sourceKey = `${sourceId}:${satelliteObservationDate ?? "2000-01-01"}`;
+    const sourceKey = `${sourceId}:${satelliteObservationDate ?? "2000-01-01"}:${satelliteImageryRetryRevision}`;
     if (layer.get("imagerySourceKey") !== sourceKey || layer.get("imageryInitialized") !== true) {
       layer.setSource(new XYZ({
         urls: buildGibsTileUrls(sourceId, satelliteObservationDate ?? "2000-01-01"),
@@ -1117,30 +1141,53 @@ export default function MapView({
       layer.set("imagerySourceKey", sourceKey);
       layer.set("imageryInitialized", true);
       layer.set("imageryLoaded", false);
+      layer.set("imageryStatus", "loading");
     }
     const source = layer.getSource();
     if (!source) return;
-    let loaded = layer.get("imageryLoaded") === true;
-    const handleTileLoadStart = () => {
-      if (layer.getSource() === source && layer.getVisible()) onSatelliteImageryStatusChange(loaded ? "available" : "loading");
+    const tileCoverage = new globalThis.Map<string, "covered" | "empty" | "error">();
+    const pendingTiles = new Set<string>();
+    const publishCoverage = () => {
+      const covered = [...tileCoverage.values()].filter((status) => status === "covered").length;
+      const empty = [...tileCoverage.values()].filter((status) => status === "empty").length;
+      const errors = [...tileCoverage.values()].filter((status) => status === "error").length;
+      const status: SatelliteImageryStatus = covered > 0
+        ? empty + errors > 0 || pendingTiles.size === 0 && tileCoverage.size > covered ? "partial" : "available"
+        : pendingTiles.size > 0 ? "loading" : empty > 0 && errors === 0 ? "no-coverage" : errors > 0 ? "error" : "loading";
+      layer.set("imageryStatus", status);
+      layer.set("imageryLoaded", covered > 0);
+      if (layer.getSource() === source && layer.getVisible()) onSatelliteImageryStatusChange(status);
     };
-    const handleTileLoad = () => {
+    const handleTileLoadStart = (event: TileSourceEvent) => {
+      const key = event.tile.getKey();
+      if (!tileCoverage.has(key)) pendingTiles.add(key);
+      if (layer.getSource() === source && layer.getVisible() && layer.get("imageryStatus") !== "available") {
+        layer.set("imageryStatus", "loading");
+        onSatelliteImageryStatusChange("loading");
+      }
+    };
+    const handleTileLoad = (event: TileSourceEvent) => {
       if (layer.getSource() !== source) return;
-      loaded = true;
-      layer.set("imageryLoaded", true);
-      onSatelliteImageryStatusChange("available");
+      const tile = event.tile as ImageTile;
+      pendingTiles.delete(tile.getKey());
+      const hasData = nasaTileContainsData(tile);
+      tileCoverage.set(tile.getKey(), hasData === null ? "error" : hasData ? "covered" : "empty");
+      publishCoverage();
     };
-    const handleTileError = () => {
-      if (layer.getSource() === source && layer.getVisible() && !loaded) onSatelliteImageryStatusChange("error");
+    const handleTileError = (event: TileSourceEvent) => {
+      if (layer.getSource() !== source) return;
+      pendingTiles.delete(event.tile.getKey());
+      tileCoverage.set(event.tile.getKey(), "error");
+      publishCoverage();
     };
     const sourceKeys = [source.on("tileloadstart", handleTileLoadStart), source.on("tileloadend", handleTileLoad), source.on("tileloaderror", handleTileError)];
     layer.setSource(source);
     const visible = active && satelliteImageryVisible && Boolean(satelliteObservationDate);
-    layer.setOpacity(satelliteImageryOpacity / 100);
+    layer.setOpacity(nasaOpacityRatio(satelliteImageryOpacity));
     layer.setVisible(visible);
-    onSatelliteImageryStatusChange(visible ? loaded ? "available" : "loading" : satelliteImageryVisible && !satelliteObservationDate ? "error" : "disabled");
+    onSatelliteImageryStatusChange(visible ? layer.get("imageryStatus") as SatelliteImageryStatus : satelliteImageryVisible && !satelliteObservationDate ? "no-observations" : "disabled");
     return () => unByKey(sourceKeys);
-  }, [active, baseLayersRef, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate, onSatelliteImageryStatusChange]);
+  }, [active, baseLayersRef, satelliteImageryOpacity, satelliteImageryRetryRevision, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate, onSatelliteImageryStatusChange]);
 
   useEffect(() => {
     const layers = baseLayersRef.current;

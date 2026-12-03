@@ -1,12 +1,24 @@
 import * as THREE from "three";
 import { GEOGRAPHIC_OVERLAYS, HIGH_RESOLUTION_IMAGERY, resolveHighResolutionImagery, SATELLITE_IMAGERY_SOURCES, type GeographicOverlayId, type HighResolutionImageryMode, type HighResolutionImagerySourceId } from "@/lib/cartographic-layers";
-import { buildGibsTileUrls, NASA_GIBS_PRODUCTS, type NasaGibsProductId } from "@/lib/nasa-gibs";
+import { buildGibsTileUrls, classifyNasaTileCoverage, NASA_GIBS_PRODUCTS, nasaReflectancePixelsContainData, type NasaGibsProductId } from "@/lib/nasa-gibs";
 import { terrainGridFrame, type TerrainMeshData } from "@/lib/terrain-model-mesh";
 import type { TerrainModelResponse } from "@/lib/terrain-model";
 import { inverseUtmToWgs84, wgs84ToWebMercator } from "@/lib/terrain-coordinate-projection";
 
 const WEB_MERCATOR_LIMIT = 20_037_508.342789244;
 const MAX_TEXTURE_TILES = 16;
+
+class TileHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`La fuente de imagen respondió ${status}.`);
+  }
+}
+
+export class TerrainTextureNoCoverageError extends Error {
+  constructor() {
+    super("NASA GIBS no tiene imagen para esta zona y fecha.");
+  }
+}
 
 export type TerrainTextureRequest =
   | { id: "sentinel2024"; opacity: number }
@@ -77,8 +89,23 @@ function xyzLayout(extent: [number, number, number, number], maxZoom: number) {
 
 async function imageForUrl(url: string, signal: AbortSignal): Promise<ImageBitmap> {
   const response = await fetch(url, { signal, mode: "cors", cache: "force-cache" });
-  if (!response.ok) throw new Error(`La fuente de imagen respondió ${response.status}.`);
+  if (!response.ok) throw new TileHttpError(response.status);
   return createImageBitmap(await response.blob());
+}
+
+function nasaTileContainsData(bitmap: ImageBitmap): boolean {
+  const sample = document.createElement("canvas");
+  sample.width = 32;
+  sample.height = 32;
+  const context = sample.getContext("2d", { willReadFrequently: true });
+  if (!context) return true;
+  try {
+    context.drawImage(bitmap, 0, 0, sample.width, sample.height);
+    return nasaReflectancePixelsContainData(context.getImageData(0, 0, sample.width, sample.height).data);
+  } catch {
+    // Keep an otherwise valid image if this browser cannot inspect pixels.
+    return true;
+  }
 }
 
 async function xyzCanvas(
@@ -86,6 +113,7 @@ async function xyzCanvas(
   maxZoom: number,
   urls: string[],
   signal: AbortSignal,
+  detectNasaNoData = false,
 ): Promise<{ canvas: HTMLCanvasElement; extent: [number, number, number, number]; partialCoverage: boolean }> {
   const layout = xyzLayout(extent, maxZoom);
   const columns = layout.maxX - layout.minX + 1;
@@ -110,12 +138,31 @@ async function xyzCanvas(
     throw new DOMException("Solicitud cancelada", "AbortError");
   }
   const loadedTiles = settled.filter((result): result is PromiseFulfilledResult<{ bitmap: ImageBitmap; x: number; y: number }> => result.status === "fulfilled");
+  let coveredTiles = 0;
+  let emptyTiles = 0;
   loadedTiles.forEach(({ value: { bitmap, x, y } }) => {
+    if (detectNasaNoData && !nasaTileContainsData(bitmap)) {
+      emptyTiles += 1;
+      bitmap.close();
+      return;
+    }
+    coveredTiles += 1;
     context.drawImage(bitmap, (x - layout.minX) * 256, (y - layout.minY) * 256, 256, 256);
     bitmap.close();
   });
-  if (loadedTiles.length === 0) throw new Error("La fuente no devolvió teselas disponibles para esta fecha y cobertura.");
-  return { canvas, extent: layout.extent, partialCoverage: loadedTiles.length < settled.length };
+  if (detectNasaNoData) {
+    const notFoundTiles = settled.filter((result) => result.status === "rejected" && result.reason instanceof TileHttpError && result.reason.status === 404).length;
+    const errorTiles = settled.filter((result) => result.status === "rejected" && !(result.reason instanceof TileHttpError && result.reason.status === 404)).length;
+    const coverage = classifyNasaTileCoverage({ coveredTiles, emptyTiles, notFoundTiles, errorTiles });
+    if (coverage === "no-coverage") throw new TerrainTextureNoCoverageError();
+    if (coverage === "error") {
+      const failure = settled.find((result) => result.status === "rejected");
+      throw failure?.status === "rejected" ? failure.reason : new Error("No se pudo consultar la fuente NASA GIBS.");
+    }
+    return { canvas, extent: layout.extent, partialCoverage: coverage === "partial" };
+  }
+  if (coveredTiles === 0) throw new Error("La fuente no devolvió teselas disponibles para esta fecha y cobertura.");
+  return { canvas, extent: layout.extent, partialCoverage: coveredTiles < settled.length };
 }
 
 async function wmsCanvas(
@@ -167,7 +214,7 @@ export async function buildTerrainMapTexture(
       raster = { canvas: await wmsCanvas(HIGH_RESOLUTION_IMAGERY.pnoa.url, [HIGH_RESOLUTION_IMAGERY.pnoa.layer], extent, signal), extent, partialCoverage: false };
     } else if (request.id === "nasa") {
       const urls = buildGibsTileUrls(request.product, request.date);
-      raster = await xyzCanvas(extent, NASA_GIBS_PRODUCTS[request.product].maxZoom, urls, signal);
+      raster = await xyzCanvas(extent, NASA_GIBS_PRODUCTS[request.product].maxZoom, urls, signal, true);
     } else {
       raster = {
         canvas: await wmsCanvas("/qgis/ogc/world", [...GEOGRAPHIC_OVERLAYS[request.overlay].layers], extent, signal),

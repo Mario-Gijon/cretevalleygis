@@ -84,7 +84,7 @@ import {
 import type { GlobalContourInterval } from "@/lib/global-terrain-contours";
 import { booleanPreferenceOrDefault, choicePreferenceOrDefault, colorPreferenceOrDefault, isBoundedPreferenceNumber, numberPreferenceOrDefault, readStoredBooleanPreference } from "@/lib/display-preferences";
 import { useNasaGibsDates } from "@/hooks/useNasaGibsDates";
-import type { NasaGibsProductId } from "@/lib/nasa-gibs";
+import { isNasaGibsProductId, NASA_GIBS_PRODUCT_IDS, type NasaGibsDateSelection, type NasaGibsProductId } from "@/lib/nasa-gibs";
 import {
   DEFAULT_TOPOGRAPHIC_OPACITY,
   DEFAULT_TOPOGRAPHIC_VISIBILITY,
@@ -123,7 +123,7 @@ function initialTheme(): ThemeMode {
 
 function initialSatelliteImagerySource(): NasaGibsProductId {
   try {
-    return choicePreferenceOrDefault(window.localStorage.getItem("cv-gis-satellite-source"), ["viirs", "modis"], "viirs");
+    return choicePreferenceOrDefault(window.localStorage.getItem("cv-gis-satellite-source"), NASA_GIBS_PRODUCT_IDS, "viirs");
   } catch {
     return "viirs";
   }
@@ -435,14 +435,37 @@ export default function App() {
   const [satelliteImagerySourceId, setSatelliteImagerySourceId] = useState(initialSatelliteImagerySource);
   const [satelliteImageryOpacity, setSatelliteImageryOpacity] = useState(initialSatelliteImageryOpacity);
   const [satelliteImageryStatus, setSatelliteImageryStatus] = useState<SatelliteImageryStatus>("disabled");
-  const [satelliteObservationDates, setSatelliteObservationDates] = useState<Record<NasaGibsProductId, string | "latest">>({ viirs: "latest", modis: "latest" });
+  const [satelliteImageryRetryRevision, setSatelliteImageryRetryRevision] = useState(0);
+  const [satelliteObservationDateNotice, setSatelliteObservationDateNotice] = useState<string | null>(null);
+  const pendingSatelliteProductChangeRef = useRef<{ productId: NasaGibsProductId; date: string | null } | null>(null);
+  const [satelliteObservationDates, setSatelliteObservationDates] = useState<Record<NasaGibsProductId, NasaGibsDateSelection>>(
+    () => Object.fromEntries(NASA_GIBS_PRODUCT_IDS.map((productId) => [productId, "latest"])) as Record<NasaGibsProductId, NasaGibsDateSelection>,
+  );
   const [satelliteObservationDateError, setSatelliteObservationDateError] = useState<string | null>(null);
-  const nasaDateAvailability = useNasaGibsDates(satelliteImagerySourceId, satelliteImageryVisible);
+  const nasaDateAvailability = useNasaGibsDates(
+    satelliteImagerySourceId,
+    satelliteImageryVisible || pendingSatelliteProductChangeRef.current?.productId === satelliteImagerySourceId,
+  );
   const requestedObservationDate = satelliteObservationDates[satelliteImagerySourceId];
   const effectiveObservationDate = requestedObservationDate === "latest"
     ? nasaDateAvailability.dates.at(-1) ?? null
     : requestedObservationDate;
   const effectiveObservationDateAvailable = Boolean(effectiveObservationDate && nasaDateAvailability.dates.includes(effectiveObservationDate));
+  useEffect(() => {
+    const pending = pendingSatelliteProductChangeRef.current;
+    if (!pending || pending.productId !== satelliteImagerySourceId
+      || nasaDateAvailability.productId !== satelliteImagerySourceId
+      || nasaDateAvailability.loading || nasaDateAvailability.error) return;
+    const preserveDate = Boolean(pending.date && nasaDateAvailability.dates.includes(pending.date));
+    const selection: NasaGibsDateSelection = preserveDate ? pending.date as string : "latest";
+    pendingSatelliteProductChangeRef.current = null;
+    setSatelliteObservationDates((current) => ({ ...current, [satelliteImagerySourceId]: selection }));
+    setSatelliteObservationDateNotice(pending.date && !preserveDate
+      ? "Fecha no publicada para este producto; se eligió la última disponible."
+      : null);
+    setSatelliteObservationDateError(null);
+    if (satelliteImageryVisible) setSatelliteImageryStatus("loading");
+  }, [nasaDateAvailability.dates, nasaDateAvailability.error, nasaDateAvailability.loading, nasaDateAvailability.productId, satelliteImagerySourceId, satelliteImageryVisible]);
   const [highResolutionImageryVisible, setHighResolutionImageryVisible] = useState(initialHighResolutionImageryVisible);
   const [highResolutionImageryMode, setHighResolutionImageryMode] = useState<HighResolutionImageryMode>(initialHighResolutionImageryMode);
   const [highResolutionImageryOpacity, setHighResolutionImageryOpacity] = useState(initialHighResolutionImageryOpacity);
@@ -776,7 +799,9 @@ export default function App() {
   };
 
   const changeSatelliteImagerySource = (sourceId: SatelliteImagerySourceId) => {
-    if (sourceId !== "viirs" && sourceId !== "modis") return;
+    if (!isNasaGibsProductId(sourceId) || sourceId === satelliteImagerySourceId) return;
+    pendingSatelliteProductChangeRef.current = { productId: sourceId, date: effectiveObservationDate };
+    setSatelliteObservationDateNotice(null);
     setSatelliteImagerySourceId(sourceId);
     try {
       window.localStorage.setItem("cv-gis-satellite-source", sourceId);
@@ -787,15 +812,24 @@ export default function App() {
   };
 
   const changeObservationDate = (date: string | "latest") => {
+    if (!date) return;
     if (date !== "latest" && date && !nasaDateAvailability.dates.includes(date)) {
       setSatelliteObservationDateError("NASA GIBS no publica una observación para esa fecha.");
+      setSatelliteObservationDateNotice(null);
       setSatelliteObservationDates((current) => ({ ...current, [satelliteImagerySourceId]: date }));
-      setSatelliteImageryStatus("error");
+      setSatelliteImageryStatus("no-observations");
       return;
     }
     setSatelliteObservationDates((current) => ({ ...current, [satelliteImagerySourceId]: date }));
     setSatelliteObservationDateError(null);
+    setSatelliteObservationDateNotice(null);
     setSatelliteImageryStatus(satelliteImageryVisible ? "loading" : "disabled");
+  };
+
+  const retrySatelliteImagery = () => {
+    setSatelliteImageryRetryRevision((revision) => revision + 1);
+    nasaDateAvailability.refresh();
+    setSatelliteImageryStatus("loading");
   };
 
   const stepNasaDate = (step: -1 | 1) => {
@@ -1051,7 +1085,7 @@ export default function App() {
     imageryMode: highResolutionImageryMode,
     nasaVisible: satelliteImageryVisible,
     nasaProduct: satelliteImagerySourceId,
-    nasaDate: effectiveObservationDate ?? new Date().toISOString().slice(0, 10),
+    nasaDate: requestedObservationDate,
     cartographyVisible: baseMap === "qgis" || Object.values(overlayVisibility).some(Boolean),
     geographicVisibility: overlayVisibility,
     imageryOpacity: highResolutionImageryOpacity,
@@ -1926,14 +1960,17 @@ export default function App() {
             nasaDates={nasaDateAvailability.dates}
             nasaDateLoading={nasaDateAvailability.loading}
             nasaDateError={nasaDateAvailability.error}
+            nasaDateCatalogEmpty={nasaDateAvailability.catalogEmpty}
             requestedNasaDate={requestedObservationDate}
             effectiveNasaDate={effectiveObservationDate}
             nasaDateIsAvailable={effectiveObservationDateAvailable}
             nasaDateErrorMessage={satelliteObservationDateError}
+            nasaDateNotice={satelliteObservationDateNotice}
             onNasaVisibleChange={changeSatelliteImageryVisible}
             onNasaProductChange={(id) => changeSatelliteImagerySource(id)}
             onNasaDateChange={changeObservationDate}
             onNasaDateStep={stepNasaDate}
+            onNasaRetry={retrySatelliteImagery}
             onNasaOpacityChange={changeSatelliteImageryOpacity}
             highResolutionVisible={highResolutionImageryVisible}
             highResolutionMode={highResolutionImageryMode}
@@ -2229,6 +2266,7 @@ export default function App() {
             satelliteImageryOpacity={satelliteImageryOpacity}
             satelliteImagerySourceId={satelliteImagerySourceId}
             satelliteObservationDate={effectiveObservationDateAvailable ? effectiveObservationDate : null}
+            satelliteImageryRetryRevision={satelliteImageryRetryRevision}
             highResolutionImageryVisible={highResolutionImageryVisible}
             highResolutionImageryOpacity={highResolutionImageryOpacity}
             highResolutionImagerySource={highResolutionImagerySource}
@@ -2276,6 +2314,7 @@ export default function App() {
                 satelliteImageryOpacity={satelliteImageryOpacity}
                 satelliteImagerySourceId={satelliteImagerySourceId}
                 satelliteObservationDate={effectiveObservationDateAvailable ? effectiveObservationDate : null}
+                satelliteImageryRetryRevision={satelliteImageryRetryRevision}
                 highResolutionImageryVisible={highResolutionImageryVisible}
                 highResolutionImageryOpacity={highResolutionImageryOpacity}
                 highResolutionImagerySource={highResolutionImagerySource}

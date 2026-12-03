@@ -37,11 +37,13 @@ import {
   buildTerrainMapTexture,
   resolveTerrainImagerySource,
   terrainTextureUvForMesh,
+  TerrainTextureNoCoverageError,
   type TerrainTextureRequest,
 } from "@/lib/terrain-map-textures";
 import { CartographicLayerPanel } from "@/components/CartographicLayerPanel";
 import { GEOGRAPHIC_OVERLAYS, GLOBAL_CONTOUR_LAYER, type CartographicLayerId, type GeographicOverlayId, type HighResolutionImageryMode } from "@/lib/cartographic-layers";
-import { type NasaGibsProductId } from "@/lib/nasa-gibs";
+import { isNasaGibsProductId, nasaOpacityRatio, preserveGibsDateForProductChange, resolveGibsDateSelection, type NasaGibsDateSelection, type NasaGibsProductId } from "@/lib/nasa-gibs";
+import { useNasaGibsDates } from "@/hooks/useNasaGibsDates";
 import "@/components/IsolatedTerrainView.css";
 
 type TerrainNavigationItem = { id: string; name: string };
@@ -50,7 +52,7 @@ type TerrainImagePreferences = {
   imageryMode: HighResolutionImageryMode;
   nasaVisible: boolean;
   nasaProduct: NasaGibsProductId;
-  nasaDate: string;
+  nasaDate: NasaGibsDateSelection;
   cartographyVisible: boolean;
   geographicVisibility: Record<keyof typeof GEOGRAPHIC_OVERLAYS, boolean>;
   geographicOpacities: Record<keyof typeof GEOGRAPHIC_OVERLAYS, number>;
@@ -99,7 +101,7 @@ type TerrainTextureLayer = "imagery" | "nasa" | `geographic:${GeographicOverlayI
 type TerrainTextureState = TerrainImagePreferences & {
   geographicVisibility: Record<keyof typeof GEOGRAPHIC_OVERLAYS, boolean>;
 };
-type TextureLayerStatus = "idle" | "loading" | "available" | "partial" | "unavailable" | "error";
+type TextureLayerStatus = "idle" | "loading" | "available" | "partial" | "unavailable" | "no-observations" | "error";
 
 function idleTextureStatuses(): Record<TerrainTextureLayer, TextureLayerStatus> {
   return {
@@ -158,7 +160,7 @@ function readSessionRatio(key: string, fallback: number, minimum: number, maximu
 function readTextureState(defaults?: TerrainImagePreferences): TerrainTextureState {
   const fallback: TerrainTextureState = defaults ?? {
     imageryVisible: false, imageryMode: "automatic", nasaVisible: false, nasaProduct: "viirs",
-    nasaDate: new Date().toISOString().slice(0, 10), cartographyVisible: false,
+    nasaDate: "latest", cartographyVisible: false,
     geographicVisibility: { boundaries: true, localities: true, rivers: false, lakes: false },
     geographicOpacities: { boundaries: 100, localities: 100, rivers: 100, lakes: 100 },
     imageryOpacity: 100, nasaOpacity: 85, cartographyOpacity: 85,
@@ -173,8 +175,9 @@ function readTextureState(defaults?: TerrainImagePreferences): TerrainTextureSta
       imageryVisible: typeof stored.imageryVisible === "boolean" ? stored.imageryVisible : fallback.imageryVisible,
       imageryMode: stored.imageryMode === "sentinel2024" || stored.imageryMode === "pnoa" || stored.imageryMode === "automatic" ? stored.imageryMode : fallback.imageryMode,
       nasaVisible: typeof stored.nasaVisible === "boolean" ? stored.nasaVisible : fallback.nasaVisible,
-      nasaProduct: stored.nasaProduct === "modis" || stored.nasaProduct === "viirs" ? stored.nasaProduct : fallback.nasaProduct,
-      nasaDate: typeof stored.nasaDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(stored.nasaDate) ? stored.nasaDate : fallback.nasaDate,
+      nasaProduct: isNasaGibsProductId(stored.nasaProduct) ? stored.nasaProduct : fallback.nasaProduct,
+      nasaDate: stored.nasaDate === "latest" || typeof stored.nasaDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(stored.nasaDate)
+        ? stored.nasaDate : fallback.nasaDate,
       cartographyVisible: typeof stored.cartographyVisible === "boolean" ? stored.cartographyVisible : fallback.cartographyVisible,
       geographicVisibility: {
         boundaries: typeof storedVisibility?.boundaries === "boolean" ? storedVisibility.boundaries : fallback.geographicVisibility.boundaries,
@@ -416,6 +419,15 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const [emphasizeMajorContours, setEmphasizeMajorContours] = useState(() => readSessionBoolean(MODEL_CONTOUR_MAJORS_STORAGE_KEY, true));
   const [contourOpacity, setContourOpacity] = useState(() => readSessionRatio(MODEL_CONTOUR_OPACITY_STORAGE_KEY, 0.78, 0, 1));
   const [textureState, setTextureState] = useState<TerrainTextureState>(() => readTextureState(imagePreferences));
+  const [nasaRetryRevision, setNasaRetryRevision] = useState(0);
+  const [nasaDateNotice, setNasaDateNotice] = useState<string | null>(null);
+  const pendingNasaProductChangeRef = useRef<{ productId: NasaGibsProductId; selection: NasaGibsDateSelection } | null>(null);
+  const nasaDateAvailability = useNasaGibsDates(
+    textureState.nasaProduct,
+    textureState.nasaVisible || pendingNasaProductChangeRef.current?.productId === textureState.nasaProduct,
+  );
+  const effectiveNasaDate = resolveGibsDateSelection(textureState.nasaDate, nasaDateAvailability.dates);
+  const nasaDateIsAvailable = Boolean(effectiveNasaDate && nasaDateAvailability.dates.includes(effectiveNasaDate));
   const textureStateRef = useRef(textureState);
   textureStateRef.current = textureState;
   const [textureStatus, setTextureStatus] = useState<Record<TerrainTextureLayer, TextureLayerStatus>>(idleTextureStatuses);
@@ -946,7 +958,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   useEffect(() => {
     for (const [id, group] of Object.entries(textureGroupsRef.current) as Array<[TerrainTextureLayer, THREE.Group]>) {
       const opacity = id === "imagery" ? textureState.imageryOpacity / 100
-        : id === "nasa" ? textureState.nasaOpacity / 100
+        : id === "nasa" ? nasaOpacityRatio(textureState.nasaOpacity)
           : textureState.geographicOpacities[id.slice(11) as GeographicOverlayId] / 100;
       group.traverse((child) => {
         if (!(child instanceof THREE.Mesh)) return;
@@ -1012,6 +1024,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       const controller = new AbortController();
       textureControllersRef.current[id] = controller;
       textureRequestKeysRef.current[id] = requestKey;
+      if (id === "nasa" && textureGroupsRef.current[id]) removeTextureLayer(id, false);
       setTextureStatus((current) => ({ ...current, [id]: "loading" }));
       const selectedData = variants[modelExtentRef.current].data ?? variants.isolated.data ?? variants.context.data;
       if (!selectedData) {
@@ -1056,7 +1069,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
           const material = new THREE.MeshBasicMaterial({
             map: texture,
             transparent: true,
-            opacity: latestOpacity / 100,
+            opacity: id === "nasa" ? nasaOpacityRatio(latestOpacity) : latestOpacity / 100,
             depthWrite: false,
             depthTest: true,
             polygonOffset: true,
@@ -1090,7 +1103,10 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
           || (reason instanceof DOMException && reason.name === "AbortError")) return;
         delete textureControllersRef.current[id];
         delete textureRequestKeysRef.current[id];
-        setTextureStatus((current) => ({ ...current, [id]: "error" }));
+        setTextureStatus((current) => ({
+          ...current,
+          [id]: id === "nasa" && reason instanceof TerrainTextureNoCoverageError ? "unavailable" : "error",
+        }));
       }
     };
     const runLayer = (id: TerrainTextureLayer, request: TerrainTextureRequest | null, status: TextureLayerStatus = "idle") => {
@@ -1098,7 +1114,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
         void showTextureLayer(id, request);
         return;
       }
-      if (status === "idle" || status === "unavailable") removeTextureLayer(id);
+      if (status === "idle" || status === "unavailable" || id === "nasa") removeTextureLayer(id);
       else {
         textureControllersRef.current[id]?.abort();
         delete textureControllersRef.current[id];
@@ -1130,9 +1146,11 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     const runner = textureLayerRunnerRef.current;
     if (!runner || loadState.status !== "ready") return;
     if (!textureState.nasaVisible) runner("nasa", null);
-    else if (!textureState.nasaDate) runner("nasa", null, "error");
-    else runner("nasa", { id: "nasa", opacity: textureState.nasaOpacity, product: textureState.nasaProduct, date: textureState.nasaDate });
-  }, [loadState, meshVariants, rendererVersion, textureState.nasaVisible, textureState.nasaDate, textureState.nasaOpacity, textureState.nasaProduct]);
+    else if (nasaDateAvailability.loading) runner("nasa", null, "loading");
+    else if (nasaDateAvailability.error) runner("nasa", null, "error");
+    else if (nasaDateAvailability.catalogEmpty || !nasaDateIsAvailable || !effectiveNasaDate) runner("nasa", null, "no-observations");
+    else runner("nasa", { id: "nasa", opacity: textureState.nasaOpacity, product: textureState.nasaProduct, date: effectiveNasaDate });
+  }, [effectiveNasaDate, loadState, meshVariants, nasaDateAvailability.catalogEmpty, nasaDateAvailability.error, nasaDateAvailability.loading, nasaDateIsAvailable, nasaRetryRevision, rendererVersion, textureState.nasaOpacity, textureState.nasaProduct, textureState.nasaVisible]);
 
   useEffect(() => {
     const runner = textureLayerRunnerRef.current;
@@ -1352,6 +1370,49 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     ...change,
     geographicVisibility: change.geographicVisibility ?? current.geographicVisibility,
   }));
+
+  const changeNasaProduct = (productId: NasaGibsProductId) => {
+    if (productId === textureState.nasaProduct) return;
+    pendingNasaProductChangeRef.current = { productId, selection: textureState.nasaDate };
+    setNasaDateNotice(null);
+    updateTextureState({ nasaProduct: productId });
+  };
+  const changeNasaDate = (date: NasaGibsDateSelection) => {
+    if (!date) return;
+    setNasaDateNotice(null);
+    updateTextureState({ nasaDate: date });
+  };
+  const retryNasa = () => {
+    setNasaRetryRevision((revision) => revision + 1);
+    nasaDateAvailability.refresh();
+  };
+
+  useEffect(() => {
+    const pending = pendingNasaProductChangeRef.current;
+    if (!pending || pending.productId !== textureState.nasaProduct
+      || nasaDateAvailability.productId !== textureState.nasaProduct
+      || nasaDateAvailability.loading || nasaDateAvailability.error) return;
+    const selection = preserveGibsDateForProductChange(pending.selection, nasaDateAvailability.dates);
+    pendingNasaProductChangeRef.current = null;
+    setTextureState((current) => current.nasaProduct === pending.productId && current.nasaDate !== selection
+      ? { ...current, nasaDate: selection }
+      : current);
+    setNasaDateNotice(selection === "latest" && pending.selection !== "latest"
+      ? "Fecha no publicada para este producto; se eligió la última disponible."
+      : null);
+  }, [nasaDateAvailability.dates, nasaDateAvailability.error, nasaDateAvailability.loading, nasaDateAvailability.productId, textureState.nasaProduct]);
+
+  useEffect(() => {
+    const today = new Date().toISOString().slice(0, 10);
+    if (!textureState.nasaVisible || pendingNasaProductChangeRef.current
+      || nasaDateAvailability.loading || nasaDateAvailability.error || nasaDateAvailability.catalogEmpty
+      || textureState.nasaDate === "latest" || nasaDateAvailability.dates.includes(textureState.nasaDate)
+      || textureState.nasaDate !== today) return;
+    setTextureState((current) => current.nasaProduct === textureState.nasaProduct && current.nasaDate === today
+      ? { ...current, nasaDate: "latest" }
+      : current);
+    setNasaDateNotice("La fecha de hoy aún no está publicada; se eligió la última disponible.");
+  }, [nasaDateAvailability.catalogEmpty, nasaDateAvailability.dates, nasaDateAvailability.error, nasaDateAvailability.loading, textureState.nasaDate, textureState.nasaProduct, textureState.nasaVisible]);
 
   useEffect(() => {
     const cached = contourCacheRef.current;
@@ -1622,8 +1683,17 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
                 nasaOpacity: textureState.nasaOpacity,
                 nasaStatus: textureStatus.nasa,
                 onNasaVisibleChange: (value) => updateTextureState({ nasaVisible: value }),
-                onNasaProductChange: (value) => updateTextureState({ nasaProduct: value }),
-                onNasaDateChange: (value) => updateTextureState({ nasaDate: value }),
+                onNasaProductChange: changeNasaProduct,
+                onNasaDateChange: changeNasaDate,
+                nasaDates: nasaDateAvailability.dates,
+                nasaDateLoading: nasaDateAvailability.loading,
+                nasaDateError: nasaDateAvailability.error,
+                nasaDateCatalogEmpty: nasaDateAvailability.catalogEmpty,
+                effectiveNasaDate,
+                nasaDateIsAvailable,
+                nasaDateNotice,
+                nasaDateErrorMessage: null,
+                onNasaRetry: retryNasa,
                 onNasaOpacityChange: (value) => updateTextureState({ nasaOpacity: value }),
                 overlayVisibility: textureState.geographicVisibility,
                 overlayOpacities: textureState.geographicOpacities,

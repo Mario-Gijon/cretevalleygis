@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import {
   buildGibsDescribeDomainsUrl,
-  parseGibsAvailableDates,
+  gibsDatesAvailableAsOf,
+  parseGibsDateCatalog,
 } from "@/lib/nasa-gibs";
 import type { NasaGibsProductId } from "@/lib/nasa-gibs";
 
@@ -11,13 +12,15 @@ const CACHE_TTL_MS = 15 * 60 * 1000;
 
 function datesAvailableAsOfToday(dates: string[]): string[] {
   const todayUtc = new Date().toISOString().slice(0, 10);
-  return dates.filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= todayUtc);
+  return gibsDatesAvailableAsOf(dates, todayUtc);
 }
 
 export type NasaDateAvailability = {
+  productId: NasaGibsProductId;
   dates: string[];
   loading: boolean;
   error: boolean;
+  catalogEmpty: boolean;
   refresh: () => void;
 };
 
@@ -70,8 +73,9 @@ export function useNasaGibsDates(productId: NasaGibsProductId, enabled: boolean)
         if (!response.ok) throw new Error(`NASA GIBS responded with ${response.status}`);
         // GIBS may publish the next UTC day early. The observation calendar
         // must only offer dates that have actually begun in UTC.
-        const parsedDates = datesAvailableAsOfToday(parseGibsAvailableDates(await response.text()));
-        if (parsedDates.length === 0) throw new Error("NASA GIBS did not return available dates");
+        const catalog = parseGibsDateCatalog(await response.text());
+        if (!catalog.valid) throw new Error("NASA GIBS returned an invalid temporal catalog");
+        const parsedDates = datesAvailableAsOfToday(catalog.dates);
         dateCache.set(productId, { dates: parsedDates, expiresAt: Date.now() + CACHE_TTL_MS });
         setDateResult({ productId, dates: parsedDates });
         setError(false);
@@ -91,5 +95,15 @@ export function useNasaGibsDates(productId: NasaGibsProductId, enabled: boolean)
     };
   }, [enabled, productId, revision]);
 
-  return { dates, loading, error, refresh: () => setRevision((value) => value + 1) };
+  const matchesRequestedProduct = dateResult.productId === productId;
+  const currentError = matchesRequestedProduct && error;
+  const currentLoading = enabled && (loading || !matchesRequestedProduct);
+  return {
+    productId,
+    dates,
+    loading: currentLoading,
+    error: currentError,
+    catalogEmpty: !currentLoading && !currentError && dates.length === 0,
+    refresh: () => setRevision((value) => value + 1),
+  };
 }

@@ -11,6 +11,7 @@
     "test:global-terrain-contours": "node --experimental-strip-types scripts/test-global-terrain-contours.mjs",
     "test:terrain-coordinate-projection": "node --experimental-strip-types scripts/test-terrain-coordinate-projection.mjs",
     "test:high-resolution-imagery": "node --experimental-strip-types scripts/test-high-resolution-imagery.mjs",
+    "test:nasa-gibs": "node --experimental-strip-types scripts/test-nasa-gibs.mjs",
     "test:persistence": "node --experimental-strip-types scripts/test-projects-api.mjs",
     "test:shared-session": "node --experimental-strip-types --test scripts/test-shared-session.mjs",
     "test:projects-api": "node --experimental-strip-types scripts/test-projects-api.mjs",
