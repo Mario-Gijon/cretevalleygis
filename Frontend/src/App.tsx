@@ -302,6 +302,10 @@ export default function App() {
   const elevationProfiles = useElevationProfiles();
   const geometryBuffer = useGeometryBuffer();
   const geometryOperations = useGeometryOperations();
+  const geometryWorkspaceContextRef = useRef(0);
+  const geometryOperationContextKey = projectCatalog.activeProjectId
+    ? `project:${projectCatalog.activeProjectId}`
+    : `temporary:${geometryWorkspaceContextRef.current}`;
   const pointInspector = usePointInspector();
   const placeSearchMarker = usePlaceSearchMarker();
   const terrainAnalysis = useTerrainAnalysis();
@@ -539,8 +543,8 @@ export default function App() {
   }, [drawingTools.elements, geometryBuffer.syncElements]);
 
   useEffect(() => {
-    geometryOperations.syncAreas(drawingTools.elements);
-  }, [drawingTools.elements, geometryOperations.syncAreas]);
+    geometryOperations.syncAreas(drawingTools.elements, geometryOperationContextKey);
+  }, [drawingTools.elements, geometryOperationContextKey, geometryOperations.syncAreas]);
 
   const handleMapStatus = useCallback((status: MapStatus) => {
     setMapStatus(status);
@@ -1241,21 +1245,16 @@ export default function App() {
     setGeometryOperationsOpen(true);
   };
 
-  const generateGeometryOperationPreview = (operation: Parameters<typeof geometryOperations.generatePreview>[0], areaAId: string, areaBId: string) => {
-    void geometryOperations.generatePreview(
-      operation,
-      drawingTools.elements.find((element) => element.id === areaAId),
-      drawingTools.elements.find((element) => element.id === areaBId),
-    );
+  const generateGeometryOperationPreview = (operation: Parameters<typeof geometryOperations.generatePreview>[0], areaIds: string[]) => {
+    void geometryOperations.generatePreview(operation, areaIds, geometryOperationContextKey);
   };
 
   const confirmGeometryOperation = (
     operation: Parameters<typeof geometryOperations.getConfirmableResult>[0],
-    areaAId: string,
-    areaBId: string,
+    areaIds: string[],
     name: string,
   ) => {
-    const result = geometryOperations.getConfirmableResult(operation, areaAId, areaBId);
+    const result = geometryOperations.getConfirmableResult(operation, areaIds, geometryOperationContextKey);
     if (!result) return;
     geometryOperations.clearPreview();
     const id = drawingTools.addSurfaceGeometryFromGeoJSON(result, name);
@@ -1319,6 +1318,7 @@ export default function App() {
   };
 
   const resetProjectLocalViews = useCallback(() => {
+    geometryWorkspaceContextRef.current += 1;
     terrainAnalysis.resetWorkspace();
     geometryOperations.clearPreview();
     setGeometryOperationsOpen(false);
@@ -2068,6 +2068,7 @@ export default function App() {
             />
             {geometryOperationsOpen && <GeometryOperationsPanel
               areas={areaElements}
+              contextKey={geometryOperationContextKey}
               preview={geometryOperations.preview}
               onGeneratePreview={generateGeometryOperationPreview}
               onConfirm={confirmGeometryOperation}

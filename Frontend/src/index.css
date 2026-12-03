@@ -2053,6 +2053,59 @@ button {
   font-size: 10px;
 }
 
+.geometry-operations-area-picker {
+  min-width: 0;
+  margin: 0;
+  padding: 6px 7px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+
+.geometry-operations-area-picker legend {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 570;
+}
+
+.geometry-operations-area-list {
+  display: grid;
+  max-height: 148px;
+  gap: 2px;
+  overflow: auto;
+}
+
+.geometry-operations-area-option {
+  display: flex;
+  min-width: 0;
+  min-height: 27px;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 4px;
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 9px;
+  cursor: pointer;
+}
+
+.geometry-operations-area-option:hover {
+  background: var(--surface-soft);
+}
+
+.geometry-operations-area-option input {
+  flex: 0 0 auto;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--cv-blue);
+}
+
+.geometry-operations-area-option span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .geometry-operations-area-row select:focus-visible,
 .geometry-operations-field select:focus-visible,
 .geometry-operations-field input:focus-visible {

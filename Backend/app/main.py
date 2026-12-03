@@ -62,6 +62,7 @@ from app.geometry_operations import (
     GeometryEngineUnavailable,
     GeometryOperationError,
     create_buffer,
+    create_multiple_overlay,
     create_overlay,
 )
 from app.place_search import PlaceSearchUnavailable, SOURCE_LABEL as PLACE_SEARCH_SOURCE, search_places
@@ -146,6 +147,13 @@ class GeometryOverlayRequest(BaseModel):
     operation: Literal["union", "intersection", "difference"]
     geometry_a: dict[str, Any]
     geometry_b: dict[str, Any]
+
+
+class GeometryOverlayMultipleRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    operation: Literal["union", "intersection", "difference", "symmetric_difference"]
+    geometries: list[dict[str, Any]]
 
 
 class TerrainModelPoint(BaseModel):
@@ -563,6 +571,7 @@ async def request_validation_handler(request: Request, error: RequestValidationE
         "/api/terrain/jobs",
         "/api/geometry/buffer",
         "/api/geometry/overlay",
+        "/api/geometry/overlay/multiple",
     }:
         # Do not echo submitted geometry fragments or parser internals.
         if request.url.path in {"/api/analysis/jobs", "/api/terrain/jobs"}:
@@ -1766,6 +1775,23 @@ def create_geometry_buffer_endpoint(request: GeometryBufferRequest) -> dict[str,
 def create_geometry_overlay_endpoint(request: GeometryOverlayRequest) -> dict[str, Any]:
     try:
         return create_overlay(request.operation, request.geometry_a, request.geometry_b)
+    except GeometryEngineUnavailable as error:
+        logger.error("The local geometry engine is unavailable: %s", error)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="El motor geométrico no está disponible en este momento.",
+        ) from error
+    except GeometryOperationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+
+
+@app.post("/api/geometry/overlay/multiple")
+def create_geometry_overlay_multiple_endpoint(request: GeometryOverlayMultipleRequest) -> dict[str, Any]:
+    try:
+        return create_multiple_overlay(request.operation, request.geometries)
     except GeometryEngineUnavailable as error:
         logger.error("The local geometry engine is unavailable: %s", error)
         raise HTTPException(

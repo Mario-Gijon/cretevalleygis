@@ -169,6 +169,40 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200, reused)
         self.assertEqual(reused["result_status"], "success")
 
+    def test_multiple_overlay_result_can_be_saved_loaded_and_reused(self) -> None:
+        areas = [
+            {"type": "Polygon", "coordinates": [[[0, 0], [3, 0], [3, 3], [0, 3], [0, 0]]]},
+            {"type": "Polygon", "coordinates": [[[2, 0], [5, 0], [5, 3], [2, 3], [2, 0]]]},
+            {"type": "Polygon", "coordinates": [[[4, 1], [6, 1], [6, 4], [4, 4], [4, 1]]]},
+        ]
+        status, _, overlay = http_request(
+            "POST",
+            "/api/geometry/overlay/multiple",
+            {"operation": "union", "geometries": areas},
+        )
+        self.assertEqual(status, 200, overlay)
+        self.assertEqual(overlay["operation"], "union")
+        self.assertEqual(overlay["processing_crs"], "EPSG:3857")
+        saved_path, _, saved = self.create_geometry("multiple union fixture", overlay["geometry"])
+        status, _, loaded = http_request("GET", saved_path)
+        self.assertEqual(status, 200, loaded)
+        self.assertEqual(loaded["geometry"], saved["geometry"])
+
+        status, _, reused = http_request(
+            "POST",
+            "/api/geometry/overlay/multiple",
+            {"operation": "difference", "geometries": [loaded["geometry"], areas[0], areas[1]]},
+        )
+        self.assertEqual(status, 200, reused)
+        self.assertEqual(reused["result_status"], "success")
+
+        status, _, invalid = http_request(
+            "POST",
+            "/api/geometry/overlay/multiple",
+            {"operation": "symmetric_difference", "geometries": areas},
+        )
+        self.assertEqual(status, 422, invalid)
+
     def test_raster_extent_limit_is_reported_separately_from_vector_validity(self) -> None:
         extensive = {
             "type": "Polygon",

@@ -24,6 +24,8 @@ MAX_BUFFERED_SPAN_METERS = 500_000.0
 MAX_GEOMETRY_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
 MAX_OVERLAY_INPUT_VERTICES = MAX_GEOMETRY_VERTICES * 2
 MAX_OVERLAY_RESULT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
+MAX_OVERLAY_MULTIPLE_GEOMETRIES = 20
+MAX_OVERLAY_INTERMEDIATE_VERTICES = MAX_OVERLAY_INPUT_VERTICES
 BUFFER_QUADRANT_SEGMENTS = 32
 MIN_BUFFER_SUPPORTED_LATITUDE = -80.0
 MAX_BUFFER_SUPPORTED_LATITUDE = 84.0
@@ -101,6 +103,7 @@ def _load_and_validate_geometry(
     *,
     metric_operation: bool = False,
     max_input_vertices: int = MAX_GEOMETRY_VERTICES,
+    validate_topology: bool = True,
 ) -> tuple[ogr.Geometry, tuple[float, float, float, float]]:
     if not isinstance(geojson_geometry, dict):
         raise GeometryOperationError("geometry debe ser una geometría GeoJSON.")
@@ -163,7 +166,7 @@ def _load_and_validate_geometry(
             f"Región geográfica no compatible: EPSG:3857 no representa latitudes fuera de ±{MAX_WEB_MERCATOR_LATITUDE:.8f}°; las regiones polares requieren otro flujo."
         )
 
-    if not geometry.IsValid():
+    if validate_topology and not geometry.IsValid():
         raise GeometryOperationError("Geometría inválida: la topología no es válida en WGS84.")
     geometry.AssignSpatialReference(_wgs84_spatial_reference())
     return geometry, (min_x, min_y, max_x, max_y)
@@ -287,84 +290,161 @@ def _surface_components(geometry: ogr.Geometry) -> tuple[list[ogr.Geometry], int
     return [], 1
 
 
-def create_overlay(
-    operation: str,
-    geometry_a_json: dict[str, Any],
-    geometry_b_json: dict[str, Any],
-) -> dict[str, Any]:
-    """Apply a planar overlay in Web Mercator, matching OpenLayers map geometry."""
-    if operation not in {"union", "intersection", "difference"}:
-        raise GeometryOperationError("La operación debe ser union, intersection o difference.")
+def _load_overlay_inputs(
+    geometries_json: list[dict[str, Any]],
+    geometry_labels: list[str],
+) -> list[ogr.Geometry]:
+    """Validate all structures and the aggregate budget before topology checks."""
+    geometries: list[ogr.Geometry] = []
+    input_vertices = 0
+    for geometry_json, label in zip(geometries_json, geometry_labels, strict=True):
+        try:
+            geometry, _ = _load_and_validate_geometry(geometry_json, validate_topology=False)
+        except GeometryOperationError as error:
+            raise GeometryOperationError(f"{label}: {error}") from error
+        if geometry.GetGeometryName().upper() not in {"POLYGON", "MULTIPOLYGON"}:
+            raise GeometryOperationError(f"{label} debe ser Polygon o MultiPolygon.")
+        geometries.append(geometry)
+        input_vertices += _count_vertices(geometry)
+        if input_vertices > MAX_OVERLAY_INPUT_VERTICES:
+            raise GeometryOperationError(
+                f"Complejidad excesiva: todas las áreas superan el límite conjunto de "
+                f"{MAX_OVERLAY_INPUT_VERTICES:,} vértices."
+            )
 
-    try:
-        geometry_a_wgs84, _ = _load_and_validate_geometry(geometry_a_json)
-    except GeometryOperationError as error:
-        raise GeometryOperationError(f"geometry_a: {error}") from error
-    try:
-        geometry_b_wgs84, _ = _load_and_validate_geometry(geometry_b_json)
-    except GeometryOperationError as error:
-        raise GeometryOperationError(f"geometry_b: {error}") from error
+    for geometry, label in zip(geometries, geometry_labels, strict=True):
+        if not geometry.IsValid():
+            raise GeometryOperationError(f"{label}: Geometría inválida: la topología no es válida en WGS84.")
+    return geometries
 
-    if geometry_a_wgs84.GetGeometryName().upper() not in {"POLYGON", "MULTIPOLYGON"}:
-        raise GeometryOperationError("geometry_a debe ser Polygon o MultiPolygon.")
-    if geometry_b_wgs84.GetGeometryName().upper() not in {"POLYGON", "MULTIPOLYGON"}:
-        raise GeometryOperationError("geometry_b debe ser Polygon o MultiPolygon.")
 
-    input_vertices = _count_vertices(geometry_a_wgs84) + _count_vertices(geometry_b_wgs84)
-    if input_vertices > MAX_OVERLAY_INPUT_VERTICES:
-        raise GeometryOperationError(
-            f"Complejidad excesiva: ambas áreas superan el límite conjunto de {MAX_OVERLAY_INPUT_VERTICES:,} vértices."
-        )
-    processing_crs = OVERLAY_PROCESSING_CRS
+def _project_overlay_inputs(geometries: list[ogr.Geometry]) -> tuple[list[ogr.Geometry], osr.SpatialReference]:
     overlay_reference = _web_mercator_spatial_reference()
     try:
         to_overlay_crs = osr.CoordinateTransformation(_wgs84_spatial_reference(), overlay_reference)
-        geometry_a_projected = geometry_a_wgs84.Clone()
-        geometry_b_projected = geometry_b_wgs84.Clone()
-        geometry_a_projected.Transform(to_overlay_crs)
-        geometry_b_projected.Transform(to_overlay_crs)
+        projected = [geometry.Clone() for geometry in geometries]
+        for geometry in projected:
+            geometry.Transform(to_overlay_crs)
     except (RuntimeError, ValueError) as error:
-        raise GeometryOperationError("No se pudieron proyectar ambas áreas a EPSG:3857.") from error
+        raise GeometryOperationError("No se pudieron proyectar las áreas a EPSG:3857.") from error
 
-    if not geometry_a_projected.IsValid() or not geometry_b_projected.IsValid():
+    for geometry in projected:
+        if not geometry.IsValid():
+            raise GeometryOperationError(
+                "Geometría inválida: un área no es válida en la proyección EPSG:3857 del mapa; "
+                "no se alteraron los originales."
+            )
+    return projected, overlay_reference
+
+
+def _raise_geos_operation_error(error: RuntimeError, fallback: str) -> None:
+    if "geos" in str(error).lower():
+        raise GeometryEngineUnavailable("GEOS no está disponible en esta instalación de GDAL.") from error
+    raise GeometryOperationError(fallback) from error
+
+
+def _cascaded_union(geometries: list[ogr.Geometry]) -> ogr.Geometry:
+    """Union all polygon members in one GEOS cascaded-union operation."""
+    if not geometries:
+        raise GeometryOperationError("La unión requiere al menos dos áreas.")
+    collection = ogr.Geometry(ogr.wkbMultiPolygon)
+    spatial_reference = geometries[0].GetSpatialReference()
+    if spatial_reference is not None:
+        collection.AssignSpatialReference(spatial_reference)
+    for geometry in geometries:
+        if geometry.GetGeometryName().upper() == "POLYGON":
+            members = [geometry]
+        else:
+            members = [geometry.GetGeometryRef(index) for index in range(geometry.GetGeometryCount())]
+        for member in members:
+            if collection.AddGeometry(member) != ogr.OGRERR_NONE:
+                raise GeometryOperationError("No se pudieron reunir todos los componentes para la unión múltiple.")
+    try:
+        result = collection.UnionCascaded()
+    except RuntimeError as error:
+        _raise_geos_operation_error(error, "GEOS no pudo completar la unión múltiple.")
+    if result is None:
+        raise GeometryEngineUnavailable("GEOS no devolvió un resultado para la unión múltiple.")
+    return result
+
+
+def _check_intermediate_complexity(geometry: ogr.Geometry) -> None:
+    if _count_vertices(geometry) > MAX_OVERLAY_INTERMEDIATE_VERTICES:
         raise GeometryOperationError(
-            "Geometría inválida: una de las áreas no es válida en la proyección EPSG:3857 del mapa; no se alteraron los originales."
+            "Complejidad excesiva: un resultado intermedio supera el límite de "
+            f"{MAX_OVERLAY_INTERMEDIATE_VERTICES:,} vértices."
         )
 
+
+def _calculate_overlay(
+    operation: str,
+    geometries: list[ogr.Geometry],
+    *,
+    multiple: bool,
+) -> ogr.Geometry:
     try:
         if operation == "union":
-            result_projected = geometry_a_projected.Union(geometry_b_projected)
+            result = _cascaded_union(geometries) if multiple else geometries[0].Union(geometries[1])
         elif operation == "intersection":
-            result_projected = geometry_a_projected.Intersection(geometry_b_projected)
+            result = geometries[0].Clone()
+            for geometry in geometries[1:]:
+                result = result.Intersection(geometry)
+                if result is None:
+                    raise GeometryEngineUnavailable("GEOS no devolvió un resultado para la intersección.")
+                _check_intermediate_complexity(result)
+                if result.IsEmpty():
+                    break
+        elif operation == "difference":
+            exclusions = _cascaded_union(geometries[1:]) if multiple and len(geometries) > 2 else geometries[1]
+            if multiple and len(geometries) > 2:
+                _check_intermediate_complexity(exclusions)
+            result = geometries[0].Difference(exclusions)
+        elif operation == "symmetric_difference":
+            result = geometries[0].SymDifference(geometries[1])
         else:
-            result_projected = geometry_a_projected.Difference(geometry_b_projected)
+            raise GeometryOperationError("La operación geométrica no está disponible.")
     except RuntimeError as error:
-        if "geos" in str(error).lower():
-            raise GeometryEngineUnavailable("GEOS no está disponible en esta instalación de GDAL.") from error
-        raise GeometryOperationError("GEOS no pudo completar la operación para estas áreas.") from error
+        _raise_geos_operation_error(error, "GEOS no pudo completar la operación geométrica.")
 
-    if result_projected is None:
+    if result is None:
         raise GeometryEngineUnavailable("GEOS no devolvió un resultado para la operación geométrica.")
+    _check_intermediate_complexity(result)
+    return result
 
+
+def _empty_overlay_result(operation: str, warning: str) -> dict[str, Any]:
+    return {
+        "operation": operation,
+        "geometry": None,
+        "result_geometry_type": None,
+        "result_status": "empty",
+        "processing_crs": OVERLAY_PROCESSING_CRS,
+        "warnings": [warning],
+    }
+
+
+def _serialize_overlay_result(
+    operation: str,
+    result_projected: ogr.Geometry,
+    overlay_reference: osr.SpatialReference,
+) -> dict[str, Any]:
     surfaces, lower_dimension_count = _surface_components(result_projected)
     warnings: list[str] = []
     if not surfaces:
         if lower_dimension_count:
-            warnings.append("Las áreas solo comparten un borde o vértice; no existe superficie común para crear un área.")
-        elif operation == "difference":
-            warnings.append("No queda superficie de A después de restar el área B.")
+            return _empty_overlay_result(
+                operation,
+                "Las áreas solo comparten un borde o vértice; no existe superficie común para crear un área.",
+            )
+        if operation == "difference":
+            warning = "No queda superficie de A después de restar las áreas excluidas."
         elif operation == "intersection":
-            warnings.append("Las áreas no tienen una superficie común.")
+            warning = "Las áreas no tienen una superficie común."
+        elif operation == "symmetric_difference":
+            warning = "Las áreas son idénticas; no queda superficie exclusiva."
         else:
             raise GeometryOperationError("La unión no produjo una superficie válida.")
-        return {
-            "operation": operation,
-            "geometry": None,
-            "result_geometry_type": None,
-            "result_status": "empty",
-            "processing_crs": processing_crs,
-            "warnings": warnings,
-        }
+        return _empty_overlay_result(operation, warning)
 
     result_surface_projected = surfaces[0] if len(surfaces) == 1 else ogr.Geometry(ogr.wkbMultiPolygon)
     if len(surfaces) > 1:
@@ -403,6 +483,18 @@ def create_overlay(
     geometry_type_names = {"POLYGON": "Polygon", "MULTIPOLYGON": "MultiPolygon"}
     try:
         result_geometry = json.loads(result_wgs84.ExportToJson())
+        validate_geojson_geometry(result_geometry)
+    except GeoJSONValidationError as error:
+        if "vertex limit" in str(error):
+            raise GeometryOperationError(
+                f"Complejidad excesiva: el resultado supera el límite de {MAX_OVERLAY_RESULT_VERTICES:,} vértices."
+            ) from error
+        if "size limit" in str(error):
+            raise GeometryOperationError(
+                "Complejidad excesiva: el resultado supera el límite de persistencia de "
+                f"{MAX_PERSISTED_GEOMETRY_JSON_BYTES / (1024 * 1024):g} MiB."
+            ) from error
+        raise GeometryOperationError(f"Geometría inválida: el resultado no cumple el contrato GeoJSON ({error}).") from error
     except (TypeError, ValueError, RuntimeError) as error:
         raise GeometryOperationError("No se pudo serializar la geometría resultante.") from error
 
@@ -411,6 +503,45 @@ def create_overlay(
         "geometry": result_geometry,
         "result_geometry_type": geometry_type_names[result_type],
         "result_status": "success",
-        "processing_crs": processing_crs,
+        "processing_crs": OVERLAY_PROCESSING_CRS,
         "warnings": warnings,
     }
+
+
+def create_overlay(
+    operation: str,
+    geometry_a_json: dict[str, Any],
+    geometry_b_json: dict[str, Any],
+) -> dict[str, Any]:
+    """Apply the original binary planar overlay contract in Web Mercator."""
+    if operation not in {"union", "intersection", "difference"}:
+        raise GeometryOperationError("La operación debe ser union, intersection o difference.")
+    labels = ["geometry_a", "geometry_b"]
+    geometries = _load_overlay_inputs([geometry_a_json, geometry_b_json], labels)
+    projected, overlay_reference = _project_overlay_inputs(geometries)
+    result = _calculate_overlay(operation, projected, multiple=False)
+    return _serialize_overlay_result(operation, result, overlay_reference)
+
+
+def create_multiple_overlay(
+    operation: str,
+    geometries_json: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Apply a bounded planar operation to an ordered list of surface geometries."""
+    supported_operations = {"union", "intersection", "difference", "symmetric_difference"}
+    if operation not in supported_operations:
+        raise GeometryOperationError(
+            "La operación debe ser union, intersection, difference o symmetric_difference."
+        )
+    if not isinstance(geometries_json, list) or not 2 <= len(geometries_json) <= MAX_OVERLAY_MULTIPLE_GEOMETRIES:
+        raise GeometryOperationError(
+            f"La operación múltiple requiere entre 2 y {MAX_OVERLAY_MULTIPLE_GEOMETRIES} áreas."
+        )
+    if operation == "symmetric_difference" and len(geometries_json) != 2:
+        raise GeometryOperationError("La diferencia simétrica requiere exactamente 2 áreas.")
+
+    labels = [f"geometries[{index}]" for index in range(len(geometries_json))]
+    geometries = _load_overlay_inputs(geometries_json, labels)
+    projected, overlay_reference = _project_overlay_inputs(geometries)
+    result = _calculate_overlay(operation, projected, multiple=True)
+    return _serialize_overlay_result(operation, result, overlay_reference)

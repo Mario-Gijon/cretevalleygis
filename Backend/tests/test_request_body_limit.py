@@ -74,7 +74,7 @@ class RequestBodyLimitTests(unittest.IsolatedAsyncioTestCase):
 
         middleware = ApiRequestBodyLimit(app, maximum_bytes=1)
         await middleware(
-            {"type": "http", "path": "/api/geometry/buffer", "method": "POST", "headers": []},
+            {"type": "http", "path": "/api/geometry/overlay/multiple", "method": "POST", "headers": []},
             receive,
             send,
         )

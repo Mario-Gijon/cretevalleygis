@@ -11,17 +11,19 @@ import { Fill, Stroke, Style } from "ol/style.js";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { getGeometryInfo, type GeometryInfo } from "@/lib/geometry-metrics";
 import { isSurfaceGeometryType, type GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
+import {
+  geometryOperationRequestIsCurrent,
+  geometryOperationResultState,
+  geometryOperationSelectionIsValid,
+  type GeometryOperationIdentity,
+  type GeometryOperationName,
+} from "@/lib/geometry-operation-selection";
 
-export type GeometryOverlayOperation = "union" | "intersection" | "difference";
+export type GeometryOverlayOperation = GeometryOperationName;
 export type GeometryOperationPreviewStatus = "loading" | "preview" | "empty" | "error";
 
-export type GeometryOperationPreview = {
+export type GeometryOperationPreview = GeometryOperationIdentity & {
   status: GeometryOperationPreviewStatus;
-  operation: GeometryOverlayOperation;
-  areaAId: string;
-  areaAGeometryRevision: number;
-  areaBId: string;
-  areaBGeometryRevision: number;
   geometry?: GeoJSONSurfaceGeometry;
   geometryInfo?: Extract<GeometryInfo, { kind: "Area" }>;
   processingCrs?: string;
@@ -45,8 +47,10 @@ type GeometryOverlayError = {
 type GeometryOperationAreaRef = {
   geometryType: DrawnElement["geometryType"];
   geometryRevision: number;
+  geoJsonGeometry?: GeoJSONSurfaceGeometry;
 };
 
+const MAX_OPERATION_AREAS = 20;
 const geoJsonFormat = new GeoJSON();
 const operationPreviewStyle = new Style({
   fill: new Fill({ color: "rgba(194, 232, 18, 0.22)" }),
@@ -68,8 +72,31 @@ async function parseResponse(response: Response): Promise<GeometryOverlayRespons
   }
 }
 
-function hasSurface(element: DrawnElement | undefined): element is DrawnElement & { geoJsonGeometry: GeoJSONSurfaceGeometry } {
+function hasSurface(element: DrawnElement | GeometryOperationAreaRef | undefined): element is {
+  geometryType: DrawnElement["geometryType"];
+  geometryRevision: number;
+  geoJsonGeometry: GeoJSONSurfaceGeometry;
+} {
   return Boolean(element?.geoJsonGeometry && isSurfaceGeometryType(element.geometryType));
+}
+
+function currentAreaRevisions(areas: Map<string, GeometryOperationAreaRef>): Map<string, number> {
+  return new Map([...areas.entries()]
+    .filter(([, area]) => isSurfaceGeometryType(area.geometryType) && area.geoJsonGeometry)
+    .map(([id, area]) => [id, area.geometryRevision]));
+}
+
+function selectionIsCurrent(
+  identity: GeometryOperationIdentity,
+  contextKey: string,
+  areas: Map<string, GeometryOperationAreaRef>,
+): boolean {
+  if (identity.contextKey !== contextKey || identity.areaIds.length < 2 || identity.areaIds.length > MAX_OPERATION_AREAS) return false;
+  if (new Set(identity.areaIds).size !== identity.areaIds.length) return false;
+  return identity.areaIds.every((id, index) => {
+    const area = areas.get(id);
+    return Boolean(area && hasSurface(area) && area.geometryRevision === identity.areaGeometryRevisions[index]);
+  });
 }
 
 export function useGeometryOperations() {
@@ -78,6 +105,7 @@ export function useGeometryOperations() {
   const [preview, setPreview] = useState<GeometryOperationPreview | null>(null);
   const previewRef = useRef(preview);
   const currentAreasRef = useRef(new Map<string, GeometryOperationAreaRef>());
+  const currentContextRef = useRef("");
   const activeControllerRef = useRef<AbortController | null>(null);
   const requestTokenRef = useRef(0);
   previewRef.current = preview;
@@ -95,22 +123,21 @@ export function useGeometryOperations() {
     publish(null);
   }, [previewSource, publish]);
 
-  const syncAreas = useCallback((elements: DrawnElement[]) => {
+  const syncAreas = useCallback((elements: DrawnElement[], contextKey: string) => {
+    if (currentContextRef.current !== contextKey) {
+      currentContextRef.current = contextKey;
+      clearPreview();
+    }
     currentAreasRef.current = new Map(elements.map((element) => [element.id, {
       geometryType: element.geometryType,
       geometryRevision: element.geometryRevision,
+      geoJsonGeometry: element.geoJsonGeometry && isSurfaceGeometryType(element.geometryType)
+        ? element.geoJsonGeometry : undefined,
     }]));
 
     const current = previewRef.current;
     if (!current || (current.status !== "loading" && current.status !== "preview")) return;
-    const areaA = currentAreasRef.current.get(current.areaAId);
-    const areaB = currentAreasRef.current.get(current.areaBId);
-    if (
-      areaA?.geometryRevision === current.areaAGeometryRevision
-      && areaB?.geometryRevision === current.areaBGeometryRevision
-      && isSurfaceGeometryType(areaA.geometryType)
-      && isSurfaceGeometryType(areaB.geometryType)
-    ) return;
+    if (selectionIsCurrent(current, contextKey, currentAreasRef.current)) return;
 
     requestTokenRef.current += 1;
     activeControllerRef.current?.abort();
@@ -121,47 +148,48 @@ export function useGeometryOperations() {
       status: "error",
       geometry: undefined,
       geometryInfo: undefined,
-      message: "Una de las áreas originales cambió o se eliminó. Genera una vista previa nueva.",
+      message: current.contextKey !== contextKey
+        ? "Cambió el espacio de trabajo. Genera una vista previa nueva."
+        : "Un área original cambió o se eliminó. Genera una vista previa nueva.",
     });
-  }, [previewSource, publish]);
+  }, [clearPreview, previewSource, publish]);
 
   const generatePreview = useCallback(async (
     operation: GeometryOverlayOperation,
-    areaA: DrawnElement | undefined,
-    areaB: DrawnElement | undefined,
+    areaIds: string[],
+    contextKey: string,
   ) => {
-    if (!areaA || !areaB || areaA.id === areaB.id || !hasSurface(areaA) || !hasSurface(areaB)) {
-      previewSource.clear(true);
-      publish({
-        status: "error",
-        operation,
-        areaAId: areaA?.id ?? "",
-        areaAGeometryRevision: areaA?.geometryRevision ?? -1,
-        areaBId: areaB?.id ?? "",
-        areaBGeometryRevision: areaB?.geometryRevision ?? -1,
-        warnings: [],
-        message: "Selecciona dos áreas distintas con geometrías disponibles.",
-      });
-      return;
-    }
-
-    const currentA = currentAreasRef.current.get(areaA.id);
-    const currentB = currentAreasRef.current.get(areaB.id);
+    const uniqueIds = [...new Set(areaIds)];
     if (
-      currentA?.geometryRevision !== areaA.geometryRevision
-      || currentB?.geometryRevision !== areaB.geometryRevision
+      currentContextRef.current !== contextKey
+      || !geometryOperationSelectionIsValid(operation, areaIds)
+      || uniqueIds.some((id) => !hasSurface(currentAreasRef.current.get(id)))
     ) {
       previewSource.clear(true);
       publish({
         status: "error",
         operation,
-        areaAId: areaA.id,
-        areaAGeometryRevision: areaA.geometryRevision,
-        areaBId: areaB.id,
-        areaBGeometryRevision: areaB.geometryRevision,
+        areaIds: [...areaIds],
+        areaGeometryRevisions: areaIds.map((id) => currentAreasRef.current.get(id)?.geometryRevision ?? -1),
+        contextKey,
         warnings: [],
-        message: "Una de las áreas originales cambió. Selecciónala de nuevo antes de calcular.",
+        message: operation === "symmetric_difference"
+          ? "La diferencia simétrica necesita exactamente dos áreas disponibles."
+          : "Selecciona al menos dos áreas disponibles y distintas.",
       });
+      return;
+    }
+
+    const selectedAreas = uniqueIds.map((id) => currentAreasRef.current.get(id)!);
+    const identity: GeometryOperationIdentity = {
+      operation,
+      areaIds: [...uniqueIds],
+      areaGeometryRevisions: selectedAreas.map((area) => area.geometryRevision),
+      contextKey,
+    };
+    if (!selectionIsCurrent(identity, currentContextRef.current, currentAreasRef.current)) {
+      previewSource.clear(true);
+      publish({ status: "error", ...identity, warnings: [], message: "Una de las áreas cambió. Selecciónala de nuevo antes de calcular." });
       return;
     }
 
@@ -170,24 +198,27 @@ export function useGeometryOperations() {
     const controller = new AbortController();
     activeControllerRef.current = controller;
     const token = ++requestTokenRef.current;
-    const requestIsCurrent = () => requestTokenRef.current === token && !controller.signal.aborted;
-    const identity = {
-      operation,
-      areaAId: areaA.id,
-      areaAGeometryRevision: areaA.geometryRevision,
-      areaBId: areaB.id,
-      areaBGeometryRevision: areaB.geometryRevision,
-    };
+    const requestIsCurrent = () => requestTokenRef.current === token
+      && !controller.signal.aborted
+      && currentContextRef.current === contextKey
+      && selectionIsCurrent(identity, contextKey, currentAreasRef.current)
+      && geometryOperationRequestIsCurrent(
+        token,
+        requestTokenRef.current,
+        controller.signal.aborted,
+        identity,
+        identity,
+        currentAreaRevisions(currentAreasRef.current),
+      );
     publish({ status: "loading", ...identity, warnings: [] });
 
     try {
-      const response = await protectedFetch("/api/geometry/overlay", {
+      const response = await protectedFetch("/api/geometry/overlay/multiple", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           operation,
-          geometry_a: areaA.geoJsonGeometry,
-          geometry_b: areaB.geoJsonGeometry,
+          geometries: selectedAreas.map((area) => area.geoJsonGeometry),
         }),
         signal: controller.signal,
       });
@@ -209,7 +240,8 @@ export function useGeometryOperations() {
         publish({ status: "error", ...identity, warnings, message: "El backend devolvió otra operación. Inténtalo de nuevo." });
         return;
       }
-      if (result.result_status === "empty" && result.geometry === null && !result.result_geometry_type) {
+      const resultState = geometryOperationResultState(result.result_status, result.geometry, result.result_geometry_type);
+      if (resultState === "empty") {
         previewSource.clear(true);
         publish({
           status: "empty",
@@ -221,7 +253,7 @@ export function useGeometryOperations() {
         return;
       }
       if (
-        result.result_status !== "success"
+        resultState !== "success"
         || !result.geometry
         || !isSurfaceGeometryType(result.geometry.type)
         || result.result_geometry_type !== result.geometry.type
@@ -235,14 +267,6 @@ export function useGeometryOperations() {
         });
         return;
       }
-
-      const latestA = currentAreasRef.current.get(areaA.id);
-      const latestB = currentAreasRef.current.get(areaB.id);
-      if (
-        !requestIsCurrent()
-        || latestA?.geometryRevision !== areaA.geometryRevision
-        || latestB?.geometryRevision !== areaB.geometryRevision
-      ) return;
 
       const projectedGeometry = geoJsonFormat.readGeometry(result.geometry, {
         dataProjection: "EPSG:4326",
@@ -275,6 +299,7 @@ export function useGeometryOperations() {
         return;
       }
 
+      if (!requestIsCurrent()) return;
       previewSource.addFeature(new Feature<Geometry>({ geometry: projectedGeometry }));
       publish({
         status: "preview",
@@ -285,7 +310,7 @@ export function useGeometryOperations() {
         warnings,
       });
     } catch (error) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !requestIsCurrent()) return;
       publish({
         status: "error",
         ...identity,
@@ -301,26 +326,28 @@ export function useGeometryOperations() {
 
   const getConfirmableResult = useCallback((
     operation: GeometryOverlayOperation,
-    areaAId: string,
-    areaBId: string,
+    areaIds: string[],
+    contextKey: string,
   ): GeoJSONSurfaceGeometry | null => {
     const current = previewRef.current;
+    const expected: GeometryOperationIdentity = {
+      operation,
+      areaIds: [...areaIds],
+      areaGeometryRevisions: areaIds.map((id) => currentAreasRef.current.get(id)?.geometryRevision ?? -1),
+      contextKey,
+    };
     if (
       current?.status !== "preview"
-      || current.operation !== operation
-      || current.areaAId !== areaAId
-      || current.areaBId !== areaBId
       || !current.geometry
-    ) return null;
-    const areaA = currentAreasRef.current.get(areaAId);
-    const areaB = currentAreasRef.current.get(areaBId);
-    if (
-      !areaA
-      || !areaB
-      || areaA.geometryRevision !== current.areaAGeometryRevision
-      || areaB.geometryRevision !== current.areaBGeometryRevision
-      || !isSurfaceGeometryType(areaA.geometryType)
-      || !isSurfaceGeometryType(areaB.geometryType)
+      || !geometryOperationRequestIsCurrent(
+        requestTokenRef.current,
+        requestTokenRef.current,
+        false,
+        current,
+        expected,
+        currentAreaRevisions(currentAreasRef.current),
+      )
+      || !selectionIsCurrent(current, contextKey, currentAreasRef.current)
     ) return null;
     return current.geometry;
   }, []);

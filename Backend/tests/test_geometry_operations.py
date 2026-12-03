@@ -5,14 +5,17 @@ from __future__ import annotations
 import json
 import math
 import unittest
+from unittest import mock
 
 from osgeo import ogr, osr
 
 from app.geometry_operations import (
     MAX_BUFFER_INPUT_VERTICES,
     MAX_GEOMETRY_VERTICES,
+    MAX_OVERLAY_INPUT_VERTICES,
     GeometryOperationError,
     create_buffer,
+    create_multiple_overlay,
     create_overlay,
 )
 from app.geojson_validation import validate_geojson_geometry
@@ -67,6 +70,9 @@ def projected_area(geojson: dict) -> float:
 class GeometryOperationTests(unittest.TestCase):
     def overlay(self, operation: str, a: dict, b: dict) -> dict:
         return create_overlay(operation, a, b)
+
+    def multiple(self, operation: str, *geometries: dict) -> dict:
+        return create_multiple_overlay(operation, list(geometries))
 
     def assert_overlay_areas(self, a: dict, b: dict) -> None:
         before_a = json.loads(json.dumps(a))
@@ -239,6 +245,130 @@ class GeometryOperationTests(unittest.TestCase):
         too_detailed = regular_polygon(MAX_GEOMETRY_VERTICES + 1)
         with self.assertRaisesRegex(GeometryOperationError, r"límite de entrada.*50,000 vértices"):
             self.overlay("union", too_detailed, contained)
+
+    def test_symmetric_difference_overlap_disjoint_identical_and_contained(self) -> None:
+        a = rectangle(0, 0, 4, 4)
+        b = rectangle(2, 0, 6, 4)
+        result = self.multiple("symmetric_difference", a, b)
+        intersection = self.overlay("intersection", a, b)
+        self.assertEqual(result["operation"], "symmetric_difference")
+        self.assertEqual(result["result_geometry_type"], "MultiPolygon")
+        self.assertTrue(math.isclose(
+            projected_area(result["geometry"]),
+            projected_area(a) + projected_area(b) - 2 * projected_area(intersection["geometry"]),
+            rel_tol=1e-8,
+        ))
+
+        disjoint = self.multiple("symmetric_difference", a, rectangle(8, 0, 9, 1))
+        self.assertTrue(math.isclose(
+            projected_area(disjoint["geometry"]),
+            projected_area(a) + projected_area(rectangle(8, 0, 9, 1)),
+            rel_tol=1e-8,
+        ))
+        identical = self.multiple("symmetric_difference", a, a)
+        self.assertEqual(identical["result_status"], "empty")
+        self.assertIn("idénticas", identical["warnings"][0])
+
+        inner = rectangle(1, 1, 2, 2)
+        contained = self.multiple("symmetric_difference", a, inner)
+        self.assertEqual(contained["result_geometry_type"], "Polygon")
+        self.assertEqual(len(contained["geometry"]["coordinates"]), 2)
+        self.assertTrue(math.isclose(
+            projected_area(contained["geometry"]),
+            projected_area(a) - projected_area(inner),
+            rel_tol=1e-8,
+        ))
+
+    def test_three_area_union_and_intersection_use_surface_set_semantics(self) -> None:
+        a = rectangle(0, 0, 3, 3)
+        b = rectangle(1, 0, 4, 3)
+        c = rectangle(2, 1, 5, 4)
+        union = self.multiple("union", a, b, c)
+        pairwise = self.overlay("union", self.overlay("union", a, b)["geometry"], c)
+        self.assertTrue(math.isclose(projected_area(union["geometry"]), projected_area(pairwise["geometry"]), rel_tol=1e-8))
+
+        intersection = self.multiple("intersection", rectangle(0, 0, 4, 4), rectangle(1, 1, 5, 5), rectangle(2, 2, 6, 6))
+        self.assertTrue(math.isclose(projected_area(intersection["geometry"]), projected_area(rectangle(2, 2, 4, 4)), rel_tol=1e-8))
+        empty = self.multiple("intersection", a, rectangle(3, 0, 4, 3), c)
+        self.assertEqual(empty["result_status"], "empty")
+        edge = self.multiple("intersection", a, rectangle(3, 0, 4, 3), rectangle(2, 0, 5, 3))
+        self.assertEqual(edge["result_status"], "empty")
+        vertex = self.multiple("intersection", a, rectangle(3, 3, 4, 4), rectangle(0, 0, 5, 5))
+        self.assertEqual(vertex["result_status"], "empty")
+
+    def test_multi_difference_unions_exclusions_and_preserves_originals(self) -> None:
+        main = rectangle(0, 0, 10, 10)
+        exclusion_a = rectangle(1, 1, 6, 6)
+        exclusion_b = rectangle(4, 4, 8, 8)
+        outside = rectangle(12, 12, 13, 13)
+        original = json.loads(json.dumps([main, exclusion_a, exclusion_b, outside]))
+        result = self.multiple("difference", main, exclusion_a, exclusion_b, outside)
+        unioned_exclusions = self.overlay("union", exclusion_a, exclusion_b)
+        expected = self.overlay("difference", main, unioned_exclusions["geometry"])
+        self.assertTrue(math.isclose(projected_area(result["geometry"]), projected_area(expected["geometry"]), rel_tol=1e-8))
+        self.assertEqual([main, exclusion_a, exclusion_b, outside], original)
+        fully_removed = self.multiple("difference", main, main, rectangle(20, 20, 21, 21))
+        self.assertEqual(fully_removed["result_status"], "empty")
+
+    def test_multiple_union_keeps_holes_multipolygons_and_regional_inputs(self) -> None:
+        holed = polygon(
+            [[0, 0], [5, 0], [5, 5], [0, 5], [0, 0]],
+            [[1, 1], [1, 4], [4, 4], [4, 1], [1, 1]],
+        )
+        separated = multipolygon(rectangle(7, 0, 8, 1), rectangle(10, 0, 11, 1))
+        result = self.multiple("union", holed, separated, rectangle(13, 0, 14, 1))
+        self.assertEqual(result["result_geometry_type"], "MultiPolygon")
+        self.assertTrue(any(len(component) == 2 for component in result["geometry"]["coordinates"]))
+
+        # A combined request spans multiple UTM zones and remains in map-aligned Web Mercator.
+        national = self.multiple(
+            "intersection",
+            rectangle(-12, 31, 18, 51),
+            rectangle(-8, 35, 7, 48),
+            rectangle(-2, 37, 5, 46),
+        )
+        self.assertEqual(national["processing_crs"], "EPSG:3857")
+        self.assertTrue(math.isclose(projected_area(national["geometry"]), projected_area(rectangle(-2, 37, 5, 46)), rel_tol=1e-8))
+
+    def test_multiple_overlay_rejects_bad_cardinality_types_and_operations(self) -> None:
+        area = rectangle(0, 0, 1, 1)
+        with self.assertRaisesRegex(GeometryOperationError, "entre 2 y 20"):
+            create_multiple_overlay("union", [area])
+        with self.assertRaisesRegex(GeometryOperationError, "entre 2 y 20"):
+            create_multiple_overlay("union", [area] * 21)
+        with self.assertRaisesRegex(GeometryOperationError, "exactamente 2"):
+            self.multiple("symmetric_difference", area, area, area)
+        with self.assertRaisesRegex(GeometryOperationError, "symmetric_difference"):
+            self.multiple("bad", area, area)
+        with self.assertRaisesRegex(GeometryOperationError, "Polygon o MultiPolygon"):
+            self.multiple("union", area, {"type": "Point", "coordinates": [0, 0]})
+        with self.assertRaisesRegex(GeometryOperationError, "Geometría inválida"):
+            self.multiple("union", polygon([[0, 0], [2, 2], [0, 2], [2, 0], [0, 0]]), area)
+        with self.assertRaisesRegex(GeometryOperationError, "antimeridiano"):
+            self.multiple("union", polygon([[179, 10], [-179, 10], [-179, 11], [179, 11], [179, 10]]), area)
+
+    def test_multiple_overlay_combined_and_intermediate_vertex_budgets(self) -> None:
+        area = rectangle(0, 0, 1, 1)
+        with mock.patch("app.geometry_operations.MAX_OVERLAY_INPUT_VERTICES", 9):
+            with self.assertRaisesRegex(GeometryOperationError, "límite conjunto de 9"):
+                self.multiple("union", area, area)
+        with mock.patch("app.geometry_operations.MAX_OVERLAY_INPUT_VERTICES", 10):
+            self.assertEqual(self.multiple("union", area, area)["result_status"], "success")
+        with mock.patch("app.geometry_operations.MAX_OVERLAY_INTERMEDIATE_VERTICES", 4):
+            with self.assertRaisesRegex(GeometryOperationError, "resultado intermedio"):
+                self.multiple("union", area, rectangle(0.5, 0, 1.5, 1))
+
+    def test_multiple_overlay_checks_aggregate_budget_before_topology_validation(self) -> None:
+        invalid_ring = [[0, 0], [2, 2], [0, 2], [2, 0]] * 10_000 + [[0, 0]]
+        invalid_area = polygon(invalid_ring)
+        details = [invalid_area, regular_polygon(40_001, center=(10, 10)), regular_polygon(40_001, center=(20, 20))]
+        with self.assertRaisesRegex(GeometryOperationError, "límite conjunto"):
+            create_multiple_overlay("union", details)
+
+    def test_multiple_union_rejects_output_over_persistence_vertex_limit(self) -> None:
+        details = [regular_polygon(5_001, center=(-3.7 + index * 0.1, 40.4), radius=0.01) for index in range(11)]
+        with self.assertRaisesRegex(GeometryOperationError, "resultado supera el límite de 50,000"):
+            create_multiple_overlay("union", details)
 
     def test_buffers_accept_point_line_and_polygon_and_reject_antimeridian_crossing(self) -> None:
         geometries = (

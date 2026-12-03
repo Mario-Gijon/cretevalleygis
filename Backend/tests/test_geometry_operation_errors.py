@@ -71,6 +71,21 @@ class GeometryOperationErrorResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("geometría vectorial puede guardarse", body["detail"])
         self.assertIn("límites del análisis de terreno", body["detail"])
 
+    async def test_multiple_overlay_validation_does_not_echo_submitted_geometry(self) -> None:
+        error = RequestValidationError([{
+            "loc": ("body", "geometries", 0),
+            "type": "value_error",
+            "msg": "Value error, invalid ring",
+            "input": {"type": "Polygon", "coordinates": [["private data"]]},
+            "ctx": {"error": ValueError("invalid ring")},
+        }])
+        response = await request_validation_handler(request("/api/geometry/overlay/multiple"), error)
+        body = json.loads(response.body)
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(body["detail"], "Request body or parameters are invalid for this GIS operation.")
+        self.assertNotIn("coordinates", body["detail"])
+        self.assertNotIn("private data", body["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()
