@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { GitCompareArrows, LoaderCircle, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
@@ -9,7 +9,9 @@ import {
   differenceAreaIds,
   geometryOperationIdentityIsCurrent,
   geometryOperationSelectionIsValid,
+  normalizeGeometryOperationSelectionState,
   normalizeGeometryOperationSelection,
+  transitionGeometryOperationSelection,
   toggleGeometryOperationArea,
 } from "@/lib/geometry-operation-selection";
 
@@ -39,6 +41,10 @@ const operationLabels: Record<GeometryOverlayOperation, string> = {
 
 const operations = Object.entries(operationLabels) as [GeometryOverlayOperation, string][];
 
+function sameAreaIds(first: string[], second: string[]): boolean {
+  return first.length === second.length && first.every((id, index) => id === second[index]);
+}
+
 export function GeometryOperationsPanel({
   areas,
   contextKey,
@@ -49,16 +55,23 @@ export function GeometryOperationsPanel({
   onClose,
 }: GeometryOperationsPanelProps) {
   const eligibleAreas = areas.filter((area) => isSurfaceGeometryType(area.geometryType) && area.geoJsonGeometry);
-  const availableIds = useMemo(() => new Set(eligibleAreas.map((area) => area.id)), [eligibleAreas]);
+  const availableIds = useMemo(
+    () => new Set(areas.filter((area) => isSurfaceGeometryType(area.geometryType) && area.geoJsonGeometry).map((area) => area.id)),
+    [areas],
+  );
   const [selectedIds, setSelectedIds] = useState(eligibleAreas.slice(0, 2).map((area) => area.id));
   const [mainAreaId, setMainAreaId] = useState(eligibleAreas[0]?.id ?? "");
   const [exclusionIds, setExclusionIds] = useState(eligibleAreas.filter((area) => area.id !== eligibleAreas[0]?.id).slice(0, 1).map((area) => area.id));
   const [operation, setOperation] = useState<GeometryOverlayOperation>("union");
   const [name, setName] = useState("Resultado geométrico");
 
+  const selectionState = useMemo(
+    () => normalizeGeometryOperationSelectionState({ selectedIds, mainAreaId, exclusionIds }, availableIds),
+    [selectedIds, mainAreaId, exclusionIds, availableIds],
+  );
   const activeSelection = operation === "difference"
-    ? differenceAreaIds(mainAreaId, normalizeGeometryOperationSelection(exclusionIds.filter((id) => id !== mainAreaId), availableIds, 19))
-    : normalizeGeometryOperationSelection(selectedIds, availableIds);
+    ? differenceAreaIds(selectionState.mainAreaId, selectionState.exclusionIds)
+    : selectionState.selectedIds;
   const selectedAreas = activeSelection.map((id) => eligibleAreas.find((area) => area.id === id)).filter((area): area is DrawnElement => Boolean(area));
   const currentIdentity = preview && preview.operation === operation && preview.contextKey === contextKey
     ? geometryOperationIdentityIsCurrent(preview, {
@@ -73,38 +86,55 @@ export function GeometryOperationsPanel({
   const loading = currentIdentity && preview?.status === "loading";
   const selectionReady = geometryOperationSelectionIsValid(operation, activeSelection);
 
+  useEffect(() => {
+    const changed = !sameAreaIds(selectedIds, selectionState.selectedIds)
+      || mainAreaId !== selectionState.mainAreaId
+      || !sameAreaIds(exclusionIds, selectionState.exclusionIds);
+    if (!changed) return;
+    setSelectedIds(selectionState.selectedIds);
+    setMainAreaId(selectionState.mainAreaId);
+    setExclusionIds(selectionState.exclusionIds);
+    onClearPreview();
+  }, [availableIds, selectedIds, mainAreaId, exclusionIds, selectionState, onClearPreview]);
+
   const updateOperation = (next: GeometryOverlayOperation) => {
     if (next === operation) return;
-    if (operation === "difference") {
-      const current = differenceAreaIds(mainAreaId, exclusionIds);
-      setSelectedIds(current.slice(0, 20));
-    } else if (next === "difference") {
-      setMainAreaId(selectedIds[0] ?? eligibleAreas[0]?.id ?? "");
-      setExclusionIds(selectedIds.slice(1, 20));
-    }
+    const nextState = transitionGeometryOperationSelection(operation, next, selectionState, availableIds);
+    setSelectedIds(nextState.selectedIds);
+    setMainAreaId(nextState.mainAreaId);
+    setExclusionIds(nextState.exclusionIds);
     setOperation(next);
     onClearPreview();
   };
 
   const toggle = (id: string, difference = false) => {
     if (difference) {
-      if (id === mainAreaId) return;
-      setExclusionIds((current) => toggleGeometryOperationArea(current, id, 19));
+      if (id === selectionState.mainAreaId) return;
+      setExclusionIds((current) => toggleGeometryOperationArea(
+        normalizeGeometryOperationSelection(current, availableIds, 19).filter((candidate) => candidate !== selectionState.mainAreaId),
+        id,
+        19,
+      ));
     } else {
-      setSelectedIds((current) => toggleGeometryOperationArea(current, id));
+      setSelectedIds((current) => toggleGeometryOperationArea(normalizeGeometryOperationSelection(current, availableIds), id));
     }
     onClearPreview();
   };
 
   const chooseMainArea = (id: string) => {
     setMainAreaId(id);
-    setExclusionIds((current) => current.filter((candidate) => candidate !== id));
+    setExclusionIds((current) => normalizeGeometryOperationSelection(current, availableIds, 19).filter((candidate) => candidate !== id));
     onClearPreview();
   };
 
-  const exactDescription = operation === "difference" && selectedAreas.length > 0
-    ? `Conserva «${selectedAreas[0].name}» y resta ${selectedAreas.length - 1} ${selectedAreas.length === 2 ? "exclusión" : "exclusiones"}.`
-    : operationDescriptions[operation];
+  const mainArea = eligibleAreas.find((area) => area.id === selectionState.mainAreaId);
+  const exactDescription = operation !== "difference"
+    ? operationDescriptions[operation]
+    : !mainArea
+      ? "Elige un área principal para definir la diferencia."
+      : selectionState.exclusionIds.length === 0
+        ? `Área principal: «${mainArea.name}». Elige al menos una exclusión.`
+        : `Conserva «${mainArea.name}» y resta ${selectionState.exclusionIds.length} ${selectionState.exclusionIds.length === 1 ? "exclusión" : "exclusiones"}.`;
 
   return (
     <section className="geometry-operations-panel" aria-labelledby="geometry-operations-title">
@@ -131,30 +161,29 @@ export function GeometryOperationsPanel({
       </label>
       <p className="geometry-operations-description" title={operationDescriptions[operation]}>{exactDescription}</p>
 
-      {eligibleAreas.length < 2 ? (
-        <p className="geometry-operations-message">Se necesitan dos áreas disponibles.</p>
-      ) : operation === "difference" ? (
+      {operation === "difference" ? (
         <>
           <div className="geometry-operations-area-row">
             <label htmlFor="geometry-operation-main-area">Área principal</label>
             <select
               id="geometry-operation-main-area"
-              value={availableIds.has(mainAreaId) ? mainAreaId : eligibleAreas[0]?.id ?? ""}
+              value={selectionState.mainAreaId}
               disabled={loading}
               onChange={(event) => chooseMainArea(event.currentTarget.value)}
             >
+              <option value="" disabled>Selecciona un área principal</option>
               {eligibleAreas.map((area) => <option key={area.id} value={area.id}>{area.name}</option>)}
             </select>
           </div>
-          <fieldset className="geometry-operations-area-picker" disabled={loading}>
-            <legend>Exclusiones · {activeSelection.length - 1}/19</legend>
+          <fieldset className="geometry-operations-area-picker" disabled={loading || !selectionState.mainAreaId}>
+            <legend>Exclusiones · {selectionState.exclusionIds.length}/19</legend>
             <div className="geometry-operations-area-list">
-              {eligibleAreas.filter((area) => area.id !== mainAreaId).map((area) => (
+              {eligibleAreas.filter((area) => area.id !== selectionState.mainAreaId).map((area) => (
                 <label key={area.id} className="geometry-operations-area-option">
                   <input
                     type="checkbox"
-                    checked={activeSelection.includes(area.id)}
-                    disabled={activeSelection.length >= 20 && !activeSelection.includes(area.id)}
+                    checked={selectionState.exclusionIds.includes(area.id)}
+                    disabled={selectionState.exclusionIds.length >= 19 && !selectionState.exclusionIds.includes(area.id)}
                     onChange={() => toggle(area.id, true)}
                   />
                   <span>{area.name}</span>
@@ -163,6 +192,8 @@ export function GeometryOperationsPanel({
             </div>
           </fieldset>
         </>
+      ) : eligibleAreas.length < 2 ? (
+        <p className="geometry-operations-message">Se necesitan dos áreas disponibles.</p>
       ) : (
         <fieldset className="geometry-operations-area-picker" disabled={loading}>
           <legend>

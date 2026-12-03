@@ -6,7 +6,9 @@ import {
   geometryOperationRequestIsCurrent,
   geometryOperationResultState,
   geometryOperationSelectionIsValid,
+  normalizeGeometryOperationSelectionState,
   normalizeGeometryOperationSelection,
+  transitionGeometryOperationSelection,
   toggleGeometryOperationArea,
 } from "../src/lib/geometry-operation-selection.ts";
 
@@ -29,6 +31,65 @@ test("keeps difference principal first and excludes it from exclusions", () => {
   assert.deepEqual(differenceAreaIds("main", ["main", "cut-a", "cut-a", "cut-b"]), ["main", "cut-a", "cut-b"]);
 });
 
+test("clears a deleted principal and prunes deleted or duplicate selections", () => {
+  const state = normalizeGeometryOperationSelectionState({
+    selectedIds: ["area-a", "deleted-main", "area-b", "area-a"],
+    mainAreaId: "deleted-main",
+    exclusionIds: ["cut-a", "deleted-cut", "cut-a", "area-b"],
+  }, new Set(["area-a", "area-b", "cut-a"]));
+
+  assert.deepEqual(state, {
+    selectedIds: ["area-a", "area-b"],
+    mainAreaId: "",
+    exclusionIds: ["cut-a", "area-b"],
+  });
+  assert.deepEqual(differenceAreaIds(state.mainAreaId, state.exclusionIds), []);
+  assert.equal(geometryOperationSelectionIsValid("difference", differenceAreaIds(state.mainAreaId, state.exclusionIds)), false);
+});
+
+test("deleting selected areas frees capacity without resurrecting stale IDs", () => {
+  const selectedIds = Array.from({ length: 20 }, (_, index) => `area-${index}`);
+  const availableAfterDelete = new Set(selectedIds.filter((id) => id !== "area-7"));
+  const state = normalizeGeometryOperationSelectionState({ selectedIds, mainAreaId: "", exclusionIds: [] }, availableAfterDelete);
+  assert.equal(state.selectedIds.length, 19);
+
+  const afterAdding = toggleGeometryOperationArea(state.selectedIds, "area-new");
+  assert.equal(afterAdding.length, 20);
+  const afterRestore = normalizeGeometryOperationSelectionState({ ...state, selectedIds: afterAdding }, new Set([...availableAfterDelete, "area-7", "area-new"]));
+  assert.equal(afterRestore.selectedIds.length, 20);
+  assert.equal(afterRestore.selectedIds.includes("area-7"), false);
+  assert.equal(afterRestore.selectedIds.at(-1), "area-new");
+});
+
+test("changing the principal removes it from exclusions and transitions preserve valid cardinality", () => {
+  const available = new Set(["main-a", "main-b", "cut-a", "cut-b"]);
+  const changedPrincipal = normalizeGeometryOperationSelectionState({
+    selectedIds: ["main-a", "main-b", "cut-a"],
+    mainAreaId: "main-b",
+    exclusionIds: ["main-b", "cut-a", "cut-a", "missing"],
+  }, available);
+  assert.deepEqual(changedPrincipal.exclusionIds, ["cut-a"]);
+
+  const multiSelection = { ...changedPrincipal, selectedIds: ["main-a", "main-b", "cut-a"], mainAreaId: "", exclusionIds: [] };
+  const symmetric = transitionGeometryOperationSelection("union", "symmetric_difference", multiSelection, available);
+  assert.deepEqual(symmetric.selectedIds, ["main-a", "main-b", "cut-a"]);
+  assert.equal(geometryOperationSelectionIsValid("symmetric_difference", symmetric.selectedIds), false);
+  const reduced = toggleGeometryOperationArea(symmetric.selectedIds, "cut-a");
+  assert.equal(geometryOperationSelectionIsValid("symmetric_difference", reduced), true);
+
+  const difference = transitionGeometryOperationSelection("symmetric_difference", "difference", { ...symmetric, selectedIds: reduced }, available);
+  assert.equal(difference.mainAreaId, "main-a");
+  assert.deepEqual(difference.exclusionIds, ["main-b"]);
+  assert.deepEqual(transitionGeometryOperationSelection("difference", "intersection", difference, available).selectedIds, ["main-a", "main-b"]);
+
+  const withoutPrincipal = transitionGeometryOperationSelection("difference", "union", {
+    selectedIds: ["deleted-main", "main-a"],
+    mainAreaId: "deleted-main",
+    exclusionIds: ["main-b", "cut-a"],
+  }, available);
+  assert.deepEqual(withoutPrincipal.selectedIds, ["main-b", "cut-a"]);
+});
+
 test("invalidates an identity on operation, order, revision, deletion, or context change", () => {
   const identity = {
     operation: "difference",
@@ -43,6 +104,7 @@ test("invalidates an identity on operation, order, revision, deletion, or contex
   assert.equal(geometryOperationIdentityIsCurrent(identity, { ...identity, contextKey: "project:two" }, revisions), false);
   assert.equal(geometryOperationIdentityIsCurrent(identity, identity, new Map([["main", 5], ["cut-a", 2], ["cut-b", 8]])), false);
   assert.equal(geometryOperationIdentityIsCurrent(identity, identity, new Map([["main", 4], ["cut-a", 2]])), false);
+  assert.equal(geometryOperationRequestIsCurrent(5, 5, false, identity, identity, new Map([["main", 4], ["cut-a", 2]])), false);
 });
 
 test("drops cancelled and late requests and accepts only a current confirmation", () => {

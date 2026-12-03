@@ -9,6 +9,12 @@ export type GeometryOperationIdentity = {
   contextKey: string;
 };
 
+export type GeometryOperationSelectionState = {
+  selectedIds: string[];
+  mainAreaId: string;
+  exclusionIds: string[];
+};
+
 export function geometryOperationSelectionIsValid(operation: GeometryOperationName, areaIds: string[]): boolean {
   return new Set(areaIds).size === areaIds.length
     && areaIds.length >= 2
@@ -52,6 +58,51 @@ export function differenceAreaIds(mainAreaId: string, exclusionIds: string[]): s
     return true;
   });
   return [mainAreaId, ...exclusions];
+}
+
+export function normalizeGeometryOperationSelectionState(
+  state: GeometryOperationSelectionState,
+  availableIds: ReadonlySet<string>,
+): GeometryOperationSelectionState {
+  const mainAreaId = availableIds.has(state.mainAreaId) ? state.mainAreaId : "";
+  return {
+    selectedIds: normalizeGeometryOperationSelection(state.selectedIds, availableIds),
+    mainAreaId,
+    exclusionIds: normalizeGeometryOperationSelection(state.exclusionIds, availableIds, 19)
+      .filter((id) => id !== mainAreaId),
+  };
+}
+
+export function transitionGeometryOperationSelection(
+  currentOperation: GeometryOperationName,
+  nextOperation: GeometryOperationName,
+  state: GeometryOperationSelectionState,
+  availableIds: ReadonlySet<string>,
+): GeometryOperationSelectionState {
+  const normalized = normalizeGeometryOperationSelectionState(state, availableIds);
+  if (currentOperation === nextOperation) return normalized;
+
+  if (currentOperation === "difference" && nextOperation !== "difference") {
+    return {
+      ...normalized,
+      selectedIds: [
+        ...(normalized.mainAreaId ? [normalized.mainAreaId] : []),
+        ...normalized.exclusionIds,
+      ].slice(0, 20),
+    };
+  }
+
+  if (nextOperation === "difference" && currentOperation !== "difference") {
+    return {
+      ...normalized,
+      mainAreaId: normalized.selectedIds[0] ?? "",
+      exclusionIds: normalized.selectedIds.slice(1, 20),
+    };
+  }
+
+  // Keep the full selection when entering symmetric difference so the user can
+  // explicitly reduce it to two instead of silently losing operands.
+  return normalized;
 }
 
 export function geometryOperationIdentityIsCurrent(
