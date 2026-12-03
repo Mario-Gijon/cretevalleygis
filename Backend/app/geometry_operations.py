@@ -1,4 +1,4 @@
-"""Small reusable vector operations using OGR/GEOS in a local metric CRS."""
+"""Bounded vector operations using OGR/GEOS."""
 
 from __future__ import annotations
 
@@ -8,18 +8,26 @@ from typing import Any
 
 from osgeo import ogr, osr
 
+from app.geojson_validation import (
+    MAX_GEOMETRY_JSON_BYTES as MAX_PERSISTED_GEOMETRY_JSON_BYTES,
+    MAX_GEOMETRY_VERTICES as MAX_PERSISTED_GEOMETRY_VERTICES,
+    GeoJSONValidationError,
+    validate_geojson_geometry,
+)
 from terrain_request import local_metric_crs
 
 
 MAX_BUFFER_DISTANCE_M = 50_000.0
-MAX_GEOMETRY_SPAN_DEGREES = 4.0
+MAX_BUFFER_GEOMETRY_SPAN_DEGREES = 4.0
 MAX_BUFFERED_SPAN_METERS = 500_000.0
-MAX_GEOMETRY_VERTICES = 10_000
-MAX_OVERLAY_RESULT_VERTICES = 50_000
-MAX_OVERLAY_RESULT_SPAN_METERS = 500_000.0
+MAX_GEOMETRY_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
+MAX_OVERLAY_INPUT_VERTICES = MAX_GEOMETRY_VERTICES * 2
+MAX_OVERLAY_RESULT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
 BUFFER_QUADRANT_SEGMENTS = 32
-MIN_SUPPORTED_LATITUDE = -80.0
-MAX_SUPPORTED_LATITUDE = 84.0
+MIN_BUFFER_SUPPORTED_LATITUDE = -80.0
+MAX_BUFFER_SUPPORTED_LATITUDE = 84.0
+MAX_WEB_MERCATOR_LATITUDE = 85.0511287798066
+OVERLAY_PROCESSING_CRS = "EPSG:3857"
 
 ogr.UseExceptions()
 
@@ -50,7 +58,9 @@ def _validate_no_antimeridian_crossing(geometry: ogr.Geometry) -> None:
     points = geometry.GetPoints()
     for first, second in zip(points, points[1:]):
         if abs(float(second[0]) - float(first[0])) > 180.0:
-            raise GeometryOperationError("La geometría cruza el antimeridiano y no se puede procesar en una proyección local.")
+            raise GeometryOperationError(
+                "Región geográfica no compatible: el segmento cruza el antimeridiano."
+            )
 
 
 def _wgs84_spatial_reference() -> osr.SpatialReference:
@@ -77,11 +87,31 @@ def _metric_spatial_reference(bbox: tuple[float, float, float, float]) -> tuple[
     return processing_crs, metric_reference
 
 
-def _load_and_validate_geometry(geojson_geometry: dict[str, Any]) -> tuple[ogr.Geometry, tuple[float, float, float, float]]:
+def _web_mercator_spatial_reference() -> osr.SpatialReference:
+    spatial_reference = osr.SpatialReference()
+    if spatial_reference.ImportFromEPSG(3857) != 0 or not spatial_reference.IsProjected():
+        raise GeometryOperationError("No se pudo inicializar la proyección del mapa EPSG:3857.")
+    spatial_reference.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    return spatial_reference
+
+
+def _load_and_validate_geometry(
+    geojson_geometry: dict[str, Any],
+    *,
+    metric_operation: bool = False,
+) -> tuple[ogr.Geometry, tuple[float, float, float, float]]:
     if not isinstance(geojson_geometry, dict):
         raise GeometryOperationError("geometry debe ser una geometría GeoJSON.")
-    if geojson_geometry.get("type") not in {"Point", "LineString", "Polygon", "MultiPolygon"}:
-        raise GeometryOperationError("Solo se admiten GeoJSON Point, LineString, Polygon y MultiPolygon.")
+    try:
+        validate_geojson_geometry(geojson_geometry)
+    except GeoJSONValidationError as error:
+        message = str(error)
+        if "vertex limit" in message or "size limit" in message:
+            raise GeometryOperationError(
+                "Complejidad excesiva: la geometría supera el máximo de "
+                f"{MAX_GEOMETRY_VERTICES:,} vértices o {MAX_PERSISTED_GEOMETRY_JSON_BYTES / (1024 * 1024):g} MiB."
+            ) from error
+        raise GeometryOperationError(f"Geometría inválida: {message}.") from error
 
     try:
         geometry_json = json.dumps(geojson_geometry, ensure_ascii=False, allow_nan=False)
@@ -93,13 +123,10 @@ def _load_and_validate_geometry(geojson_geometry: dict[str, Any]) -> tuple[ogr.G
         raise GeometryOperationError("La geometría está vacía o no se puede leer.")
     if geometry.GetGeometryName().upper() not in {"POINT", "LINESTRING", "POLYGON", "MULTIPOLYGON"}:
         raise GeometryOperationError("Solo se admiten GeoJSON Point, LineString, Polygon y MultiPolygon.")
-    if not geometry.IsValid():
-        raise GeometryOperationError("La geometría no es topológicamente válida.")
-
     vertex_count = _count_vertices(geometry)
     if vertex_count < 1 or vertex_count > MAX_GEOMETRY_VERTICES:
         raise GeometryOperationError(
-            f"La geometría debe contener entre 1 y {MAX_GEOMETRY_VERTICES:,} vértices."
+            f"Complejidad excesiva: la geometría debe contener entre 1 y {MAX_GEOMETRY_VERTICES:,} vértices."
         )
     if geometry.GetGeometryName().upper() == "LINESTRING" and vertex_count < 2:
         raise GeometryOperationError("La línea necesita al menos dos vértices.")
@@ -113,39 +140,49 @@ def _load_and_validate_geometry(geojson_geometry: dict[str, Any]) -> tuple[ogr.G
         raise GeometryOperationError("Las coordenadas deben ser números finitos.")
     if min_x < -180.0 or max_x > 180.0 or min_y < -90.0 or max_y > 90.0:
         raise GeometryOperationError("Las coordenadas deben usar longitud y latitud WGS84.")
-    if max_x - min_x > 180.0:
-        raise GeometryOperationError("La geometría cruza o abarca el antimeridiano; reduce su extensión.")
-    if max_x - min_x > MAX_GEOMETRY_SPAN_DEGREES or max_y - min_y > MAX_GEOMETRY_SPAN_DEGREES:
-        raise GeometryOperationError(
-            f"La extensión de la geometría supera el límite de {MAX_GEOMETRY_SPAN_DEGREES:g}° por lado."
-        )
-    if min_y <= MIN_SUPPORTED_LATITUDE or max_y >= MAX_SUPPORTED_LATITUDE:
-        raise GeometryOperationError("Las operaciones en regiones polares no están admitidas por esta proyección local.")
-
     _validate_no_antimeridian_crossing(geometry)
+    if metric_operation:
+        if max_x - min_x > MAX_BUFFER_GEOMETRY_SPAN_DEGREES or max_y - min_y > MAX_BUFFER_GEOMETRY_SPAN_DEGREES:
+            raise GeometryOperationError(
+                f"El buffer métrico admite una extensión máxima de {MAX_BUFFER_GEOMETRY_SPAN_DEGREES:g}° por lado."
+            )
+        if min_y <= MIN_BUFFER_SUPPORTED_LATITUDE or max_y >= MAX_BUFFER_SUPPORTED_LATITUDE:
+            raise GeometryOperationError("El buffer no está disponible en latitudes polares.")
+    elif min_y <= -MAX_WEB_MERCATOR_LATITUDE or max_y >= MAX_WEB_MERCATOR_LATITUDE:
+        raise GeometryOperationError(
+            f"Región geográfica no compatible: EPSG:3857 no representa latitudes fuera de ±{MAX_WEB_MERCATOR_LATITUDE:.8f}°; las regiones polares requieren otro flujo."
+        )
+
+    if not geometry.IsValid():
+        raise GeometryOperationError("Geometría inválida: la topología no es válida en WGS84.")
     geometry.AssignSpatialReference(_wgs84_spatial_reference())
     return geometry, (min_x, min_y, max_x, max_y)
 
 
-def _validate_output_geometry(geometry: ogr.Geometry, operation_label: str = "El buffer") -> None:
+def _validate_output_geometry(
+    geometry: ogr.Geometry,
+    operation_label: str = "El buffer",
+    *,
+    metric_operation: bool = False,
+) -> None:
     result_label = "El resultado del buffer" if operation_label == "El buffer" else "El resultado de la operación geométrica"
     if geometry.IsEmpty():
         raise GeometryOperationError(f"{operation_label} no produjo una geometría.")
     if geometry.GetGeometryName().upper() not in {"POLYGON", "MULTIPOLYGON"}:
         raise GeometryOperationError(f"{operation_label} produjo un tipo de geometría no compatible.")
     if not geometry.IsValid():
-        raise GeometryOperationError(f"{result_label} no es topológicamente válido.")
+        raise GeometryOperationError(f"Geometría inválida: {result_label.lower()} no es topológicamente válido.")
 
     min_x, max_x, min_y, max_y = geometry.GetEnvelope()
     if not all(math.isfinite(value) for value in (min_x, max_x, min_y, max_y)):
         raise GeometryOperationError(f"{result_label} contiene coordenadas no válidas.")
     if min_x < -180.0 or max_x > 180.0 or min_y < -90.0 or max_y > 90.0:
         raise GeometryOperationError(f"{result_label} rebasa los límites WGS84.")
-    if max_x - min_x > 180.0:
-        raise GeometryOperationError(f"{result_label} cruza el antimeridiano.")
-    if min_y <= MIN_SUPPORTED_LATITUDE or max_y >= MAX_SUPPORTED_LATITUDE:
-        raise GeometryOperationError(f"{result_label} alcanza una región polar no compatible.")
     _validate_no_antimeridian_crossing(geometry)
+    if metric_operation and (min_y <= MIN_BUFFER_SUPPORTED_LATITUDE or max_y >= MAX_BUFFER_SUPPORTED_LATITUDE):
+        raise GeometryOperationError(f"{result_label} alcanza una región polar no compatible con el buffer.")
+    if not metric_operation and (min_y <= -MAX_WEB_MERCATOR_LATITUDE or max_y >= MAX_WEB_MERCATOR_LATITUDE):
+        raise GeometryOperationError(f"Región geográfica no compatible: el resultado alcanza una latitud polar fuera de EPSG:3857.")
 
 
 def create_buffer(geojson_geometry: dict[str, Any], distance_m: float) -> dict[str, Any]:
@@ -157,7 +194,7 @@ def create_buffer(geojson_geometry: dict[str, Any], distance_m: float) -> dict[s
     if distance_m > MAX_BUFFER_DISTANCE_M:
         raise GeometryOperationError(f"La distancia máxima admitida es {MAX_BUFFER_DISTANCE_M / 1000:g} km.")
 
-    geometry_wgs84, bbox = _load_and_validate_geometry(geojson_geometry)
+    geometry_wgs84, bbox = _load_and_validate_geometry(geojson_geometry, metric_operation=True)
     processing_crs, metric_reference = _metric_spatial_reference(bbox)
 
     try:
@@ -194,7 +231,7 @@ def create_buffer(geojson_geometry: dict[str, Any], distance_m: float) -> dict[s
     except (RuntimeError, ValueError) as error:
         raise GeometryOperationError("No se pudo transformar el buffer de vuelta a WGS84.") from error
 
-    _validate_output_geometry(buffered_wgs84)
+    _validate_output_geometry(buffered_wgs84, metric_operation=True)
     try:
         result_geometry = json.loads(buffered_wgs84.ExportToJson())
     except (TypeError, ValueError, RuntimeError) as error:
@@ -236,40 +273,21 @@ def _surface_components(geometry: ogr.Geometry) -> tuple[list[ogr.Geometry], int
     return [], 1
 
 
-def _combined_geometry_extent(
-    bbox_a: tuple[float, float, float, float],
-    bbox_b: tuple[float, float, float, float],
-) -> tuple[float, float, float, float]:
-    west = min(bbox_a[0], bbox_b[0])
-    south = min(bbox_a[1], bbox_b[1])
-    east = max(bbox_a[2], bbox_b[2])
-    north = max(bbox_a[3], bbox_b[3])
-    if east - west > 180.0:
-        raise GeometryOperationError("Las áreas abarcan o cruzan el antimeridiano; usa regiones cercanas entre sí.")
-    if east - west > MAX_GEOMETRY_SPAN_DEGREES or north - south > MAX_GEOMETRY_SPAN_DEGREES:
-        raise GeometryOperationError(
-            f"La extensión conjunta supera el límite de {MAX_GEOMETRY_SPAN_DEGREES:g}° por lado."
-        )
-    if south <= MIN_SUPPORTED_LATITUDE or north >= MAX_SUPPORTED_LATITUDE:
-        raise GeometryOperationError("La operación no está disponible en regiones polares.")
-    return west, south, east, north
-
-
 def create_overlay(
     operation: str,
     geometry_a_json: dict[str, Any],
     geometry_b_json: dict[str, Any],
 ) -> dict[str, Any]:
-    """Apply a binary polygon overlay in one shared local metric CRS."""
+    """Apply a planar overlay in Web Mercator, matching OpenLayers map geometry."""
     if operation not in {"union", "intersection", "difference"}:
         raise GeometryOperationError("La operación debe ser union, intersection o difference.")
 
     try:
-        geometry_a_wgs84, bbox_a = _load_and_validate_geometry(geometry_a_json)
+        geometry_a_wgs84, _ = _load_and_validate_geometry(geometry_a_json)
     except GeometryOperationError as error:
         raise GeometryOperationError(f"geometry_a: {error}") from error
     try:
-        geometry_b_wgs84, bbox_b = _load_and_validate_geometry(geometry_b_json)
+        geometry_b_wgs84, _ = _load_and_validate_geometry(geometry_b_json)
     except GeometryOperationError as error:
         raise GeometryOperationError(f"geometry_b: {error}") from error
 
@@ -278,36 +296,43 @@ def create_overlay(
     if geometry_b_wgs84.GetGeometryName().upper() not in {"POLYGON", "MULTIPOLYGON"}:
         raise GeometryOperationError("geometry_b debe ser Polygon o MultiPolygon.")
 
-    joint_bbox = _combined_geometry_extent(bbox_a, bbox_b)
-    processing_crs, metric_reference = _metric_spatial_reference(joint_bbox)
+    input_vertices = _count_vertices(geometry_a_wgs84) + _count_vertices(geometry_b_wgs84)
+    if input_vertices > MAX_OVERLAY_INPUT_VERTICES:
+        raise GeometryOperationError(
+            f"Complejidad excesiva: ambas áreas superan el límite conjunto de {MAX_OVERLAY_INPUT_VERTICES:,} vértices."
+        )
+    processing_crs = OVERLAY_PROCESSING_CRS
+    overlay_reference = _web_mercator_spatial_reference()
     try:
-        to_metric = osr.CoordinateTransformation(_wgs84_spatial_reference(), metric_reference)
-        geometry_a_metric = geometry_a_wgs84.Clone()
-        geometry_b_metric = geometry_b_wgs84.Clone()
-        geometry_a_metric.Transform(to_metric)
-        geometry_b_metric.Transform(to_metric)
+        to_overlay_crs = osr.CoordinateTransformation(_wgs84_spatial_reference(), overlay_reference)
+        geometry_a_projected = geometry_a_wgs84.Clone()
+        geometry_b_projected = geometry_b_wgs84.Clone()
+        geometry_a_projected.Transform(to_overlay_crs)
+        geometry_b_projected.Transform(to_overlay_crs)
     except (RuntimeError, ValueError) as error:
-        raise GeometryOperationError("No se pudieron proyectar ambas áreas al CRS métrico común.") from error
+        raise GeometryOperationError("No se pudieron proyectar ambas áreas a EPSG:3857.") from error
 
-    if not geometry_a_metric.IsValid() or not geometry_b_metric.IsValid():
-        raise GeometryOperationError("Una geometría dejó de ser válida al proyectarla; no se alteraron los originales.")
+    if not geometry_a_projected.IsValid() or not geometry_b_projected.IsValid():
+        raise GeometryOperationError(
+            "Geometría inválida: una de las áreas no es válida en la proyección EPSG:3857 del mapa; no se alteraron los originales."
+        )
 
     try:
         if operation == "union":
-            result_metric = geometry_a_metric.Union(geometry_b_metric)
+            result_projected = geometry_a_projected.Union(geometry_b_projected)
         elif operation == "intersection":
-            result_metric = geometry_a_metric.Intersection(geometry_b_metric)
+            result_projected = geometry_a_projected.Intersection(geometry_b_projected)
         else:
-            result_metric = geometry_a_metric.Difference(geometry_b_metric)
+            result_projected = geometry_a_projected.Difference(geometry_b_projected)
     except RuntimeError as error:
         if "geos" in str(error).lower():
             raise GeometryEngineUnavailable("GEOS no está disponible en esta instalación de GDAL.") from error
         raise GeometryOperationError("GEOS no pudo completar la operación para estas áreas.") from error
 
-    if result_metric is None:
+    if result_projected is None:
         raise GeometryEngineUnavailable("GEOS no devolvió un resultado para la operación geométrica.")
 
-    surfaces, lower_dimension_count = _surface_components(result_metric)
+    surfaces, lower_dimension_count = _surface_components(result_projected)
     warnings: list[str] = []
     if not surfaces:
         if lower_dimension_count:
@@ -327,42 +352,39 @@ def create_overlay(
             "warnings": warnings,
         }
 
-    result_surface = surfaces[0] if len(surfaces) == 1 else ogr.Geometry(ogr.wkbMultiPolygon)
+    result_surface_projected = surfaces[0] if len(surfaces) == 1 else ogr.Geometry(ogr.wkbMultiPolygon)
     if len(surfaces) > 1:
         for surface in surfaces:
-            if result_surface.AddGeometry(surface) != ogr.OGRERR_NONE:
+            if result_surface_projected.AddGeometry(surface) != ogr.OGRERR_NONE:
                 raise GeometryOperationError("No se pudieron conservar todos los componentes superficiales del resultado.")
-    result_surface.AssignSpatialReference(metric_reference)
+    result_surface_projected.AssignSpatialReference(overlay_reference)
 
-    if result_surface.IsEmpty() or not result_surface.IsValid():
-        raise GeometryOperationError("El resultado superficial no es topológicamente válido.")
-    result_vertices = _count_vertices(result_surface)
+    if result_surface_projected.IsEmpty():
+        raise GeometryOperationError("Resultado vacío: la operación no produjo una superficie.")
+    result_vertices = _count_vertices(result_surface_projected)
     if result_vertices > MAX_OVERLAY_RESULT_VERTICES:
         raise GeometryOperationError(
-            f"El resultado supera el límite de {MAX_OVERLAY_RESULT_VERTICES:,} vértices."
+            f"Complejidad excesiva: el resultado supera el límite de {MAX_OVERLAY_RESULT_VERTICES:,} vértices."
         )
-    metric_min_x, metric_max_x, metric_min_y, metric_max_y = result_surface.GetEnvelope()
-    if max(metric_max_x - metric_min_x, metric_max_y - metric_min_y) > MAX_OVERLAY_RESULT_SPAN_METERS:
-        raise GeometryOperationError(
-            f"La extensión métrica del resultado supera {MAX_OVERLAY_RESULT_SPAN_METERS / 1000:g} km."
-        )
+    if not result_surface_projected.IsValid():
+        raise GeometryOperationError("Geometría inválida: el resultado no es topológicamente válido.")
     if lower_dimension_count:
         warnings.append(
             f"Se conservaron las superficies y se descartaron {lower_dimension_count} componentes lineales o puntuales."
         )
 
     try:
-        to_wgs84 = osr.CoordinateTransformation(metric_reference, _wgs84_spatial_reference())
-        result_wgs84 = result_surface.Clone()
+        to_wgs84 = osr.CoordinateTransformation(overlay_reference, _wgs84_spatial_reference())
+        result_wgs84 = result_surface_projected.Clone()
         result_wgs84.Transform(to_wgs84)
     except (RuntimeError, ValueError) as error:
         raise GeometryOperationError("No se pudo transformar el resultado a WGS84.") from error
 
-    _validate_output_geometry(result_wgs84, "La operación geométrica")
     if _count_vertices(result_wgs84) > MAX_OVERLAY_RESULT_VERTICES:
         raise GeometryOperationError(
-            f"El resultado supera el límite de {MAX_OVERLAY_RESULT_VERTICES:,} vértices."
+            f"Complejidad excesiva: el resultado supera el límite de {MAX_OVERLAY_RESULT_VERTICES:,} vértices."
         )
+    _validate_output_geometry(result_wgs84, "La operación geométrica")
     result_type = result_wgs84.GetGeometryName().upper()
     geometry_type_names = {"POLYGON": "Polygon", "MULTIPOLYGON": "MultiPolygon"}
     try:

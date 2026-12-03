@@ -3,7 +3,7 @@ import { ArrowLeftRight, GitCompareArrows, LoaderCircle, Sparkles, X } from "luc
 import { Button } from "@/components/ui/button";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import type { GeometryOperationPreview, GeometryOverlayOperation } from "@/hooks/useGeometryOperations";
-import { formatArea } from "@/lib/geometry-metrics";
+import { formatArea, formatDistance } from "@/lib/geometry-metrics";
 import { isSurfaceGeometryType } from "@/lib/geometry-types";
 
 type GeometryOperationsPanelProps = {
@@ -148,8 +148,13 @@ export function GeometryOperationsPanel({ areas, preview, onGeneratePreview, onC
             <div className="geometry-operations-result" role="status">
               <strong>Vista previa · {operationLabels[operation]}</strong>
               <span>Superficie {formatArea(currentPreview.geometryInfo.area)}</span>
+              <span>Perímetro {formatDistance(currentPreview.geometryInfo.perimeter)}</span>
               <span>{currentPreview.geometryInfo.polygonCount} {currentPreview.geometryInfo.polygonCount === 1 ? "polígono" : "polígonos"}</span>
-              {currentPreview.processingCrs && <span>CRS de cálculo {currentPreview.processingCrs}</span>}
+              {currentPreview.processingCrs && (
+                <span title="GEOS calcula la topología en el plano EPSG:3857 que dibuja el mapa; superficie y perímetro se estiman con una esfera.">
+                  Plano del mapa · {currentPreview.processingCrs}
+                </span>
+              )}
             </div>
           )}
           {preview?.warnings.map((warning, index) => <p className="geometry-operations-message" key={`${warning}-${index}`}>{warning}</p>)}

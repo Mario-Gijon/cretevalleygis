@@ -1,0 +1,212 @@
+"""Regression coverage for bounded, map-aligned OGR/GEOS vector overlays."""
+
+from __future__ import annotations
+
+import json
+import math
+import unittest
+
+from osgeo import ogr, osr
+
+from app.geometry_operations import (
+    GeometryOperationError,
+    create_buffer,
+    create_overlay,
+)
+from app.geojson_validation import validate_geojson_geometry
+from terrain_request import selected_tiles, validate_bbox_values
+
+
+def rectangle(west: float, south: float, east: float, north: float) -> dict:
+    return {
+        "type": "Polygon",
+        "coordinates": [[
+            [west, south], [east, south], [east, north], [west, north], [west, south],
+        ]],
+    }
+
+
+def polygon(outer: list[list[float]], *holes: list[list[float]]) -> dict:
+    return {"type": "Polygon", "coordinates": [outer, *holes]}
+
+
+def multipolygon(*polygons: dict) -> dict:
+    return {
+        "type": "MultiPolygon",
+        "coordinates": [geometry["coordinates"] for geometry in polygons],
+    }
+
+
+def projected_area(geojson: dict) -> float:
+    geometry = ogr.CreateGeometryFromJson(json.dumps(geojson))
+    geographic = osr.SpatialReference()
+    projected = osr.SpatialReference()
+    geographic.ImportFromEPSG(4326)
+    projected.ImportFromEPSG(3857)
+    geographic.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    projected.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    geometry.Transform(osr.CoordinateTransformation(geographic, projected))
+    return geometry.GetArea()
+
+
+class GeometryOperationTests(unittest.TestCase):
+    def overlay(self, operation: str, a: dict, b: dict) -> dict:
+        return create_overlay(operation, a, b)
+
+    def assert_overlay_areas(self, a: dict, b: dict) -> None:
+        before_a = json.loads(json.dumps(a))
+        before_b = json.loads(json.dumps(b))
+        union = self.overlay("union", a, b)
+        intersection = self.overlay("intersection", a, b)
+        difference = self.overlay("difference", a, b)
+
+        self.assertEqual((a, b), (before_a, before_b), "source geometries must not be mutated")
+        self.assertEqual(union["result_status"], "success")
+        self.assertEqual(union["processing_crs"], "EPSG:3857")
+        self.assertTrue(math.isclose(
+            projected_area(union["geometry"]),
+            projected_area(a) + projected_area(b) - projected_area(intersection["geometry"]),
+            rel_tol=1e-8,
+        ))
+        self.assertTrue(math.isclose(
+            projected_area(difference["geometry"]),
+            projected_area(a) - projected_area(intersection["geometry"]),
+            rel_tol=1e-8,
+        ))
+        for result in (union, intersection, difference):
+            if result["geometry"] is not None:
+                self.assertIs(validate_geojson_geometry(result["geometry"]), result["geometry"])
+
+    def test_small_areas_keep_previous_overlay_behavior(self) -> None:
+        self.assert_overlay_areas(rectangle(-3.71, 40.40, -3.69, 40.42), rectangle(-3.70, 40.41, -3.68, 40.43))
+
+    def test_central_spain_areas_can_have_a_joint_extent_over_four_degrees(self) -> None:
+        # Approx. 56,000 km² and 37,000 km² around central Spain; together they span 6°.
+        area_a = rectangle(-6.0, 40.0, -2.0, 41.5)
+        area_b = rectangle(-4.0, 40.9, 0.0, 41.9)
+        result = self.overlay("union", area_a, area_b)
+        self.assertEqual(result["result_status"], "success")
+        output = ogr.CreateGeometryFromJson(json.dumps(result["geometry"]))
+        self.assertGreater(output.GetEnvelope()[1] - output.GetEnvelope()[0], 5.9)
+        self.assertLessEqual(len(json.dumps(result["geometry"])), 6 * 1024 * 1024)
+        self.assert_overlay_areas(area_a, area_b)
+
+    def test_overlay_crosses_multiple_utm_zones_without_selecting_one_zone(self) -> None:
+        self.assert_overlay_areas(rectangle(1.0, 47.0, 7.0, 49.0), rectangle(4.0, 48.0, 10.0, 50.0))
+
+    def test_province_and_national_scale_regions_are_allowed(self) -> None:
+        province_scale = (rectangle(-5.0, 37.0, 0.0, 42.0), rectangle(-1.0, 40.0, 4.0, 44.0))
+        national_scale = (rectangle(-12.0, 31.0, 2.0, 45.0), rectangle(-3.0, 39.0, 18.0, 51.0))
+        for a, b in (province_scale, national_scale):
+            with self.subTest(extent=(a["coordinates"][0][0], b["coordinates"][0][0])):
+                self.assert_overlay_areas(a, b)
+
+    def test_separated_areas_return_multipolygon_and_empty_intersection(self) -> None:
+        a = rectangle(-4.0, 40.0, -3.0, 41.0)
+        b = rectangle(2.0, 40.0, 3.0, 41.0)
+        union = self.overlay("union", a, b)
+        self.assertEqual(union["result_geometry_type"], "MultiPolygon")
+        self.assertEqual(len(union["geometry"]["coordinates"]), 2)
+        self.assertEqual(self.overlay("intersection", a, b)["result_status"], "empty")
+        difference = self.overlay("difference", a, b)
+        self.assertTrue(math.isclose(projected_area(difference["geometry"]), projected_area(a), rel_tol=1e-8))
+
+    def test_edge_and_vertex_only_intersections_are_empty_surfaces(self) -> None:
+        a = rectangle(0, 0, 1, 1)
+        edge = rectangle(1, 0, 2, 1)
+        vertex = rectangle(1, 1, 2, 2)
+        for other in (edge, vertex):
+            result = self.overlay("intersection", a, other)
+            self.assertEqual(result["result_status"], "empty")
+            self.assertIn("borde o vértice", result["warnings"][0])
+
+    def test_containment_and_holes_are_preserved(self) -> None:
+        outer = rectangle(0, 0, 4, 4)
+        inner = rectangle(1, 1, 2, 2)
+        intersection = self.overlay("intersection", outer, inner)
+        self.assertTrue(math.isclose(projected_area(intersection["geometry"]), projected_area(inner), rel_tol=1e-8))
+        difference = self.overlay("difference", outer, inner)
+        self.assertEqual(difference["result_geometry_type"], "Polygon")
+        self.assertEqual(len(difference["geometry"]["coordinates"]), 2)
+
+        holed = polygon(
+            [[0, 0], [5, 0], [5, 5], [0, 5], [0, 0]],
+            [[1, 1], [1, 4], [4, 4], [4, 1], [1, 1]],
+        )
+        separate = rectangle(7, 0, 8, 1)
+        union = self.overlay("union", holed, separate)
+        self.assertEqual(union["result_geometry_type"], "MultiPolygon")
+        self.assertTrue(any(len(component) == 2 for component in union["geometry"]["coordinates"]))
+        self.assertEqual(self.overlay("intersection", holed, separate)["result_status"], "empty")
+        self.assertTrue(math.isclose(
+            projected_area(union["geometry"]),
+            projected_area(holed) + projected_area(separate),
+            rel_tol=1e-8,
+        ))
+
+    def test_multipolygon_components_survive_union_and_reuse(self) -> None:
+        source = multipolygon(rectangle(-4, 40, -3, 41), rectangle(2, 40, 3, 41))
+        nearby = rectangle(-3.5, 40.5, -2.5, 41.5)
+        union = self.overlay("union", source, nearby)
+        self.assertEqual(union["result_geometry_type"], "MultiPolygon")
+        self.assertEqual(len(union["geometry"]["coordinates"]), 2)
+        second = self.overlay("union", union["geometry"], rectangle(4, 40, 5, 41))
+        self.assertEqual(second["result_geometry_type"], "MultiPolygon")
+        self.assertEqual(len(second["geometry"]["coordinates"]), 3)
+        self.assertIs(validate_geojson_geometry(union["geometry"]), union["geometry"])
+
+    def test_antimeridian_crossings_and_polar_regions_are_explicitly_rejected(self) -> None:
+        crossing = rectangle(179, 10, 181, 11)
+        # GeoJSON longitude validation rejects 181° before the operation can wrap it.
+        with self.assertRaisesRegex(GeometryOperationError, "WGS84"):
+            self.overlay("union", crossing, rectangle(178, 10, 179, 11))
+        crossing_ring = polygon([[179, 10], [-179, 10], [-179, 11], [179, 11], [179, 10]])
+        with self.assertRaisesRegex(GeometryOperationError, "antimeridiano"):
+            self.overlay("union", crossing_ring, rectangle(178, 10, 179, 11))
+        polar = rectangle(-1, 85.1, 1, 85.2)
+        with self.assertRaisesRegex(GeometryOperationError, "Región geográfica no compatible"):
+            self.overlay("union", polar, rectangle(0, 84.8, 2, 85.0))
+
+    def test_high_latitude_below_web_mercator_limit_is_supported(self) -> None:
+        self.assert_overlay_areas(rectangle(-10, 78, -8, 79), rectangle(-9, 78.5, -7, 79.5))
+        self.assert_overlay_areas(rectangle(20, -76, 22, -75), rectangle(21, -75.5, 23, -74.5))
+
+    def test_excess_vertices_are_rejected_before_topology_validation(self) -> None:
+        too_many = {"type": "LineString", "coordinates": [[index / 1_000_000, 0] for index in range(50_001)]}
+        with self.assertRaisesRegex(GeometryOperationError, "Complejidad excesiva"):
+            self.overlay("union", too_many, rectangle(0, 0, 1, 1))
+
+    def test_invalid_geometry_and_unknown_operation_are_rejected(self) -> None:
+        self_crossing = polygon([[0, 0], [2, 2], [0, 2], [2, 0], [0, 0]])
+        with self.assertRaisesRegex(GeometryOperationError, "Geometría inválida"):
+            self.overlay("union", self_crossing, rectangle(0, 0, 1, 1))
+        with self.assertRaisesRegex(GeometryOperationError, "La operación debe ser"):
+            self.overlay("buffer", rectangle(0, 0, 1, 1), rectangle(0, 0, 1, 1))
+
+    def test_antimeridian_side_multipolygon_remains_separate_and_reusable(self) -> None:
+        far_apart = multipolygon(rectangle(169, 10, 171, 11), rectangle(-171, 10, -169, 11))
+        result = self.overlay("union", far_apart, rectangle(170, 10, 172, 11))
+        self.assertEqual(result["result_geometry_type"], "MultiPolygon")
+        self.assertEqual(len(result["geometry"]["coordinates"]), 2)
+        self.assertIs(validate_geojson_geometry(result["geometry"]), result["geometry"])
+
+    def test_buffer_keeps_local_metric_extent_distance_and_output_limits(self) -> None:
+        result = create_buffer({"type": "Point", "coordinates": [-3.7, 40.4]}, 1000)
+        self.assertEqual(result["processing_crs"], "EPSG:32630")
+        self.assertEqual(result["result_geometry_type"], "Polygon")
+        with self.assertRaisesRegex(GeometryOperationError, "extensión máxima"):
+            create_buffer(rectangle(-5, 40, 0, 41), 1000)
+        with self.assertRaisesRegex(GeometryOperationError, "distancia máxima"):
+            create_buffer({"type": "Point", "coordinates": [-3.7, 40.4]}, 50_001)
+        with self.assertRaisesRegex(GeometryOperationError, "extensión procesada"):
+            create_buffer(rectangle(0, 0, 4, 0.5), 50_000)
+
+    def test_raster_extent_tile_and_pixel_caps_remain_unchanged(self) -> None:
+        with self.assertRaisesRegex(ValueError, "maximum of 4°"):
+            validate_bbox_values((-6, 40, 0, 42))
+        with self.assertRaisesRegex(ValueError, "limit is 30 million"):
+            selected_tiles((-4, 0, 0, 4))
+
+
+if __name__ == "__main__":
+    unittest.main()

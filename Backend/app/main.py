@@ -560,10 +560,34 @@ async def database_unavailable_handler(_: Request, __: DatabaseUnavailable) -> J
 async def request_validation_handler(request: Request, error: RequestValidationError) -> JSONResponse:
     if request.url.path.startswith("/api/projects") or request.url.path in {
         "/api/analysis/jobs",
+        "/api/terrain/jobs",
         "/api/geometry/buffer",
         "/api/geometry/overlay",
     }:
         # Do not echo submitted geometry fragments or parser internals.
+        if request.url.path in {"/api/analysis/jobs", "/api/terrain/jobs"}:
+            validation_messages = []
+            for item in error.errors():
+                context = item.get("ctx")
+                validation_messages.append(str(
+                    context.get("error", item.get("msg", ""))
+                    if isinstance(context, dict) else item.get("msg", "")
+                ))
+            raster_limit_terms = (
+                "extent exceeds the configured maximum",
+                "area intersects",
+                "projected raster at",
+            )
+            if any(term in message.lower() for message in validation_messages for term in raster_limit_terms):
+                return JSONResponse(
+                    {
+                        "detail": (
+                            "La geometría vectorial puede guardarse, pero supera los límites del análisis de terreno "
+                            "por extensión, teselas o píxeles."
+                        )
+                    },
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                )
         return JSONResponse(
             {"detail": "Request body or parameters are invalid for this GIS operation."},
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

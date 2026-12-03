@@ -135,6 +135,54 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
                 self.assertEqual(status, 200, identical)
                 self.assertEqual(identical["geometry_revision"], 1)
 
+    def test_large_overlay_result_can_be_persisted_loaded_and_reused(self) -> None:
+        area_a = {
+            "type": "Polygon",
+            "coordinates": [[[-6, 40], [-2, 40], [-2, 41.5], [-6, 41.5], [-6, 40]]],
+        }
+        area_b = {
+            "type": "Polygon",
+            "coordinates": [[[-4, 40.9], [0, 40.9], [0, 41.9], [-4, 41.9], [-4, 40.9]]],
+        }
+        status, _, overlay = http_request(
+            "POST",
+            "/api/geometry/overlay",
+            {"operation": "union", "geometry_a": area_a, "geometry_b": area_b},
+        )
+        self.assertEqual(status, 200, overlay)
+        self.assertEqual(overlay["processing_crs"], "EPSG:3857")
+        saved_path, etag, saved = self.create_geometry("union over four degrees", overlay["geometry"])
+        status, response_headers, loaded = http_request("GET", saved_path)
+        self.assertEqual(status, 200, loaded)
+        self.assertEqual(response_headers.get("ETag"), etag)
+        self.assertEqual(loaded["geometry"], saved["geometry"])
+
+        third_area = {
+            "type": "Polygon",
+            "coordinates": [[[0, 41.5], [1, 41.5], [1, 42.5], [0, 42.5], [0, 41.5]]],
+        }
+        status, _, reused = http_request(
+            "POST",
+            "/api/geometry/overlay",
+            {"operation": "union", "geometry_a": loaded["geometry"], "geometry_b": third_area},
+        )
+        self.assertEqual(status, 200, reused)
+        self.assertEqual(reused["result_status"], "success")
+
+    def test_raster_extent_limit_is_reported_separately_from_vector_validity(self) -> None:
+        extensive = {
+            "type": "Polygon",
+            "coordinates": [[[-10, 30], [0, 30], [0, 40], [-10, 40], [-10, 30]]],
+        }
+        status, _, error = http_request(
+            "POST",
+            "/api/analysis/jobs",
+            {"area_name": "Región extensa de prueba", "geometry": extensive},
+        )
+        self.assertEqual(status, 422, error)
+        self.assertIn("geometría vectorial puede guardarse", error["detail"])
+        self.assertIn("límites del análisis de terreno", error["detail"])
+
     def test_rejects_invalid_geometry_and_rolls_back(self) -> None:
         path, etag, original = self.create_geometry("valid", {"type": "Point", "coordinates": [1, 2]})
         status, _, invalid_patch = http_request(

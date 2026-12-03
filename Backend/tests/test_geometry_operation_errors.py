@@ -1,0 +1,62 @@
+"""User-facing distinction between vector and raster analysis limits."""
+
+from __future__ import annotations
+
+import json
+import unittest
+
+from fastapi.exceptions import RequestValidationError
+from starlette.requests import Request
+
+from app.main import request_validation_handler
+
+
+def request(path: str) -> Request:
+    return Request({
+        "type": "http",
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [],
+        "client": ("test", 1234),
+        "server": ("test", 80),
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+    })
+
+
+class GeometryOperationErrorResponseTests(unittest.IsolatedAsyncioTestCase):
+    async def test_raster_extent_limit_does_not_make_saved_vector_geometry_appear_invalid(self) -> None:
+        error = RequestValidationError([{
+            "loc": ("body", "geometry"),
+            "type": "value_error",
+            "msg": "Value error, extent exceeds configured maximum",
+            "input": {"type": "Polygon"},
+            "ctx": {"error": ValueError("extent exceeds the configured maximum of 4° per side")},
+        }])
+        response = await request_validation_handler(request("/api/analysis/jobs"), error)
+        body = json.loads(response.body)
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("geometría vectorial puede guardarse", body["detail"])
+        self.assertIn("límites del análisis de terreno", body["detail"])
+        self.assertNotIn("coordinates", body["detail"])
+
+    async def test_invalid_geometry_keeps_the_generic_sanitized_validation_message(self) -> None:
+        error = RequestValidationError([{
+            "loc": ("body", "geometry"),
+            "type": "value_error",
+            "msg": "Value error, invalid ring",
+            "input": {"type": "Polygon"},
+            "ctx": {"error": ValueError("invalid ring")},
+        }])
+        response = await request_validation_handler(request("/api/analysis/jobs"), error)
+        body = json.loads(response.body)
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(body["detail"], "Request body or parameters are invalid for this GIS operation.")
+
+
+if __name__ == "__main__":
+    unittest.main()
