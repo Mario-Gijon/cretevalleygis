@@ -26,6 +26,9 @@ MAX_OVERLAY_INPUT_VERTICES = MAX_GEOMETRY_VERTICES * 2
 MAX_OVERLAY_RESULT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
 MAX_OVERLAY_MULTIPLE_GEOMETRIES = 20
 MAX_OVERLAY_INTERMEDIATE_VERTICES = MAX_OVERLAY_INPUT_VERTICES
+MAX_CONVEX_HULL_GEOMETRIES = 20
+MAX_CONVEX_HULL_INPUT_VERTICES = 100_000
+MAX_CONVEX_HULL_RESULT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
 BUFFER_QUADRANT_SEGMENTS = 32
 MIN_BUFFER_SUPPORTED_LATITUDE = -80.0
 MAX_BUFFER_SUPPORTED_LATITUDE = 84.0
@@ -178,7 +181,10 @@ def _validate_output_geometry(
     *,
     metric_operation: bool = False,
 ) -> None:
-    result_label = "El resultado del buffer" if operation_label == "El buffer" else "El resultado de la operación geométrica"
+    result_label = {
+        "El buffer": "El resultado del buffer",
+        "La envolvente convexa": "El resultado de la envolvente convexa",
+    }.get(operation_label, "El resultado de la operación geométrica")
     if geometry.IsEmpty():
         raise GeometryOperationError(f"{operation_label} no produjo una geometría.")
     if geometry.GetGeometryName().upper() not in {"POLYGON", "MULTIPOLYGON"}:
@@ -380,7 +386,42 @@ def _load_overlay_inputs(
     return geometries
 
 
-def _project_overlay_inputs(geometries: list[ogr.Geometry]) -> tuple[list[ogr.Geometry], osr.SpatialReference]:
+def _load_convex_hull_inputs(geometries_json: list[dict[str, Any]]) -> list[ogr.Geometry]:
+    """Validate supported input geometries and the combined budget before topology checks."""
+    if not isinstance(geometries_json, list) or not 1 <= len(geometries_json) <= MAX_CONVEX_HULL_GEOMETRIES:
+        raise GeometryOperationError(
+            f"La envolvente convexa requiere entre 1 y {MAX_CONVEX_HULL_GEOMETRIES} geometrías."
+        )
+
+    geometries: list[ogr.Geometry] = []
+    input_vertices = 0
+    for index, geometry_json in enumerate(geometries_json):
+        label = f"geometries[{index}]"
+        try:
+            geometry, _ = _load_and_validate_geometry(geometry_json, validate_topology=False)
+        except GeometryOperationError as error:
+            raise GeometryOperationError(f"{label}: {error}") from error
+        geometries.append(geometry)
+        input_vertices += _count_vertices(geometry)
+        if input_vertices > MAX_CONVEX_HULL_INPUT_VERTICES:
+            raise GeometryOperationError(
+                "Complejidad excesiva: las geometrías seleccionadas superan el límite conjunto de "
+                f"{MAX_CONVEX_HULL_INPUT_VERTICES:,} vértices."
+            )
+
+    for index, geometry in enumerate(geometries):
+        if not geometry.IsValid():
+            raise GeometryOperationError(
+                f"geometries[{index}]: Geometría inválida: la topología no es válida en WGS84."
+            )
+    return geometries
+
+
+def _project_overlay_inputs(
+    geometries: list[ogr.Geometry],
+    *,
+    input_label: str = "las áreas",
+) -> tuple[list[ogr.Geometry], osr.SpatialReference]:
     overlay_reference = _web_mercator_spatial_reference()
     try:
         to_overlay_crs = osr.CoordinateTransformation(_wgs84_spatial_reference(), overlay_reference)
@@ -388,12 +429,12 @@ def _project_overlay_inputs(geometries: list[ogr.Geometry]) -> tuple[list[ogr.Ge
         for geometry in projected:
             geometry.Transform(to_overlay_crs)
     except (RuntimeError, ValueError) as error:
-        raise GeometryOperationError("No se pudieron proyectar las áreas a EPSG:3857.") from error
+        raise GeometryOperationError(f"No se pudieron proyectar {input_label} a EPSG:3857.") from error
 
     for geometry in projected:
         if not geometry.IsValid():
             raise GeometryOperationError(
-                "Geometría inválida: un área no es válida en la proyección EPSG:3857 del mapa; "
+                "Geometría inválida: una geometría seleccionada no es válida en la proyección EPSG:3857 del mapa; "
                 "no se alteraron los originales."
             )
     return projected, overlay_reference
@@ -475,7 +516,7 @@ def _calculate_overlay(
 
 
 def _empty_overlay_result(operation: str, warning: str) -> dict[str, Any]:
-    return {
+    result = {
         "operation": operation,
         "geometry": None,
         "result_geometry_type": None,
@@ -483,17 +524,27 @@ def _empty_overlay_result(operation: str, warning: str) -> dict[str, Any]:
         "processing_crs": OVERLAY_PROCESSING_CRS,
         "warnings": [warning],
     }
+    if operation == "convex_hull":
+        result["result_vertex_count"] = 0
+    return result
 
 
 def _serialize_overlay_result(
     operation: str,
     result_projected: ogr.Geometry,
     overlay_reference: osr.SpatialReference,
+    *,
+    result_vertex_limit: int = MAX_OVERLAY_RESULT_VERTICES,
 ) -> dict[str, Any]:
     surfaces, lower_dimension_count = _surface_components(result_projected)
     warnings: list[str] = []
     if not surfaces:
         if lower_dimension_count:
+            if operation == "convex_hull":
+                return _empty_overlay_result(
+                    operation,
+                    "Los elementos seleccionados no delimitan una superficie; no se puede crear un área.",
+                )
             return _empty_overlay_result(
                 operation,
                 "Las áreas solo comparten un borde o vértice; no existe superficie común para crear un área.",
@@ -518,9 +569,9 @@ def _serialize_overlay_result(
     if result_surface_projected.IsEmpty():
         raise GeometryOperationError("Resultado vacío: la operación no produjo una superficie.")
     result_vertices = _count_vertices(result_surface_projected)
-    if result_vertices > MAX_OVERLAY_RESULT_VERTICES:
+    if result_vertices > result_vertex_limit:
         raise GeometryOperationError(
-            f"Complejidad excesiva: el resultado supera el límite de {MAX_OVERLAY_RESULT_VERTICES:,} vértices."
+            f"Complejidad excesiva: el resultado supera el límite de {result_vertex_limit:,} vértices."
         )
     if not result_surface_projected.IsValid():
         raise GeometryOperationError("Geometría inválida: el resultado no es topológicamente válido.")
@@ -536,11 +587,12 @@ def _serialize_overlay_result(
     except (RuntimeError, ValueError) as error:
         raise GeometryOperationError("No se pudo transformar el resultado a WGS84.") from error
 
-    if _count_vertices(result_wgs84) > MAX_OVERLAY_RESULT_VERTICES:
+    if _count_vertices(result_wgs84) > result_vertex_limit:
         raise GeometryOperationError(
-            f"Complejidad excesiva: el resultado supera el límite de {MAX_OVERLAY_RESULT_VERTICES:,} vértices."
+            f"Complejidad excesiva: el resultado supera el límite de {result_vertex_limit:,} vértices."
         )
-    _validate_output_geometry(result_wgs84, "La operación geométrica")
+    operation_label = "La envolvente convexa" if operation == "convex_hull" else "La operación geométrica"
+    _validate_output_geometry(result_wgs84, operation_label)
     result_type = result_wgs84.GetGeometryName().upper()
     geometry_type_names = {"POLYGON": "Polygon", "MULTIPOLYGON": "MultiPolygon"}
     try:
@@ -549,7 +601,7 @@ def _serialize_overlay_result(
     except GeoJSONValidationError as error:
         if "vertex limit" in str(error):
             raise GeometryOperationError(
-                f"Complejidad excesiva: el resultado supera el límite de {MAX_OVERLAY_RESULT_VERTICES:,} vértices."
+                f"Complejidad excesiva: el resultado supera el límite de {result_vertex_limit:,} vértices."
             ) from error
         if "size limit" in str(error):
             raise GeometryOperationError(
@@ -560,7 +612,7 @@ def _serialize_overlay_result(
     except (TypeError, ValueError, RuntimeError) as error:
         raise GeometryOperationError("No se pudo serializar la geometría resultante.") from error
 
-    return {
+    response = {
         "operation": operation,
         "geometry": result_geometry,
         "result_geometry_type": geometry_type_names[result_type],
@@ -568,6 +620,9 @@ def _serialize_overlay_result(
         "processing_crs": OVERLAY_PROCESSING_CRS,
         "warnings": warnings,
     }
+    if operation == "convex_hull":
+        response["result_vertex_count"] = _count_vertices(result_wgs84)
+    return response
 
 
 def create_overlay(
@@ -607,3 +662,47 @@ def create_multiple_overlay(
     projected, overlay_reference = _project_overlay_inputs(geometries)
     result = _calculate_overlay(operation, projected, multiple=True)
     return _serialize_overlay_result(operation, result, overlay_reference)
+
+
+def create_convex_hull(geometries_json: list[dict[str, Any]]) -> dict[str, Any]:
+    """Return the minimum convex polygon enclosing GeoJSON geometries in Web Mercator."""
+    geometries = _load_convex_hull_inputs(geometries_json)
+    projected, overlay_reference = _project_overlay_inputs(
+        geometries,
+        input_label="las geometrías seleccionadas",
+    )
+
+    collection = ogr.Geometry(ogr.wkbGeometryCollection)
+    collection.AssignSpatialReference(overlay_reference)
+    try:
+        for geometry in projected:
+            if collection.AddGeometry(geometry) != ogr.OGRERR_NONE:
+                raise GeometryOperationError("No se pudieron reunir las geometrías para calcular la envolvente convexa.")
+    except RuntimeError as error:
+        raise GeometryOperationError("No se pudieron reunir las geometrías para calcular la envolvente convexa.") from error
+    try:
+        result = collection.ConvexHull()
+    except RuntimeError as error:
+        _raise_geos_operation_error(error, "GEOS no pudo completar la envolvente convexa.")
+    if result is None:
+        raise GeometryEngineUnavailable("GEOS no devolvió un resultado para la envolvente convexa.")
+    if result.IsEmpty() or result.GetGeometryName().upper() in {"POINT", "LINESTRING"}:
+        return _empty_overlay_result(
+            "convex_hull",
+            "Los elementos seleccionados no delimitan una superficie; no se puede crear un área.",
+        )
+    if result.GetGeometryName().upper() != "POLYGON":
+        raise GeometryOperationError("La envolvente convexa no produjo un resultado Polygon compatible.")
+    if _count_vertices(result) > MAX_CONVEX_HULL_RESULT_VERTICES:
+        raise GeometryOperationError(
+            "Complejidad excesiva: la envolvente supera el límite de persistencia de "
+            f"{MAX_CONVEX_HULL_RESULT_VERTICES:,} vértices."
+        )
+    if not result.IsValid():
+        raise GeometryOperationError("Geometría inválida: la envolvente convexa no es topológicamente válida.")
+    return _serialize_overlay_result(
+        "convex_hull",
+        result,
+        overlay_reference,
+        result_vertex_limit=MAX_CONVEX_HULL_RESULT_VERTICES,
+    )

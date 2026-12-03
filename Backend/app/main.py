@@ -62,6 +62,7 @@ from app.geometry_operations import (
     GeometryEngineUnavailable,
     GeometryOperationError,
     create_buffer,
+    create_convex_hull,
     create_multiple_overlay,
     create_overlay,
 )
@@ -155,6 +156,12 @@ class GeometryOverlayMultipleRequest(BaseModel):
 
     operation: Literal["union", "intersection", "difference", "symmetric_difference"]
     geometries: list[dict[str, Any]]
+
+
+class GeometryConvexHullRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+    geometries: list[dict[str, Any]] = Field(min_length=1, max_length=20)
 
 
 class TerrainModelPoint(BaseModel):
@@ -573,6 +580,7 @@ async def request_validation_handler(request: Request, error: RequestValidationE
         "/api/geometry/buffer",
         "/api/geometry/overlay",
         "/api/geometry/overlay/multiple",
+        "/api/geometry/convex-hull",
     }:
         # Do not echo submitted geometry fragments or parser internals.
         if request.url.path in {"/api/analysis/jobs", "/api/terrain/jobs"}:
@@ -1793,6 +1801,23 @@ def create_geometry_overlay_endpoint(request: GeometryOverlayRequest) -> dict[st
 def create_geometry_overlay_multiple_endpoint(request: GeometryOverlayMultipleRequest) -> dict[str, Any]:
     try:
         return create_multiple_overlay(request.operation, request.geometries)
+    except GeometryEngineUnavailable as error:
+        logger.error("The local geometry engine is unavailable: %s", error)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="El motor geométrico no está disponible en este momento.",
+        ) from error
+    except GeometryOperationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+
+
+@app.post("/api/geometry/convex-hull")
+def create_geometry_convex_hull_endpoint(request: GeometryConvexHullRequest) -> dict[str, Any]:
+    try:
+        return create_convex_hull(request.geometries)
     except GeometryEngineUnavailable as error:
         logger.error("The local geometry engine is unavailable: %s", error)
         raise HTTPException(

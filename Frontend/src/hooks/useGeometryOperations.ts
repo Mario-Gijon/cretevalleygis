@@ -10,8 +10,14 @@ import VectorSource from "ol/source/Vector.js";
 import { Fill, Stroke, Style } from "ol/style.js";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { getGeometryInfo, type GeometryInfo } from "@/lib/geometry-metrics";
-import { isSurfaceGeometryType, type GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
 import {
+  isSurfaceGeometryType,
+  type DrawingGeometryType,
+  type GeoJSONDrawingGeometry,
+  type GeoJSONSurfaceGeometry,
+} from "@/lib/geometry-types";
+import {
+  geometryOperationInputIsSupported,
   geometryOperationRequestIsCurrent,
   geometryOperationResultState,
   geometryOperationSelectionIsValid,
@@ -26,6 +32,7 @@ export type GeometryOperationPreview = GeometryOperationIdentity & {
   status: GeometryOperationPreviewStatus;
   geometry?: GeoJSONSurfaceGeometry;
   geometryInfo?: Extract<GeometryInfo, { kind: "Area" }>;
+  resultVertexCount?: number;
   processingCrs?: string;
   warnings: string[];
   message?: string;
@@ -36,6 +43,7 @@ type GeometryOverlayResponse = {
   geometry?: GeoJSONSurfaceGeometry | null;
   result_geometry_type?: string | null;
   result_status?: "success" | "empty";
+  result_vertex_count?: number;
   processing_crs?: string;
   warnings?: string[];
 };
@@ -44,13 +52,12 @@ type GeometryOverlayError = {
   detail?: string | { msg?: string }[] | { message?: string };
 };
 
-type GeometryOperationAreaRef = {
-  geometryType: DrawnElement["geometryType"];
+type GeometryOperationInputRef = {
+  geometryType: DrawingGeometryType;
   geometryRevision: number;
-  geoJsonGeometry?: GeoJSONSurfaceGeometry;
+  geometry?: GeoJSONDrawingGeometry;
 };
 
-const MAX_OPERATION_AREAS = 20;
 const geoJsonFormat = new GeoJSON();
 const operationPreviewStyle = new Style({
   fill: new Fill({ color: "rgba(194, 232, 18, 0.22)" }),
@@ -72,30 +79,55 @@ async function parseResponse(response: Response): Promise<GeometryOverlayRespons
   }
 }
 
-function hasSurface(element: DrawnElement | GeometryOperationAreaRef | undefined): element is {
-  geometryType: DrawnElement["geometryType"];
-  geometryRevision: number;
-  geoJsonGeometry: GeoJSONSurfaceGeometry;
+function hasGeometry(element: GeometryOperationInputRef | undefined): element is GeometryOperationInputRef & {
+  geometry: GeoJSONDrawingGeometry;
 } {
-  return Boolean(element?.geoJsonGeometry && isSurfaceGeometryType(element.geometryType));
+  return Boolean(element?.geometry && element.geometry.type === element.geometryType);
 }
 
-function currentAreaRevisions(areas: Map<string, GeometryOperationAreaRef>): Map<string, number> {
+function hasSurface(element: GeometryOperationInputRef | undefined): element is GeometryOperationInputRef & {
+  geometryRevision: number;
+  geometryType: "Polygon" | "MultiPolygon";
+  geometry: GeoJSONSurfaceGeometry;
+} {
+  return Boolean(hasGeometry(element) && isSurfaceGeometryType(element.geometryType));
+}
+
+function geometryForElement(element: DrawnElement): GeoJSONDrawingGeometry | undefined {
+  switch (element.geometryType) {
+    case "Point": return element.geoJsonPoint?.type === "Point" ? element.geoJsonPoint : undefined;
+    case "LineString": return element.geoJsonLineString?.type === "LineString" ? element.geoJsonLineString : undefined;
+    case "Polygon": return element.geoJsonGeometry?.type === "Polygon" ? element.geoJsonGeometry : undefined;
+    case "MultiPolygon": return element.geoJsonGeometry?.type === "MultiPolygon" ? element.geoJsonGeometry : undefined;
+  }
+}
+
+function currentAreaRevisions(areas: Map<string, GeometryOperationInputRef>): Map<string, number> {
   return new Map([...areas.entries()]
-    .filter(([, area]) => isSurfaceGeometryType(area.geometryType) && area.geoJsonGeometry)
+    .filter(([, area]) => hasGeometry(area))
     .map(([id, area]) => [id, area.geometryRevision]));
 }
 
 function selectionIsCurrent(
   identity: GeometryOperationIdentity,
   contextKey: string,
-  areas: Map<string, GeometryOperationAreaRef>,
+  areas: Map<string, GeometryOperationInputRef>,
 ): boolean {
-  if (identity.contextKey !== contextKey || identity.areaIds.length < 2 || identity.areaIds.length > MAX_OPERATION_AREAS) return false;
+  if (
+    identity.contextKey !== contextKey
+    || !geometryOperationSelectionIsValid(identity.operation, identity.areaIds)
+    || identity.areaGeometryTypes.length !== identity.areaIds.length
+    || identity.areaGeometryRevisions.length !== identity.areaIds.length
+  ) return false;
   if (new Set(identity.areaIds).size !== identity.areaIds.length) return false;
   return identity.areaIds.every((id, index) => {
     const area = areas.get(id);
-    return Boolean(area && hasSurface(area) && area.geometryRevision === identity.areaGeometryRevisions[index]);
+    return Boolean(area && hasGeometry(area)
+      && geometryOperationInputIsSupported(identity.operation, area.geometryType)
+      && area.geometryType === identity.areaGeometryTypes[index]
+      && area.geometryRevision === identity.areaGeometryRevisions[index]
+      && area.geometry.type === identity.areaGeometryTypes[index]
+      && (identity.operation === "convex_hull" || hasSurface(area)));
   });
 }
 
@@ -104,7 +136,7 @@ export function useGeometryOperations() {
   const [previewLayer] = useState(() => new VectorLayer({ source: previewSource, style: operationPreviewStyle, zIndex: 21 }));
   const [preview, setPreview] = useState<GeometryOperationPreview | null>(null);
   const previewRef = useRef(preview);
-  const currentAreasRef = useRef(new Map<string, GeometryOperationAreaRef>());
+  const currentAreasRef = useRef(new Map<string, GeometryOperationInputRef>());
   const currentContextRef = useRef("");
   const activeControllerRef = useRef<AbortController | null>(null);
   const requestTokenRef = useRef(0);
@@ -131,8 +163,7 @@ export function useGeometryOperations() {
     currentAreasRef.current = new Map(elements.map((element) => [element.id, {
       geometryType: element.geometryType,
       geometryRevision: element.geometryRevision,
-      geoJsonGeometry: element.geoJsonGeometry && isSurfaceGeometryType(element.geometryType)
-        ? element.geoJsonGeometry : undefined,
+      geometry: geometryForElement(element),
     }]));
 
     const current = previewRef.current;
@@ -150,7 +181,7 @@ export function useGeometryOperations() {
       geometryInfo: undefined,
       message: current.contextKey !== contextKey
         ? "Cambió el espacio de trabajo. Genera una vista previa nueva."
-        : "Un área original cambió o se eliminó. Genera una vista previa nueva.",
+        : "Un elemento original cambió o se eliminó. Genera una vista previa nueva.",
     });
   }, [clearPreview, previewSource, publish]);
 
@@ -160,36 +191,44 @@ export function useGeometryOperations() {
     contextKey: string,
   ) => {
     const uniqueIds = [...new Set(areaIds)];
+    const selectedAreas = uniqueIds.map((id) => currentAreasRef.current.get(id));
     if (
       currentContextRef.current !== contextKey
       || !geometryOperationSelectionIsValid(operation, areaIds)
-      || uniqueIds.some((id) => !hasSurface(currentAreasRef.current.get(id)))
+      || selectedAreas.some((area) => !hasGeometry(area)
+        || !geometryOperationInputIsSupported(operation, area.geometryType)
+        || (operation !== "convex_hull" && !hasSurface(area)))
     ) {
       previewSource.clear(true);
+      const currentInputs = areaIds.map((id) => currentAreasRef.current.get(id));
       publish({
         status: "error",
         operation,
         areaIds: [...areaIds],
-        areaGeometryRevisions: areaIds.map((id) => currentAreasRef.current.get(id)?.geometryRevision ?? -1),
+        areaGeometryRevisions: currentInputs.map((area) => area?.geometryRevision ?? -1),
+        areaGeometryTypes: currentInputs.map((area) => area?.geometryType ?? "Point"),
         contextKey,
         warnings: [],
-        message: operation === "symmetric_difference"
+        message: operation === "convex_hull"
+          ? "Selecciona entre 1 y 20 geometrías disponibles para calcular la envolvente convexa."
+          : operation === "symmetric_difference"
           ? "La diferencia simétrica necesita exactamente dos áreas disponibles."
           : "Selecciona al menos dos áreas disponibles y distintas.",
       });
       return;
     }
 
-    const selectedAreas = uniqueIds.map((id) => currentAreasRef.current.get(id)!);
+    const validAreas = selectedAreas as GeometryOperationInputRef[];
     const identity: GeometryOperationIdentity = {
       operation,
       areaIds: [...uniqueIds],
-      areaGeometryRevisions: selectedAreas.map((area) => area.geometryRevision),
+      areaGeometryRevisions: validAreas.map((area) => area.geometryRevision),
+      areaGeometryTypes: validAreas.map((area) => area.geometryType),
       contextKey,
     };
     if (!selectionIsCurrent(identity, currentContextRef.current, currentAreasRef.current)) {
       previewSource.clear(true);
-      publish({ status: "error", ...identity, warnings: [], message: "Una de las áreas cambió. Selecciónala de nuevo antes de calcular." });
+      publish({ status: "error", ...identity, warnings: [], message: "Uno de los elementos cambió. Selecciónalo de nuevo antes de calcular." });
       return;
     }
 
@@ -213,13 +252,17 @@ export function useGeometryOperations() {
     publish({ status: "loading", ...identity, warnings: [] });
 
     try {
-      const response = await protectedFetch("/api/geometry/overlay/multiple", {
+      const geometries = validAreas.map((area) => area.geometry!);
+      const path = operation === "convex_hull"
+        ? "/api/geometry/convex-hull"
+        : "/api/geometry/overlay/multiple";
+      const requestBody = operation === "convex_hull"
+        ? { geometries }
+        : { operation, geometries };
+      const response = await protectedFetch(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          operation,
-          geometries: selectedAreas.map((area) => area.geoJsonGeometry),
-        }),
+        body: JSON.stringify(requestBody),
         signal: controller.signal,
       });
       const body = await parseResponse(response);
@@ -256,6 +299,7 @@ export function useGeometryOperations() {
         resultState !== "success"
         || !result.geometry
         || !isSurfaceGeometryType(result.geometry.type)
+        || (operation === "convex_hull" && result.geometry.type !== "Polygon")
         || result.result_geometry_type !== result.geometry.type
       ) {
         publish({
@@ -298,6 +342,17 @@ export function useGeometryOperations() {
         });
         return;
       }
+      if (operation === "convex_hull"
+        && (!Number.isInteger(result.result_vertex_count) || (result.result_vertex_count ?? 0) < 4)) {
+        publish({
+          status: "error",
+          ...identity,
+          processingCrs: result.processing_crs,
+          warnings,
+          message: "El backend no devolvió el recuento válido de vértices de la envolvente.",
+        });
+        return;
+      }
 
       if (!requestIsCurrent()) return;
       previewSource.addFeature(new Feature<Geometry>({ geometry: projectedGeometry }));
@@ -306,6 +361,7 @@ export function useGeometryOperations() {
         ...identity,
         geometry: result.geometry,
         geometryInfo,
+        resultVertexCount: result.result_vertex_count,
         processingCrs: result.processing_crs,
         warnings,
       });
@@ -334,6 +390,7 @@ export function useGeometryOperations() {
       operation,
       areaIds: [...areaIds],
       areaGeometryRevisions: areaIds.map((id) => currentAreasRef.current.get(id)?.geometryRevision ?? -1),
+      areaGeometryTypes: areaIds.map((id) => currentAreasRef.current.get(id)?.geometryType ?? "Point"),
       contextKey,
     };
     if (

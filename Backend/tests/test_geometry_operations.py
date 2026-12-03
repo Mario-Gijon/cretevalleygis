@@ -16,6 +16,7 @@ from app.geometry_operations import (
     MAX_OVERLAY_INPUT_VERTICES,
     GeometryOperationError,
     create_buffer,
+    create_convex_hull,
     create_multiple_overlay,
     create_overlay,
 )
@@ -41,6 +42,14 @@ def multipolygon(*polygons: dict) -> dict:
         "type": "MultiPolygon",
         "coordinates": [geometry["coordinates"] for geometry in polygons],
     }
+
+
+def point(longitude: float, latitude: float) -> dict:
+    return {"type": "Point", "coordinates": [longitude, latitude]}
+
+
+def line(*coordinates: tuple[float, float]) -> dict:
+    return {"type": "LineString", "coordinates": [list(coordinate) for coordinate in coordinates]}
 
 
 def regular_polygon(vertex_count: int, center: tuple[float, float] = (-3.7, 40.4), radius: float = 0.01) -> dict:
@@ -86,6 +95,20 @@ class GeometryOperationTests(unittest.TestCase):
 
     def multiple(self, operation: str, *geometries: dict) -> dict:
         return create_multiple_overlay(operation, list(geometries))
+
+    def convex_hull(self, *geometries: dict) -> dict:
+        return create_convex_hull(list(geometries))
+
+    def assert_hull_contains(self, source: dict, result: dict) -> None:
+        projected_source = projected_geometry(source, 3857)
+        projected_hull = projected_geometry(result["geometry"], 3857)
+        uncovered = projected_source.Difference(projected_hull)
+        self.assertTrue(uncovered.IsEmpty(), "the hull must contain every selected geometry in EPSG:3857")
+
+    def assert_hull_is_convex(self, result: dict) -> None:
+        projected_hull = projected_geometry(result["geometry"], 3857)
+        outside_hull = projected_hull.Difference(projected_hull.ConvexHull())
+        self.assertTrue(outside_hull.IsEmpty(), "the output must be convex in EPSG:3857")
 
     def assert_overlay_areas(self, a: dict, b: dict) -> None:
         before_a = json.loads(json.dumps(a))
@@ -475,6 +498,174 @@ class GeometryOperationTests(unittest.TestCase):
         )
         self.assertEqual(national["processing_crs"], "EPSG:3857")
         self.assertTrue(math.isclose(projected_area(national["geometry"]), projected_area(rectangle(-2, 37, 5, 46)), rel_tol=1e-8))
+
+    def test_convex_hull_preserves_a_convex_polygon_and_contains_its_input(self) -> None:
+        source = rectangle(-3.71, 40.39, -3.69, 40.41)
+        original = json.loads(json.dumps(source))
+        result = self.convex_hull(source)
+        self.assertEqual(source, original)
+        self.assertEqual(result["operation"], "convex_hull")
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["result_geometry_type"], "Polygon")
+        self.assertEqual(result["processing_crs"], "EPSG:3857")
+        self.assertEqual(result["result_vertex_count"], 5)
+        self.assertTrue(math.isclose(projected_area(result["geometry"]), projected_area(source), rel_tol=1e-9))
+        source_projected = projected_geometry(source, 3857)
+        result_projected = projected_geometry(result["geometry"], 3857)
+        self.assertTrue(source_projected.SymDifference(result_projected).IsEmpty())
+        self.assert_hull_is_convex(result)
+
+    def test_convex_hull_fills_concavity_and_polygon_holes(self) -> None:
+        concave = polygon([
+            [-3.72, 40.39], [-3.68, 40.39], [-3.68, 40.40], [-3.70, 40.40],
+            [-3.70, 40.42], [-3.72, 40.42], [-3.72, 40.39],
+        ])
+        concave_result = self.convex_hull(concave)
+        self.assertGreater(projected_area(concave_result["geometry"]), projected_area(concave))
+        self.assert_hull_contains(concave, concave_result)
+        self.assert_hull_is_convex(concave_result)
+
+        holed = polygon(
+            [[-3.72, 40.39], [-3.68, 40.39], [-3.68, 40.43], [-3.72, 40.43], [-3.72, 40.39]],
+            [[-3.71, 40.40], [-3.71, 40.42], [-3.69, 40.42], [-3.69, 40.40], [-3.71, 40.40]],
+        )
+        hole_result = self.convex_hull(holed)
+        self.assertEqual(hole_result["geometry"]["type"], "Polygon")
+        self.assertEqual(len(hole_result["geometry"]["coordinates"]), 1)
+        self.assertTrue(math.isclose(projected_area(hole_result["geometry"]), projected_area({"type": "Polygon", "coordinates": [holed["coordinates"][0]]}), rel_tol=1e-9))
+        self.assert_hull_contains(holed, hole_result)
+
+    def test_convex_hull_encloses_multipolygons_and_multiple_surfaces(self) -> None:
+        separated = multipolygon(rectangle(-3.72, 40.39, -3.71, 40.40), rectangle(-3.69, 40.41, -3.68, 40.42))
+        separated_result = self.convex_hull(separated)
+        self.assertEqual(separated_result["result_geometry_type"], "Polygon")
+        self.assertGreater(projected_area(separated_result["geometry"]), projected_area(separated))
+        self.assert_hull_contains(separated, separated_result)
+
+        area_a = rectangle(-3.72, 40.39, -3.71, 40.40)
+        area_b = rectangle(-3.69, 40.41, -3.68, 40.42)
+        multiple_result = self.convex_hull(area_a, area_b)
+        self.assertEqual(multiple_result["result_geometry_type"], "Polygon")
+        self.assert_hull_contains(area_a, multiple_result)
+        self.assert_hull_contains(area_b, multiple_result)
+        self.assert_hull_is_convex(multiple_result)
+
+    def test_convex_hull_supports_point_clouds_lines_mixed_geometries_and_duplicates(self) -> None:
+        triangle = [point(0, 0), point(2, 0), point(0, 2), point(0.25, 0.25)]
+        points_result = self.convex_hull(*triangle)
+        self.assertEqual(points_result["result_geometry_type"], "Polygon")
+        self.assertEqual(points_result["geometry"]["type"], "Polygon")
+        self.assert_hull_is_convex(points_result)
+        for source in triangle:
+            self.assert_hull_contains(source, points_result)
+
+        non_collinear_line = line((0, 0), (1, 1), (2, 0))
+        line_result = self.convex_hull(non_collinear_line)
+        self.assertEqual(line_result["result_geometry_type"], "Polygon")
+        self.assert_hull_contains(non_collinear_line, line_result)
+
+        area = rectangle(3, 0, 4, 1)
+        mixed = [point(0, 0), line((1, 0), (2, 1)), area]
+        mixed_result = self.convex_hull(*mixed)
+        self.assertEqual(mixed_result["result_status"], "success")
+        for source in mixed:
+            self.assert_hull_contains(source, mixed_result)
+
+        duplicate_points = [point(0, 0), point(2, 0), point(0, 2), point(0, 0), point(2, 0)]
+        duplicate_result = self.convex_hull(*duplicate_points)
+        self.assertEqual(duplicate_result["result_status"], "success")
+        self.assert_hull_is_convex(duplicate_result)
+
+    def test_convex_hull_spans_multiple_utm_zones_in_web_mercator(self) -> None:
+        sources = [point(-10, 36), point(5, 45), point(20, 41)]
+        result = self.convex_hull(*sources)
+        self.assertEqual(result["processing_crs"], "EPSG:3857")
+        self.assertEqual(result["result_geometry_type"], "Polygon")
+        for source in sources:
+            self.assert_hull_contains(source, result)
+
+    def test_convex_hull_returns_explicit_empty_for_degenerate_inputs(self) -> None:
+        cases = (
+            [point(0, 0)],
+            [point(0, 0), point(1, 1)],
+            [point(0, 1), point(1, 1), point(2, 1)],
+            [point(0, 0), point(0, 0), point(0, 0)],
+            [line((0, 0), (1, 0), (2, 0))],
+        )
+        for geometries in cases:
+            with self.subTest(geometries=geometries):
+                result = create_convex_hull(geometries)
+                self.assertEqual(result["operation"], "convex_hull")
+                self.assertEqual(result["result_status"], "empty")
+                self.assertIsNone(result["geometry"])
+                self.assertIsNone(result["result_geometry_type"])
+                self.assertEqual(result["result_vertex_count"], 0)
+                self.assertIn("no delimitan una superficie", result["warnings"][0])
+
+    def test_convex_hull_rejects_bad_cardinality_types_coordinates_topology_and_world_bounds(self) -> None:
+        area = rectangle(0, 0, 1, 1)
+        with self.assertRaisesRegex(GeometryOperationError, "entre 1 y 20"):
+            create_convex_hull([])
+        with self.assertRaisesRegex(GeometryOperationError, "entre 1 y 20"):
+            create_convex_hull([area] * 21)
+        with self.assertRaisesRegex(GeometryOperationError, "Geometría inválida"):
+            self.convex_hull({"type": "GeometryCollection", "geometries": []})
+        with self.assertRaisesRegex(GeometryOperationError, "finite|números finitos|numéricos"):
+            self.convex_hull(point(float("nan"), 0))
+        invalid_area = polygon([[0, 0], [1, 1], [0, 1], [1, 0], [0, 0]])
+        with self.assertRaisesRegex(GeometryOperationError, "Geometría inválida"):
+            self.convex_hull(invalid_area)
+        with self.assertRaisesRegex(GeometryOperationError, "antimeridiano"):
+            self.convex_hull(line((179, 0), (-179, 0)))
+        with self.assertRaisesRegex(GeometryOperationError, "antimeridiano"):
+            self.convex_hull(point(179, 10), point(-179, 10), point(179, 11))
+        with self.assertRaisesRegex(GeometryOperationError, "latitudes fuera de ±"):
+            self.convex_hull(point(0, 85.1))
+
+    def test_convex_hull_enforces_input_output_and_serialized_persistence_budgets(self) -> None:
+        area = rectangle(0, 0, 1, 1)
+        triangle = polygon([[2, 0], [3, 0], [2, 1], [2, 0]])
+        with mock.patch("app.geometry_operations.MAX_CONVEX_HULL_INPUT_VERTICES", 9):
+            self.assertEqual(self.convex_hull(area, triangle)["result_status"], "success")
+            with self.assertRaisesRegex(GeometryOperationError, "límite conjunto de 9"):
+                self.convex_hull(area, area)
+            invalid = polygon([[0, 0], [2, 2], [0, 2], [2, 0], [0, 0]])
+            with self.assertRaisesRegex(GeometryOperationError, "límite conjunto"):
+                self.convex_hull(invalid, area)
+
+        oversized_line = line(*[(0, 0)] * (MAX_GEOMETRY_VERTICES + 1))
+        with self.assertRaisesRegex(GeometryOperationError, "límite de entrada de esta operación"):
+            self.convex_hull(oversized_line)
+
+        with mock.patch("app.geometry_operations.MAX_CONVEX_HULL_RESULT_VERTICES", 4):
+            with self.assertRaisesRegex(GeometryOperationError, "envolvente supera el límite de persistencia"):
+                self.convex_hull(area)
+
+        original_validator = validate_geojson_geometry
+        validation_calls = 0
+
+        def reject_serialized_result(geometry: dict):
+            nonlocal validation_calls
+            validation_calls += 1
+            if validation_calls == 2:
+                raise GeoJSONValidationError("geometry exceeds the size limit")
+            return original_validator(geometry)
+
+        with mock.patch("app.geometry_operations.validate_geojson_geometry", side_effect=reject_serialized_result):
+            with self.assertRaisesRegex(GeometryOperationError, "resultado supera el límite de persistencia"):
+                self.convex_hull(area)
+
+    def test_all_existing_overlay_operations_still_reject_points_and_lines(self) -> None:
+        first = point(0, 0)
+        second = line((1, 1), (2, 2))
+        for operation in ("union", "intersection", "difference"):
+            with self.subTest(operation=operation):
+                with self.assertRaisesRegex(GeometryOperationError, "Polygon o MultiPolygon"):
+                    create_overlay(operation, first, second)
+        for operation in ("union", "intersection", "difference", "symmetric_difference"):
+            with self.subTest(operation=operation):
+                with self.assertRaisesRegex(GeometryOperationError, "Polygon o MultiPolygon"):
+                    create_multiple_overlay(operation, [first, second])
 
     def test_multiple_overlay_rejects_bad_cardinality_types_and_operations(self) -> None:
         area = rectangle(0, 0, 1, 1)

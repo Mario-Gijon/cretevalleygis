@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import type { GeometryOperationPreview, GeometryOverlayOperation } from "@/hooks/useGeometryOperations";
 import { formatArea, formatDistance } from "@/lib/geometry-metrics";
-import { isSurfaceGeometryType } from "@/lib/geometry-types";
+import { isSurfaceGeometryType, type DrawingGeometryType } from "@/lib/geometry-types";
 import {
   differenceAreaIds,
   geometryOperationIdentityIsCurrent,
@@ -30,6 +30,7 @@ const operationDescriptions: Record<GeometryOverlayOperation, string> = {
   intersection: "Conserva solo la superficie común a todas las áreas.",
   difference: "Conserva el área principal y resta la unión de las exclusiones.",
   symmetric_difference: "Conserva las partes exclusivas y elimina la superficie compartida.",
+  convex_hull: "Crea el polígono convexo mínimo; puede cubrir zonas adicionales y elimina huecos y concavidades.",
 };
 
 const operationLabels: Record<GeometryOverlayOperation, string> = {
@@ -37,12 +38,26 @@ const operationLabels: Record<GeometryOverlayOperation, string> = {
   intersection: "Intersección",
   difference: "Diferencia",
   symmetric_difference: "Diferencia simétrica",
+  convex_hull: "Envolvente convexa",
+};
+
+const geometryLabels: Record<DrawingGeometryType, string> = {
+  Point: "Punto",
+  LineString: "Línea",
+  Polygon: "Área",
+  MultiPolygon: "Área compuesta",
 };
 
 const operations = Object.entries(operationLabels) as [GeometryOverlayOperation, string][];
 
 function sameAreaIds(first: string[], second: string[]): boolean {
   return first.length === second.length && first.every((id, index) => id === second[index]);
+}
+
+function elementHasGeoJSON(element: DrawnElement): boolean {
+  if (element.geometryType === "Point") return element.geoJsonPoint?.type === "Point";
+  if (element.geometryType === "LineString") return element.geoJsonLineString?.type === "LineString";
+  return element.geoJsonGeometry?.type === element.geometryType;
 }
 
 export function GeometryOperationsPanel({
@@ -54,17 +69,21 @@ export function GeometryOperationsPanel({
   onClearPreview,
   onClose,
 }: GeometryOperationsPanelProps) {
-  const eligibleAreas = areas.filter((area) => isSurfaceGeometryType(area.geometryType) && area.geoJsonGeometry);
-  const availableIds = useMemo(
-    () => new Set(areas.filter((area) => isSurfaceGeometryType(area.geometryType) && area.geoJsonGeometry).map((area) => area.id)),
-    [areas],
-  );
-  const [selectedIds, setSelectedIds] = useState(eligibleAreas.slice(0, 2).map((area) => area.id));
-  const [mainAreaId, setMainAreaId] = useState(eligibleAreas[0]?.id ?? "");
-  const [exclusionIds, setExclusionIds] = useState(eligibleAreas.filter((area) => area.id !== eligibleAreas[0]?.id).slice(0, 1).map((area) => area.id));
-  const [operation, setOperation] = useState<GeometryOverlayOperation>("union");
+  const geometryElements = useMemo(() => areas.filter(elementHasGeoJSON), [areas]);
+  const surfaceElements = useMemo(() => geometryElements.filter((element) => isSurfaceGeometryType(element.geometryType)), [geometryElements]);
+  const initialOperation: GeometryOverlayOperation = surfaceElements.length >= 2 ? "union" : "convex_hull";
+  const [selectedIds, setSelectedIds] = useState(() => initialOperation === "convex_hull"
+    ? geometryElements.slice(0, 1).map((element) => element.id)
+    : surfaceElements.slice(0, 2).map((element) => element.id));
+  const [mainAreaId, setMainAreaId] = useState(surfaceElements[0]?.id ?? "");
+  const [exclusionIds, setExclusionIds] = useState(surfaceElements.filter((element) => element.id !== surfaceElements[0]?.id).slice(0, 1).map((element) => element.id));
+  const [operation, setOperation] = useState<GeometryOverlayOperation>(initialOperation);
   const [name, setName] = useState("Resultado geométrico");
+  const [selectionNotice, setSelectionNotice] = useState("");
 
+  const availableElements = useMemo(() => operation === "convex_hull" ? geometryElements : surfaceElements, [geometryElements, operation, surfaceElements]);
+  const availableIds = useMemo(() => new Set(availableElements.map((element) => element.id)), [availableElements]);
+  const surfaceIds = useMemo(() => new Set(surfaceElements.map((element) => element.id)), [surfaceElements]);
   const selectionState = useMemo(
     () => normalizeGeometryOperationSelectionState({ selectedIds, mainAreaId, exclusionIds }, availableIds),
     [selectedIds, mainAreaId, exclusionIds, availableIds],
@@ -72,18 +91,23 @@ export function GeometryOperationsPanel({
   const activeSelection = operation === "difference"
     ? differenceAreaIds(selectionState.mainAreaId, selectionState.exclusionIds)
     : selectionState.selectedIds;
-  const selectedAreas = activeSelection.map((id) => eligibleAreas.find((area) => area.id === id)).filter((area): area is DrawnElement => Boolean(area));
+  const selectedAreas = activeSelection.map((id) => availableElements.find((element) => element.id === id)).filter((element): element is DrawnElement => Boolean(element));
   const currentIdentity = preview && preview.operation === operation && preview.contextKey === contextKey
     ? geometryOperationIdentityIsCurrent(preview, {
       operation,
       areaIds: activeSelection,
       areaGeometryRevisions: selectedAreas.map((area) => area.geometryRevision),
+      areaGeometryTypes: selectedAreas.map((area) => area.geometryType),
       contextKey,
-    }, new Map(eligibleAreas.map((area) => [area.id, area.geometryRevision])))
+    }, new Map(availableElements.map((area) => [area.id, area.geometryRevision])))
     : false;
   const currentPreview = currentIdentity && preview?.status === "preview" ? preview : null;
   const currentEmpty = currentIdentity && preview?.status === "empty" ? preview : null;
+  const currentError = currentIdentity && preview?.status === "error" ? preview : null;
   const loading = currentIdentity && preview?.status === "loading";
+  const resultWarnings = currentPreview?.warnings
+    ?? currentEmpty?.warnings.filter((warning) => warning !== currentEmpty.message)
+    ?? [];
   const selectionReady = geometryOperationSelectionIsValid(operation, activeSelection);
 
   useEffect(() => {
@@ -99,11 +123,18 @@ export function GeometryOperationsPanel({
 
   const updateOperation = (next: GeometryOverlayOperation) => {
     if (next === operation) return;
-    const nextState = transitionGeometryOperationSelection(operation, next, selectionState, availableIds);
+    const nextAvailableIds = new Set((next === "convex_hull" ? geometryElements : surfaceElements).map((element) => element.id));
+    const removedCount = operation === "convex_hull" && next !== "convex_hull"
+      ? selectionState.selectedIds.filter((id) => !surfaceIds.has(id)).length
+      : 0;
+    const nextState = transitionGeometryOperationSelection(operation, next, selectionState, nextAvailableIds);
     setSelectedIds(nextState.selectedIds);
     setMainAreaId(nextState.mainAreaId);
     setExclusionIds(nextState.exclusionIds);
     setOperation(next);
+    setSelectionNotice(removedCount
+      ? `Se retiraron ${removedCount} ${removedCount === 1 ? "punto o línea" : "puntos o líneas"}; esta operación solo admite áreas.`
+      : "");
     onClearPreview();
   };
 
@@ -118,30 +149,34 @@ export function GeometryOperationsPanel({
     } else {
       setSelectedIds((current) => toggleGeometryOperationArea(normalizeGeometryOperationSelection(current, availableIds), id));
     }
+    setSelectionNotice("");
     onClearPreview();
   };
 
   const chooseMainArea = (id: string) => {
     setMainAreaId(id);
     setExclusionIds((current) => normalizeGeometryOperationSelection(current, availableIds, 19).filter((candidate) => candidate !== id));
+    setSelectionNotice("");
     onClearPreview();
   };
 
-  const mainArea = eligibleAreas.find((area) => area.id === selectionState.mainAreaId);
-  const exactDescription = operation !== "difference"
-    ? operationDescriptions[operation]
-    : !mainArea
-      ? "Elige un área principal para definir la diferencia."
-      : selectionState.exclusionIds.length === 0
-        ? `Área principal: «${mainArea.name}». Elige al menos una exclusión.`
-        : `Conserva «${mainArea.name}» y resta ${selectionState.exclusionIds.length} ${selectionState.exclusionIds.length === 1 ? "exclusión" : "exclusiones"}.`;
+  const mainArea = surfaceElements.find((area) => area.id === selectionState.mainAreaId);
+  const exactDescription = operation === "convex_hull"
+    ? `Usa ${activeSelection.length} ${activeSelection.length === 1 ? "elemento" : "elementos"}; puede cubrir zonas adicionales y eliminar huecos o concavidades.`
+    : operation !== "difference"
+      ? operationDescriptions[operation]
+      : !mainArea
+        ? "Elige un área principal para definir la diferencia."
+        : selectionState.exclusionIds.length === 0
+          ? `Área principal: «${mainArea.name}». Elige al menos una exclusión.`
+          : `Conserva «${mainArea.name}» y resta ${selectionState.exclusionIds.length} ${selectionState.exclusionIds.length === 1 ? "exclusión" : "exclusiones"}.`;
 
   return (
     <section className="geometry-operations-panel" aria-labelledby="geometry-operations-title">
       <div className="geometry-operations-heading">
         <div>
           <h3 id="geometry-operations-title"><GitCompareArrows size={15} aria-hidden="true" /> Operaciones geométricas</h3>
-          <p>Resultado independiente · máximo 20 áreas</p>
+          <p>Resultado independiente · máximo 20 elementos</p>
         </div>
         <Button variant="ghost" size="icon" aria-label="Cerrar operaciones geométricas" onClick={onClose}>
           <X size={16} aria-hidden="true" />
@@ -172,13 +207,13 @@ export function GeometryOperationsPanel({
               onChange={(event) => chooseMainArea(event.currentTarget.value)}
             >
               <option value="" disabled>Selecciona un área principal</option>
-              {eligibleAreas.map((area) => <option key={area.id} value={area.id}>{area.name}</option>)}
+              {surfaceElements.map((area) => <option key={area.id} value={area.id}>{area.name}</option>)}
             </select>
           </div>
           <fieldset className="geometry-operations-area-picker" disabled={loading || !selectionState.mainAreaId}>
             <legend>Exclusiones · {selectionState.exclusionIds.length}/19</legend>
             <div className="geometry-operations-area-list">
-              {eligibleAreas.filter((area) => area.id !== selectionState.mainAreaId).map((area) => (
+              {surfaceElements.filter((area) => area.id !== selectionState.mainAreaId).map((area) => (
                 <label key={area.id} className="geometry-operations-area-option">
                   <input
                     type="checkbox"
@@ -186,22 +221,27 @@ export function GeometryOperationsPanel({
                     disabled={selectionState.exclusionIds.length >= 19 && !selectionState.exclusionIds.includes(area.id)}
                     onChange={() => toggle(area.id, true)}
                   />
-                  <span>{area.name}</span>
+                  <span className="geometry-operation-option-copy">
+                    <span className="geometry-operation-option-name">{area.name}</span>
+                    <small className="geometry-operation-option-type">{geometryLabels[area.geometryType]}</small>
+                  </span>
                 </label>
               ))}
             </div>
           </fieldset>
         </>
-      ) : eligibleAreas.length < 2 ? (
+      ) : operation !== "convex_hull" && surfaceElements.length < 2 ? (
         <p className="geometry-operations-message">Se necesitan dos áreas disponibles.</p>
+      ) : availableElements.length === 0 ? (
+        <p className="geometry-operations-message">No hay geometrías válidas disponibles.</p>
       ) : (
         <fieldset className="geometry-operations-area-picker" disabled={loading}>
           <legend>
-            Áreas · {activeSelection.length}{operation === "symmetric_difference" ? "/2" : "/20"}
+            {operation === "convex_hull" ? "Elementos" : "Áreas"} · {activeSelection.length}/{operation === "symmetric_difference" ? "2" : "20"}
           </legend>
           <div className="geometry-operations-area-list">
-            {eligibleAreas.map((area) => (
-              <label key={area.id} className="geometry-operations-area-option">
+            {availableElements.map((area) => (
+              <label key={area.id} className="geometry-operations-area-option" title={`${area.name} · ${geometryLabels[area.geometryType]}`}>
                 <input
                   type="checkbox"
                   checked={activeSelection.includes(area.id)}
@@ -211,12 +251,17 @@ export function GeometryOperationsPanel({
                   }
                   onChange={() => toggle(area.id)}
                 />
-                <span>{area.name}</span>
+                <span className="geometry-operation-option-copy">
+                  <span className="geometry-operation-option-name">{area.name}</span>
+                  <small className="geometry-operation-option-type">{geometryLabels[area.geometryType]}</small>
+                </span>
               </label>
             ))}
           </div>
         </fieldset>
       )}
+
+      {selectionNotice && <p className="geometry-operations-message" role="status">{selectionNotice}</p>}
 
       <label className="geometry-operations-field" htmlFor="geometry-operation-result-name">
         <span>Nombre del área resultante</span>
@@ -228,17 +273,20 @@ export function GeometryOperationsPanel({
         />
       </label>
 
-      {preview?.status === "error" && <p className="geometry-operations-message geometry-operations-message--error" role="alert">{preview.message}</p>}
+      {currentError && <p className="geometry-operations-message geometry-operations-message--error" role="alert">{currentError.message}</p>}
       {currentEmpty && (
         <p className="geometry-operations-message geometry-operations-message--empty" role="status">{currentEmpty.message}</p>
       )}
       {loading && <p className="geometry-operations-message" role="status">Calculando la vista previa…</p>}
       {currentPreview?.geometryInfo && (
         <div className="geometry-operations-result" role="status">
-          <strong>Vista previa · {operationLabels[operation]} · {activeSelection.length} áreas</strong>
+          <strong>Vista previa · {operationLabels[operation]} · {activeSelection.length} {operation === "convex_hull" ? "elementos" : "áreas"}</strong>
           <span>Superficie {formatArea(currentPreview.geometryInfo.area)}</span>
           <span>Perímetro {formatDistance(currentPreview.geometryInfo.perimeter)}</span>
           <span>{currentPreview.geometryInfo.polygonCount} {currentPreview.geometryInfo.polygonCount === 1 ? "polígono" : "polígonos"}</span>
+          {operation === "convex_hull" && currentPreview.resultVertexCount !== undefined && (
+            <span>{currentPreview.resultVertexCount} vértices (incluye el cierre de anillos)</span>
+          )}
           {currentPreview.processingCrs && (
             <span title="La topología se calcula en el plano EPSG:3857 del mapa; superficie y perímetro se estiman con una esfera.">
               Plano del mapa · {currentPreview.processingCrs}
@@ -246,7 +294,7 @@ export function GeometryOperationsPanel({
           )}
         </div>
       )}
-      {(currentPreview?.warnings ?? currentEmpty?.warnings ?? []).map((warning, index) => (
+      {resultWarnings.map((warning, index) => (
         <p className="geometry-operations-message" key={`${warning}-${index}`}>{warning}</p>
       ))}
 

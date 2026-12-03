@@ -1,11 +1,14 @@
+import { isSurfaceGeometryType, type DrawingGeometryType } from "./geometry-types.ts";
+
 export const MAX_GEOMETRY_OPERATION_AREAS = 20;
 
-export type GeometryOperationName = "union" | "intersection" | "difference" | "symmetric_difference";
+export type GeometryOperationName = "union" | "intersection" | "difference" | "symmetric_difference" | "convex_hull";
 
 export type GeometryOperationIdentity = {
   operation: GeometryOperationName;
   areaIds: string[];
   areaGeometryRevisions: number[];
+  areaGeometryTypes: DrawingGeometryType[];
   contextKey: string;
 };
 
@@ -17,9 +20,16 @@ export type GeometryOperationSelectionState = {
 
 export function geometryOperationSelectionIsValid(operation: GeometryOperationName, areaIds: string[]): boolean {
   return new Set(areaIds).size === areaIds.length
-    && areaIds.length >= 2
+    && areaIds.length >= (operation === "convex_hull" ? 1 : 2)
     && areaIds.length <= MAX_GEOMETRY_OPERATION_AREAS
     && (operation !== "symmetric_difference" || areaIds.length === 2);
+}
+
+export function geometryOperationInputIsSupported(
+  operation: GeometryOperationName,
+  geometryType: DrawingGeometryType,
+): boolean {
+  return operation === "convex_hull" || isSurfaceGeometryType(geometryType);
 }
 
 export function toggleGeometryOperationArea(
@@ -115,12 +125,14 @@ export function geometryOperationIdentityIsCurrent(
     || identity.contextKey !== expected.contextKey
     || identity.areaIds.length !== expected.areaIds.length
     || identity.areaGeometryRevisions.length !== expected.areaGeometryRevisions.length
+    || identity.areaGeometryTypes.length !== expected.areaGeometryTypes.length
   ) return false;
   for (let index = 0; index < identity.areaIds.length; index += 1) {
     const id = identity.areaIds[index];
     if (
       id !== expected.areaIds[index]
       || identity.areaGeometryRevisions[index] !== expected.areaGeometryRevisions[index]
+      || identity.areaGeometryTypes[index] !== expected.areaGeometryTypes[index]
       || currentRevisions.get(id) !== identity.areaGeometryRevisions[index]
     ) return false;
   }

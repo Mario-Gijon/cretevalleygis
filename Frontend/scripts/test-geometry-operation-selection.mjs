@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   differenceAreaIds,
   geometryOperationIdentityIsCurrent,
+  geometryOperationInputIsSupported,
   geometryOperationRequestIsCurrent,
   geometryOperationResultState,
   geometryOperationSelectionIsValid,
@@ -24,7 +25,23 @@ test("supports bounded multi-area selection without duplicate IDs", () => {
   assert.equal(geometryOperationSelectionIsValid("intersection", ["a"]), false);
   assert.equal(geometryOperationSelectionIsValid("symmetric_difference", ["a", "b"]), true);
   assert.equal(geometryOperationSelectionIsValid("symmetric_difference", ["a", "b", "c"]), false);
+  assert.equal(geometryOperationSelectionIsValid("convex_hull", ["point-a"]), true);
+  assert.equal(geometryOperationSelectionIsValid("convex_hull", Array.from({ length: 20 }, (_, index) => `input-${index}`)), true);
+  assert.equal(geometryOperationSelectionIsValid("convex_hull", Array.from({ length: 21 }, (_, index) => `input-${index}`)), false);
+  assert.equal(geometryOperationSelectionIsValid("convex_hull", []), false);
   assert.deepEqual(normalizeGeometryOperationSelection(["a", "missing", "a", "b"], new Set(["a", "b"])), ["a", "b"]);
+});
+
+test("only convex hull accepts points and lines; existing overlays remain surface-only", () => {
+  for (const type of ["Point", "LineString", "Polygon", "MultiPolygon"]) {
+    assert.equal(geometryOperationInputIsSupported("convex_hull", type), true);
+  }
+  for (const operation of ["union", "intersection", "difference", "symmetric_difference"]) {
+    assert.equal(geometryOperationInputIsSupported(operation, "Point"), false);
+    assert.equal(geometryOperationInputIsSupported(operation, "LineString"), false);
+    assert.equal(geometryOperationInputIsSupported(operation, "Polygon"), true);
+    assert.equal(geometryOperationInputIsSupported(operation, "MultiPolygon"), true);
+  }
 });
 
 test("keeps difference principal first and excludes it from exclusions", () => {
@@ -88,6 +105,12 @@ test("changing the principal removes it from exclusions and transitions preserve
     exclusionIds: ["main-b", "cut-a"],
   }, available);
   assert.deepEqual(withoutPrincipal.selectedIds, ["main-b", "cut-a"]);
+
+  const mixed = { selectedIds: ["point-a", "area-a", "line-a", "area-b"], mainAreaId: "", exclusionIds: [] };
+  const surfaceOnly = transitionGeometryOperationSelection("convex_hull", "intersection", mixed, new Set(["area-a", "area-b"]));
+  assert.deepEqual(surfaceOnly.selectedIds, ["area-a", "area-b"]);
+  const backToHull = transitionGeometryOperationSelection("intersection", "convex_hull", surfaceOnly, new Set(["point-a", "line-a", "area-a", "area-b"]));
+  assert.deepEqual(backToHull.selectedIds, ["area-a", "area-b"]);
 });
 
 test("invalidates an identity on operation, order, revision, deletion, or context change", () => {
@@ -95,12 +118,14 @@ test("invalidates an identity on operation, order, revision, deletion, or contex
     operation: "difference",
     areaIds: ["main", "cut-a", "cut-b"],
     areaGeometryRevisions: [4, 2, 8],
+    areaGeometryTypes: ["Polygon", "MultiPolygon", "Polygon"],
     contextKey: "project:one",
   };
   const revisions = new Map([["main", 4], ["cut-a", 2], ["cut-b", 8]]);
   assert.equal(geometryOperationIdentityIsCurrent(identity, structuredClone(identity), revisions), true);
   assert.equal(geometryOperationIdentityIsCurrent(identity, { ...identity, operation: "union" }, revisions), false);
   assert.equal(geometryOperationIdentityIsCurrent(identity, { ...identity, areaIds: ["main", "cut-b", "cut-a"] }, revisions), false);
+  assert.equal(geometryOperationIdentityIsCurrent(identity, { ...identity, areaGeometryTypes: ["Polygon", "Polygon", "Polygon"] }, revisions), false);
   assert.equal(geometryOperationIdentityIsCurrent(identity, { ...identity, contextKey: "project:two" }, revisions), false);
   assert.equal(geometryOperationIdentityIsCurrent(identity, identity, new Map([["main", 5], ["cut-a", 2], ["cut-b", 8]])), false);
   assert.equal(geometryOperationIdentityIsCurrent(identity, identity, new Map([["main", 4], ["cut-a", 2]])), false);
@@ -108,7 +133,7 @@ test("invalidates an identity on operation, order, revision, deletion, or contex
 });
 
 test("drops cancelled and late requests and accepts only a current confirmation", () => {
-  const identity = { operation: "union", areaIds: ["a", "b"], areaGeometryRevisions: [1, 1], contextKey: "temporary:3" };
+  const identity = { operation: "union", areaIds: ["a", "b"], areaGeometryRevisions: [1, 1], areaGeometryTypes: ["Polygon", "MultiPolygon"], contextKey: "temporary:3" };
   const revisions = new Map([["a", 1], ["b", 1]]);
   assert.equal(geometryOperationRequestIsCurrent(5, 5, false, identity, structuredClone(identity), revisions), true);
   assert.equal(geometryOperationRequestIsCurrent(4, 5, false, identity, identity, revisions), false);

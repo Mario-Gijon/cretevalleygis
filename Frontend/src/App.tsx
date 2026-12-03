@@ -2083,7 +2083,7 @@ export default function App() {
               onRemoveLocal={(element) => geometryPersistence.removeMissingLocal(element.id, () => drawingTools.deleteElement(element.id))}
             />
             {geometryOperationsOpen && <GeometryOperationsPanel
-              areas={areaElements}
+              areas={drawingTools.elements}
               contextKey={geometryOperationContextKey}
               preview={geometryOperations.preview}
               onGeneratePreview={generateGeometryOperationPreview}

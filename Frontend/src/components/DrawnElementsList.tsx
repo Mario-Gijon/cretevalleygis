@@ -58,18 +58,18 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
           <span className="drawn-elements-count" aria-label={`${elements.length} elementos`}>{elements.length}</span>
         </div>
       </div>
-      {polygonCount >= 2 && previewsAvailable && (
+      {elements.length >= 1 && previewsAvailable && (
         <button
           type="button"
           className="drawn-elements-operations"
-          aria-label="Operaciones geométricas entre áreas"
+          aria-label="Operaciones geométricas"
           onClick={onGeometryOperations}
         >
           <GitCompareArrows size={14} aria-hidden="true" /> Operaciones geométricas
         </button>
       )}
-      {polygonCount >= 2 && !previewsAvailable && (
-        <p className="geometry-preview-availability">Vuelve a 2D para previsualizar operaciones entre áreas.</p>
+      {elements.length >= 1 && !previewsAvailable && (
+        <p className="geometry-preview-availability">Vuelve a 2D para previsualizar operaciones geométricas.</p>
       )}
       {elements.length === 0 ? (
         <p className="drawn-elements-empty">Dibuja un punto, una línea o un área para empezar.</p>

@@ -2099,11 +2099,26 @@ button {
   accent-color: var(--cv-blue);
 }
 
-.geometry-operations-area-option span {
+.geometry-operation-option-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.geometry-operation-option-name {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.geometry-operation-option-type {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 8px;
 }
 
 .geometry-operations-area-row select:focus-visible,

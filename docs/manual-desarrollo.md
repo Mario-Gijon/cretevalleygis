@@ -728,6 +728,16 @@ La unión conserva toda la superficie y cuenta las zonas compartidas una sola ve
 
 En la lista **Áreas**, **Operaciones geométricas** abre un panel no modal que deja el mapa navegable. Elegir los operandos u operación no hace peticiones: el backend se consulta al pedir la vista previa. Confirmarla añade un área independiente sin copiar análisis; editar o eliminar cualquiera de las áreas de origen invalida el resultado pendiente.
 
+## Envolvente convexa
+
+`POST /api/geometry/convex-hull` recibe `{"geometries":[<Point|LineString|Polygon|MultiPolygon WGS84>, ...]}` y admite entre 1 y 20 geometrías. Calcula con OGR/GEOS el polígono convexo mínimo que contiene todos los componentes, sin unirlos previamente ni modificar los originales. La diferencia respecto a una unión es que la envolvente puede cubrir zonas adicionales entre componentes, rellenar huecos y eliminar concavidades. Los overlays siguen aceptando exclusivamente Polygon/MultiPolygon con sus cardinalidades actuales.
+
+El cálculo es plano en EPSG:3857, coherente con los segmentos que muestra el mapa; no representa convexidad geodésica sobre esfera o elipsoide ni usa las áreas proyectadas como métricas geográficas. La superficie y el perímetro visibles se calculan con las estimaciones esféricas existentes. Se conservan los rechazos de latitud fuera del dominio Web Mercator y de segmentos que cruzan el antimeridiano. Si los segmentos nuevos de la envolvente cruzan el antimeridiano, también se rechaza el resultado, sin envolver ni partir automáticamente el globo.
+
+Cada entrada mantiene el máximo de persistencia de 50.000 vértices y 6 MiB; el conjunto admite 100.000 vértices y el cuerpo HTTP sigue limitado a 8 MiB. La salida se limita a 50.000 vértices y 6 MiB y debe cumplir el contrato completo de persistencia. No se simplifican, reparan ni truncan geometrías. Los resultados Point o LineString (por ejemplo, un único punto o entradas colineales) se devuelven como `result_status: "empty"`, con geometría nula y una advertencia; no se convierten artificialmente en áreas. Una salida correcta es siempre Polygon.
+
+En **Operaciones geométricas**, «Envolvente convexa» admite puntos, líneas, áreas y combinaciones; el panel muestra el tipo de cada elemento, permite seleccionar uno solo y limita la selección a 20 elementos. Unión, intersección, diferencia y diferencia simétrica mantienen su selección de superficies. La vista previa muestra el resultado, superficie, perímetro, número de vértices (incluido el cierre del anillo), cantidad de entradas, CRS y advertencias. Confirmar crea un área independiente mediante el flujo existente; puede guardarse, recuperarse y reutilizarse en overlays, buffers y análisis compatibles. Las geometrías originales, sus revisiones y sus análisis no cambian.
+
 ## Áreas compuestas
 
 `Polygon` y `MultiPolygon` son geometrías de superficie bajo el mismo concepto funcional de área. La interfaz conserva el tipo GeoJSON real y representa una geometría compuesta con una sola identidad, nombre, selección, ficha y columna de criterios. Sus medidas geodésicas suman todos los componentes, descuentan los anillos interiores de la superficie y cuentan los vértices sin duplicar los cierres de anillo.

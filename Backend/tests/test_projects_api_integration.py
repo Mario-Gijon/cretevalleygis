@@ -225,6 +225,99 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
         self.assertEqual(reused["result_status"], "success")
         self.assertIn(reused["result_geometry_type"], {"Polygon", "MultiPolygon"})
 
+    def test_convex_hull_api_validates_security_cardinality_and_degeneracy(self) -> None:
+        points = [
+            {"type": "Point", "coordinates": [0, 0]},
+            {"type": "Point", "coordinates": [2, 0]},
+            {"type": "Point", "coordinates": [0, 2]},
+        ]
+        status, _, result = http_request("POST", "/api/geometry/convex-hull", {"geometries": points})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["operation"], "convex_hull")
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["geometry"]["type"], "Polygon")
+        self.assertEqual(result["result_geometry_type"], "Polygon")
+        self.assertEqual(result["processing_crs"], "EPSG:3857")
+        self.assertGreaterEqual(result["result_vertex_count"], 4)
+
+        status, _, empty = http_request(
+            "POST", "/api/geometry/convex-hull", {"geometries": [points[0], points[0]]}
+        )
+        self.assertEqual(status, 200, empty)
+        self.assertEqual(empty["result_status"], "empty")
+        self.assertIsNone(empty["geometry"])
+        self.assertIsNone(empty["result_geometry_type"])
+
+        for geometries in ([], points * 7):
+            status, _, error = http_request("POST", "/api/geometry/convex-hull", {"geometries": geometries})
+            self.assertEqual(status, 422, error)
+            self.assertNotIn("coordinates", json.dumps(error))
+
+        status, _, invalid = http_request(
+            "POST", "/api/geometry/convex-hull", {"geometries": [{"type": "Point", "coordinates": ["not-a-number", 0]}]}
+        )
+        self.assertEqual(status, 422, invalid)
+
+        status, _, unauthenticated = http_request(
+            "POST", "/api/geometry/convex-hull", {"geometries": points}, headers={"Cookie": ""}
+        )
+        self.assertEqual(status, 401, unauthenticated)
+        status, _, wrong_origin = http_request(
+            "POST", "/api/geometry/convex-hull", {"geometries": points}, headers={"Origin": "https://invalid.example"}
+        )
+        self.assertEqual(status, 403, wrong_origin)
+
+        status, _, overlay_rejects_points = http_request(
+            "POST", "/api/geometry/overlay/multiple", {"operation": "union", "geometries": points[:2]}
+        )
+        self.assertEqual(status, 422, overlay_rejects_points)
+
+        status, _, too_large = http_request(
+            "POST",
+            "/api/geometry/convex-hull",
+            headers={"Content-Type": "application/json", "Content-Length": str(8 * 1024 * 1024 + 1)},
+        )
+        self.assertEqual(status, 413, too_large)
+
+    def test_convex_hull_can_be_saved_reloaded_and_reused_without_changing_sources(self) -> None:
+        sources = [
+            {"type": "Point", "coordinates": [0, 0]},
+            {"type": "Point", "coordinates": [2, 0]},
+            {"type": "Point", "coordinates": [0, 2]},
+        ]
+        source_paths = [self.create_geometry(f"hull point {index}", geometry)[0] for index, geometry in enumerate(sources)]
+        status, _, result = http_request("POST", "/api/geometry/convex-hull", {"geometries": sources})
+        self.assertEqual(status, 200, result)
+        result_path, _, saved_result = self.create_geometry("convex hull", result["geometry"])
+
+        for path, source in zip(source_paths, sources, strict=True):
+            status, _, reloaded_source = http_request("GET", path)
+            self.assertEqual(status, 200, reloaded_source)
+            self.assertEqual(reloaded_source["geometry"], source)
+
+        status, _, reloaded_result = http_request("GET", result_path)
+        self.assertEqual(status, 200, reloaded_result)
+        self.assertEqual(reloaded_result["geometry"], saved_result["geometry"])
+        self.assertEqual(reloaded_result["geometry"]["type"], "Polygon")
+
+        adjacent_area = {
+            "type": "Polygon",
+            "coordinates": [[[1, 0], [3, 0], [3, 1], [1, 1], [1, 0]]],
+        }
+        status, _, reused = http_request(
+            "POST",
+            "/api/geometry/overlay/multiple",
+            {"operation": "union", "geometries": [reloaded_result["geometry"], adjacent_area]},
+        )
+        self.assertEqual(status, 200, reused)
+        self.assertEqual(reused["result_status"], "success")
+
+        status, _, buffered = http_request(
+            "POST", "/api/geometry/buffer", {"geometry": reloaded_result["geometry"], "distance_m": 100}
+        )
+        self.assertEqual(status, 200, buffered)
+        self.assertEqual(buffered["result_status"], "success")
+
     def test_large_overlay_result_can_be_persisted_loaded_and_reused(self) -> None:
         area_a = {
             "type": "Polygon",

@@ -86,6 +86,21 @@ class GeometryOperationErrorResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("coordinates", body["detail"])
         self.assertNotIn("private data", body["detail"])
 
+    async def test_convex_hull_validation_does_not_echo_submitted_geometry(self) -> None:
+        error = RequestValidationError([{
+            "loc": ("body", "geometries", 0),
+            "type": "value_error",
+            "msg": "Value error, invalid coordinates",
+            "input": {"type": "Point", "coordinates": ["private data", 2]},
+            "ctx": {"error": ValueError("invalid coordinates")},
+        }])
+        response = await request_validation_handler(request("/api/geometry/convex-hull"), error)
+        body = json.loads(response.body)
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(body["detail"], "Request body or parameters are invalid for this GIS operation.")
+        self.assertNotIn("coordinates", body["detail"])
+        self.assertNotIn("private data", body["detail"])
+
 
 if __name__ == "__main__":
     unittest.main()
