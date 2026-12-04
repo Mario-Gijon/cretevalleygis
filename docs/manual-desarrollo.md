@@ -996,3 +996,120 @@ No había rásteres de prueba (`.tif`, `.vrt` u otros) ni una región de terreno
 Se retiraron los contenedores, la red y la imagen temporal; el PostGIS de prueba y Mongo estaban respaldados solo por `tmpfs`. Al cerrar, los contenedores habituales de GIS backend y PostGIS figuraban saludables; frontend GIS, QGIS Server y backend/frontend DSS seguían activos. No se reinició ningún servicio. No se tocaron sus bases o volúmenes, datos de trabajo, publicaciones históricas, alternativas manuales, Decision Plugins, secretos ni `.env`. El proyecto QA habitual quedó activo y con 0 elementos guardados. `DrawingToolbar.tsx` permanece intacto y excluido.
 
 Las únicas limitaciones son la falta de una prueba de transporte retenido durante una solicitud activa y de análisis raster sin datos de terreno de prueba. No se reprodujo ningún defecto de producto que requiera cambios de código. GEO.4.1 queda listo para revisión externa; no se fusiona con `main` ni se inicia 04C.
+
+## 04C.1A — Adquisición verificable de productos solares
+
+### Checkpoint y alcance
+
+GIS continúa en `feat/gis-dss-integration` en `57453a5710a7ab40cf390a857774ec2f81c00a2d`; DSS, en `68c9e71e37d12a91689b8763ed1a18f62ac7a09e`. Ambos SHA se compararon con `origin` antes del trabajo. El único cambio local previo es `Frontend/src/components/DrawingToolbar.tsx`; quedó intacto y fuera de los commits de este hito.
+
+Se adoptaron como fuentes iniciales los productos GeoTIFF estáticos de PVGIS 6. No se usa su API beta. Las distribuciones oficiales son [irradiación anual media 2014–2024](https://research-data.ec.europa.eu/records/ebmfe-9a666) y [rendimiento fotovoltaico anual medio 2014–2024](https://research-data.ec.europa.eu/records/cmh3g-1mt79), agrupadas bajo el [registro geoespacial PVGIS 6 del JRC](https://data.jrc.ec.europa.eu/dataset/131b88ed-74b7-4ceb-81da-b48b49a47ce1).
+
+### Descargas y checksums
+
+Los dos ZIP se descargaron desde HTTPS oficial y se compararon con tamaño y MD5 publicado por el repositorio. El SHA-256 indicado es una huella calculada localmente y fijada tras revisar el archivo; **no** es un checksum publicado por el JRC.
+
+| Producto y archivo | Bytes | MD5 publicado por JRC | SHA-256 local revisado |
+| --- | ---: | --- | --- |
+| Irradiación: `PVGIS6_average_annual_irradiation_2014_2024.zip` | 24.572.126 | `436b639777be3672392216c7a2c20fd7` | `8e149e97d9f9277703d6a8b2f7cd9352b0c5fa44cada26fe11cb276cebda8e79` |
+| Rendimiento: `PVGIS6_average_annual_energy_yield_2014_2024.zip` | 24.698.352 | `f61420d54a1d059174c59a4e262a6354` | `390464a3403b09834ba0a46c28b5b808075df27a95f93f54a8426e3177d0472f` |
+
+Total descargado: **49.270.478 bytes** (46,99 MiB), frente al máximo de 100 MiB. Los registros identifican las distribuciones como versión 1.0.0 y CC BY 4.0, con acceso público y sin autenticación. La atribución indicada por PVGIS es `PVGIS © European Communities, 2001-2026`. La ficha de rendimiento describe kWh/kWp y especifica el modelo fotovoltaico de silicio cristalino PVGIS 2025 con pérdidas del sistema del 14 %.
+
+Cada ZIP contiene exactamente cuatro GeoTIFF —plano horizontal y plano de inclinación óptima para ERA5 y SARAH3—, sin archivos adicionales. Los ocho TIFF se extrajeron y validaron mediante CRC. Su tamaño total extraído es **178.334.976 bytes**. Las copias COG preparadas ocupan **52.689.411 bytes**; extracción más preparación suma **231.024.387 bytes**, frente al máximo de 512 MiB. Se verificó espacio disponible antes del procesamiento. Los ZIP y rásteres no se añadieron a Git.
+
+### Metadatos GDAL verificados
+
+La inspección se ejecutó con GDAL 3.8.4 en la imagen QGIS existente. Los ocho archivos son GeoTIFF de banda única Float32, EPSG:4326, georreferenciación norte-arriba, `AREA_OR_POINT=Area`, NoData `-9999` y máscara derivada de NoData. No hay escala ni offset. La banda contiene valores numéricos originales; no es una imagen RGB.
+
+| Fuente | Dimensiones | Resolución nativa comprobada | Extensión del archivo | Bloques originales | Compresión / overviews |
+| --- | ---: | ---: | --- | ---: | --- |
+| ERA5 | 3600 × 1325 | 0,1° × 0,1° | lon −180…180°, lat −57,5…75° | 3600 × 1 | sin compresión; 0 |
+| SARAH3 | 2600 × 2450 | 0,05° × 0,05° | lon −65…65°, lat −57,5…65° | 2600 × 1 | sin compresión; 0 |
+
+En todos los TIFF de irradiación, `UNIT` es `kWh/m²/year`; la ficha del JRC expresa el producto como kWh/m² y lo titula promedio anual 2014–2024. Las dos variantes de nombre `horizontal` tienen además `DESCRIPTION=Average annual global inclined irradiance (updated)`, que contradice su plano horizontal en la ficha y el nombre del archivo. Los productos de inclinación óptima comparten la misma descripción genérica. La identidad del plano del manifiesto se toma del subconjunto nombrado en la distribución, y ambas discrepancias se guardan como advertencias.
+
+En los TIFF de rendimiento, `UNIT` es `kWh/year`; el registro oficial de la distribución dice kWh/kWp. También se conserva esta discrepancia en el manifiesto. El producto está descrito por el JRC como rendimiento fotovoltaico específico; las muestras no se multiplican por superficie, no se convierten y no alimentan criterios. Se debe resolver la diferencia entre unidad del catálogo y etiqueta TIFF antes de habilitar análisis DSS.
+
+El registro general del dataset presenta cobertura temporal 2013–2024; el nombre y la descripción de ambas distribuciones descargables indican 2014–2024. Los manifiestos conservan el período de la distribución y esta diferencia de metadatos queda registrada para seguimiento.
+
+### Cobertura observada y muestras
+
+Se comprobó extensión, máscara y valor de píxel en Jaén, Creta, Marruecos, Chile, Australia, Indonesia, Canadá y un punto marítimo. Los mismos patrones se observaron en el plano horizontal y en la inclinación óptima de ambas variables:
+
+| Puntos de prueba | ERA5 | SARAH3 |
+| --- | --- | --- |
+| Jaén, Creta y Marrakech | Dentro de extensión; píxel válido | Dentro de extensión; píxel válido |
+| Santiago, Sídney, Yakarta y Ottawa | Dentro de extensión; píxel válido | Fuera de la extensión −65…65° lon / −57,5…65° lat |
+| Mar Mediterráneo, 27°E 35°N | Dentro de extensión; NoData | Dentro de extensión; NoData |
+
+La extensión ERA5 es global en longitud, con límites latitudinales 75°N y 57,5°S, y no contiene valores válidos en todos los puntos marinos. No se ha asumido cobertura efectiva por el nombre del producto ni por su caja envolvente. SARAH3 es la fuente de mayor resolución regional y no cubre los puntos fuera de su caja. No se rellena con ERA5 ningún NoData de SARAH3.
+
+Valores Float32 de las variantes horizontales en puntos terrestres; se lee la celda que contiene cada coordenada:
+
+| Lugar | Irradiación ERA5, etiqueta `kWh/m²/year` | Irradiación SARAH3, etiqueta `kWh/m²/year` | Rendimiento ERA5, catálogo `kWh/kWp` / etiqueta `kWh/year` | Rendimiento SARAH3, catálogo `kWh/kWp` / etiqueta `kWh/year` |
+| --- | ---: | ---: | ---: | ---: |
+| Jaén | 1833,9095 | 1892,6124 | 1446,5975 | 1496,0065 |
+| Creta | 1894,6581 | 1730,8131 | 1516,5684 | 1394,6785 |
+| Marrakech | 2048,2056 | 2094,0093 | 1599,0039 | 1637,6779 |
+| Santiago | 2093,3809 | fuera de extensión | 1658,9042 | fuera de extensión |
+| Sídney | 1690,5015 | fuera de extensión | 1350,9727 | fuera de extensión |
+| Yakarta | 1906,5149 | fuera de extensión | 1496,1785 | fuera de extensión |
+| Ottawa | 1347,0878 | fuera de extensión | 1094,6957 | fuera de extensión |
+
+Todas las celdas del punto marítimo devuelven NoData `-9999`. Se probaron pares de coordenadas a ambos lados de los entornos fronterizos España–Francia y Ceuta–norte de Marruecos; ambos pares tuvieron valores válidos en las cuatro variantes examinadas. Son muestras de puntos y no una prueba exhaustiva de límites políticos ni de continuidad de todos los píxeles de frontera.
+
+Para cada uno de los ocho TIFF se calcularon mínimo, máximo, media y desviación estándar poblacional en una ventana **64 × 64 cerca de Creta**, no sobre todo el planeta. Los manifiestos conservan el recuento válido y esas estadísticas acotadas junto con las ocho coordenadas de cobertura. Ninguna muestra es un criterio, ni se afirma representatividad parcelaria: las celdas ERA5 son de 0,1° y SARAH3 de 0,05°.
+
+| Producto / fuente / plano | n válido | Mínimo | Media | Máximo | Desv. estándar poblacional |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Irradiación / ERA5 / horizontal | 1.930 | 1468,192 | 1860,655 | 2088,176 | 91,172 |
+| Irradiación / SARAH3 / horizontal | 1.876 | 1284,750 | 1885,311 | 1989,899 | 59,462 |
+| Irradiación / ERA5 / inclinación óptima | 1.930 | 1602,361 | 2121,842 | 2333,584 | 98,008 |
+| Irradiación / SARAH3 / inclinación óptima | 1.876 | 1284,750 | 2099,995 | 2233,891 | 84,252 |
+| Rendimiento / ERA5 / horizontal | 1.930 | 1180,998 | 1494,133 | 1663,571 | 76,535 |
+| Rendimiento / SARAH3 / horizontal | 1.876 | 1040,085 | 1524,020 | 1601,473 | 48,351 |
+| Rendimiento / ERA5 / inclinación óptima | 1.930 | 1281,318 | 1714,875 | 1870,875 | 84,699 |
+| Rendimiento / SARAH3 / inclinación óptima | 1.876 | 1040,085 | 1702,665 | 1804,149 | 70,707 |
+
+Los estadísticos de rendimiento son valores raster sin conversión; su lectura analítica conserva la discrepancia indicada entre la unidad de catálogo y la etiqueta GeoTIFF.
+
+Las huellas de los TIFF originales y sus COG de prueba son:
+
+| Archivo base / fuente / plano | Original bytes y SHA-256 | COG bytes y SHA-256 |
+| --- | --- | --- |
+| Irradiación / ERA5 / horizontal | 19.088.504 · `4782c7be5d037cc58a1dbd6af0aaae9b2588a6859bfc5426d621a8cea83ee3f7` | 5.653.767 · `6dc5df485f2a9fa58c5c8b6c4f0bee90e2715a52d3b697b27fda66aa62d2fa78` |
+| Irradiación / SARAH3 / horizontal | 25.495.254 · `a9a17a528eb087fb907eb3025169e75b4d2a52b9ab72a8c8de986b4d387b2b7b` | 7.280.994 · `7e5d481da05830e4bd80be644083a2a0e3760d5fae96a4cd3fcf9be16e6a766a` |
+| Irradiación / ERA5 / inclinación óptima | 19.088.504 · `a66685380d19003abf48e190c40f9285202870373fa64cfd0c6a56265f14a585` | 5.947.718 · `222d282590c5701609e6a510ee43d49e811513b3273be88ed5c3373eb5212ccc` |
+| Irradiación / SARAH3 / inclinación óptima | 25.495.254 · `42d04bfa9326963650c3bbe24f0a1853f5a25e4f0139715d6e03d0e7b9534bcc` | 7.311.668 · `7728050771ee746f4bc597f38d8323cbfc30cf477233fb38fdfa1296e4182a2e` |
+| Rendimiento / ERA5 / horizontal | 19.088.490 · `0a23b62021d4d4b7d3f47afd221c900ce9a833cc48c82653d55b82696c9d9d97` | 5.824.913 · `5663dd55d849f6f9cc64bedd2c3e19e5cb2659ee1786fbe8bab8e765b2f4cd43` |
+| Rendimiento / SARAH3 / horizontal | 25.495.240 · `1ff36762fd3733d86a078527c99538cf09ffedbd5f8414d4f2ba0a79cd157571` | 7.306.652 · `dc05c6648ec3a69aa648f5ce6483835e48413e9c07e7327ac14632abde84e9d2` |
+| Rendimiento / ERA5 / inclinación óptima | 19.088.490 · `0e1ff947a63fa26f30e2592de063b44b895ef1ccd706470bb4d8b43fb87a97dc` | 5.993.660 · `e4d6da6f7cb50649a2a26ffc07109ac14776f7c47451e797b829f5724d16c8ed` |
+| Rendimiento / SARAH3 / inclinación óptima | 25.495.240 · `fb2d6476b26233391b8cbefbab10ba7e9254fe270743a8dd9b2e737a61bf0b9f` | 7.370.039 · `4af856f3b5a99f31e9d843006ba5c8a716e8352cce1f7c75ec22ec54114ec2f5` |
+
+### Preparación y mecanismo reproducible
+
+La fuente original no se modifica. En una prueba temporal se generaron COG locales con GDAL: DEFLATE, predictor Float32, bloques 512 × 512 y tres niveles de overviews. Las ocho salidas son reconocidas con `LAYOUT=COG`; se compararon **todos los valores nativos por bloques**, NoData, CRS, geotransformación, dimensiones y número de bandas. Los valores nativos resultaron exactamente iguales. Las overviews se destinan a representación cartográfica; las estadísticas zonales futuras deben leer los originales o la resolución nativa del COG.
+
+El script [acquire_solar_products.py](../QGIS/scripts/acquire_solar_products.py) expone un catálogo fijo de los dos paquetes, usa solo HTTPS del repositorio oficial, limita la adquisición a 100 MiB y cada transferencia a 180 segundos, valida HTTP, Content-Length cuando existe, MD5 oficial, SHA-256 local y ZIP. Una descarga incompleta queda en `.part`; se reanuda con `Range` solo si el servidor confirma el `Content-Range`, y se reinicia desde cero si el servidor ignora ese encabezado. Los bytes de un `.part` previo cuentan para el presupuesto. El ZIP validado se renombra atómicamente; el directorio de producto se publica mediante el renombrado atómico de staging. Solo extrae los cuatro nombres esperados, rechaza traversal, enlaces simbólicos, duplicados y tamaños distintos, prepara COG, verifica equivalencia numérica y escribe manifiesto atómico. Una instalación versionada válida se reutiliza sin descargarla; una instalación con checksum o manifiesto incorrecto detiene el proceso para preservar datos. La identidad estable usa producto, versión de dataset, fuente, variable, plano y período; no el momento de descarga.
+
+La estructura propuesta para el volumen, aún no creada allí, es:
+
+```text
+/io/data/solar/PVGIS6/1.0.0/
+  irradiation/2014-2024/{source,original,prepared}/
+  pv-energy-yield/2014-2024/{source,original,prepared}/
+  <cada directorio de producto>/manifest.json
+```
+
+Los archivos temporales pertenecen al staging específico de la adquisición. El ejecutable no se invoca al arrancar GIS y no acepta URLs proporcionadas por usuario. El directorio CLI autorizado queda dentro de `/io/data`. Durante 04C.1A, los ZIP, TIFF, COG y manifiestos de prueba se mantuvieron en `/tmp`; **no se modificó ni reinició** `qgis_world_data`, PostGIS ni servicios habituales.
+
+Las pruebas nuevas están en `QGIS/scripts/tests/test_solar_product_acquisition.py`: **18/18 aprobadas** en la imagen QGIS con red desactivada. Cubren catálogo/identidad, checksum oficial y local, corrupción, descarga incompleta, interrupción y reanudación HTTP simuladas con `Content-Range`, reinicio cuando el servidor ignora `Range`, contabilización de bytes parciales contra el presupuesto, timeout, presupuesto insuficiente, URLs/redirecciones no autorizadas, ZIP traversal y límite de extracción, metadatos GDAL, COG con equivalencia exacta, checksum de archivos existentes, manifiesto e idempotencia. La preparación completa de ambos archivos oficiales se ejecutó en una carpeta temporal con red desactivada, usando los ZIP ya descargados y con CRC validado.
+
+La transferencia real adicional usando el `urllib` del script no se repitió: la revisión automática de permisos rechazó una descarga redundante de 24.572.126 bytes por considerar consumido casi todo el límite agregado de 50 MiB. El encargo 04C.1A fija 100 MiB; no se intentó eludir el rechazo. Las transferencias iniciales de ambos recursos oficiales sí se completaron y se verificaron tamaño, HTTPS, MD5 y SHA-256. La función HTTP queda cubierta con respuestas controladas en las pruebas unitarias.
+
+### GSA y siguiente hito
+
+El estudio 04C.pre ya había descargado el ZIP regional de GSA Grecia (42.811.088 bytes) e inspeccionado GHI y PVOUT; ese archivo corresponde al producto regional 1994–2018 y no se reutilizó aquí. La [FAQ de GSA](https://globalsolaratlas.info/support/faq) presenta CC BY 4.0 y la atribución que nombra Solargis, World Bank Group y ESMAP. Las páginas regionales, como la [ficha oficial de Indonesia](https://globalsolaratlas.info/download/indonesia), dicen que existe una “mandatory and binding addition”; el [texto de términos](https://globalsolaratlas.info/support/terms-of-use) no fue legible en la revisión actual. Por tanto no se concluye una prohibición comercial ni se habilita redistribución, transformación o WMS sin revisar las condiciones completas. Los paquetes país/región representan datos hasta 2018; las capas globales fueron actualizadas en 2026 hasta 2025, según las páginas oficiales de país. GSA continúa como candidato de mayor resolución; no se incorpora al catálogo operativo en este hito.
+
+Para 04C.1B, revisar con proveedor la discrepancia de unidades y planos, aprobar qué productos se habilitan y luego publicar un catálogo GIS explícito con cuatro capas independientes por fuente/plano. Mostrar origen y resolución en la leyenda, conservar NoData por producto y evitar el mosaico o fallback automático SARAH3–ERA5. Usar las fuentes numéricas verificadas para análisis y las copias COG para lectura eficiente; integrar WMS y análisis cuando los hitos posteriores lo autoricen. DSS, QGIS Server, frontend, análisis zonal, base de datos y criterios quedan fuera de 04C.1A.
