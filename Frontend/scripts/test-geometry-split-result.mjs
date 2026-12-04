@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import Collection from "ol/Collection.js";
 import Feature from "ol/Feature.js";
+import Polygon from "ol/geom/Polygon.js";
 import Point from "ol/geom/Point.js";
+import VectorLayer from "ol/layer/Vector.js";
 import VectorSource from "ol/source/Vector.js";
 import {
   createSplitPieceNames,
@@ -18,6 +20,8 @@ import {
   insertPreparedSurfaceGeometryBatch,
   prepareSurfaceGeometryBatch,
 } from "../src/lib/geometry-split-batch.ts";
+import { splitPieceStyles } from "../src/lib/geometry-split-style.ts";
+import { synchronizeSplitCutVisibility } from "../src/lib/geometry-split-visibility.ts";
 
 const sourceGeometry = {
   type: "Polygon",
@@ -178,4 +182,52 @@ test("rejects a preparation atomically and rolls back a partially inserted batch
   assert.equal(insertPreparedSurfaceGeometryBatch(source, selected, prepared), null);
   assert.deepEqual(source.getFeatures(), [manual]);
   assert.deepEqual(selected.getArray(), [manual]);
+});
+
+test("cached piece labels resolve against each current preview feature and preserve highlight styling", () => {
+  const firstPolygon = new Polygon([[[0, 0], [8, 0], [8, 8], [0, 8], [0, 0]]]);
+  const secondPolygon = new Polygon([[[100, 50], [102, 50], [102, 52], [100, 52], [100, 50]]]);
+  const firstFeature = new Feature({ geometry: firstPolygon });
+  const secondFeature = new Feature({ geometry: secondPolygon });
+  firstFeature.set("pieceIndex", 1);
+  secondFeature.set("pieceIndex", 1);
+
+  const firstStyles = splitPieceStyles(firstFeature);
+  const secondStyles = splitPieceStyles(secondFeature);
+  assert.strictEqual(secondStyles, firstStyles, "the cache may reuse style objects, but not a previous geometry");
+  const labelPoint = secondStyles[1].getGeometryFunction()(secondFeature);
+  assert.ok(labelPoint instanceof Point);
+  assert.deepEqual(labelPoint.getCoordinates(), secondPolygon.getInteriorPoint().getCoordinates());
+  assert.notDeepEqual(labelPoint.getCoordinates(), firstPolygon.getInteriorPoint().getCoordinates());
+  assert.equal(secondStyles[1].getText()?.getText(), "1");
+
+  secondFeature.set("highlighted", true);
+  const highlightedStyles = splitPieceStyles(secondFeature);
+  assert.notStrictEqual(highlightedStyles, secondStyles);
+  assert.equal(highlightedStyles[0].getFill()?.getColor(), "rgba(255, 215, 72, 0.48)");
+  assert.equal(highlightedStyles[0].getStroke()?.getColor(), "#ffd748");
+  const highlightedLabelPoint = highlightedStyles[1].getGeometryFunction()(secondFeature);
+  assert.ok(highlightedLabelPoint instanceof Point);
+  assert.deepEqual(highlightedLabelPoint.getCoordinates(), secondPolygon.getInteriorPoint().getCoordinates());
+});
+
+test("restoring split preparation synchronizes React visibility and the OpenLayers cut layer", () => {
+  const layer = new VectorLayer({ source: new VectorSource(), visible: true });
+  let stateVisible = true;
+  let refVisible = true;
+  const publish = (visible, displayAllowed = true) => {
+    refVisible = visible;
+    synchronizeSplitCutVisibility(layer, visible, displayAllowed, (next) => { stateVisible = next; });
+    assert.equal(stateVisible, refVisible);
+    assert.equal(layer.getVisible(), displayAllowed && refVisible);
+  };
+
+  publish(false);
+  for (const transition of ["discard preview", "start new cut", "remove cut", "invalidate result", "cancel request", "no_split", "error"]) {
+    assert.ok(transition);
+    publish(true);
+  }
+  publish(true, false); // a closed or incompatible workspace remembers visibility without showing the layer
+  assert.equal(stateVisible, true);
+  assert.equal(layer.getVisible(), false);
 });

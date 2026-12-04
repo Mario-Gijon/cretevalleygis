@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import Feature from "ol/Feature.js";
 import type Geometry from "ol/geom/Geometry.js";
 import LineString from "ol/geom/LineString.js";
-import Polygon from "ol/geom/Polygon.js";
 import Draw from "ol/interaction/Draw.js";
 import type OlMap from "ol/Map.js";
 import { transform } from "ol/proj.js";
@@ -15,18 +14,22 @@ import CircleStyle from "ol/style/Circle.js";
 import Fill from "ol/style/Fill.js";
 import Stroke from "ol/style/Stroke.js";
 import Style from "ol/style/Style.js";
-import Text from "ol/style/Text.js";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { protectedFetch } from "@/auth/protectedFetch";
 import type { GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
 import {
   createSplitPieceNames,
-  parseGeometrySplitResponseText,
   splitRequestCanPublish,
-  validateGeometrySplitResponse,
-  validateSplitApiError,
   type GeometrySplitValidatedResult,
 } from "@/lib/geometry-split-result";
+import {
+  executeGeometrySplitRequest,
+  geometrySplitConfirmationCanStart,
+  geometrySplitRequestCanStart,
+  splitResultCanBeConfirmed,
+} from "@/lib/geometry-split-request";
+import { splitPieceStyles } from "@/lib/geometry-split-style";
+import { synchronizeSplitCutVisibility } from "@/lib/geometry-split-visibility";
 import {
   createGeometrySplitSnapshot,
   MAX_SPLIT_CUT_LINES,
@@ -52,37 +55,6 @@ const sketchStyle = [
     image: new CircleStyle({ radius: 5, fill: new Fill({ color: "#c1165c" }), stroke: new Stroke({ color: "#fff", width: 2 }) }),
   }),
 ];
-
-const splitPiecePalette = ["#1665a8", "#b44324", "#167349", "#7951a8", "#b27912", "#087f82", "#a63472", "#5c6e1d", "#3e5a9a", "#a04f0a"];
-const splitPieceStyleCache = new Map<string, Style[]>();
-
-function stylesForSplitPiece(feature: Feature<Geometry>): Style[] {
-  const index = Number(feature.get("pieceIndex"));
-  const color = splitPiecePalette[(Math.max(1, index) - 1) % splitPiecePalette.length];
-  const highlighted = feature.get("highlighted") === true;
-  const cacheKey = `${index}:${highlighted ? "highlight" : "normal"}`;
-  const cached = splitPieceStyleCache.get(cacheKey);
-  if (cached) return cached;
-  const geometry = feature.getGeometry();
-  if (!(geometry instanceof Polygon)) return [];
-  const styles = [
-    new Style({
-      fill: new Fill({ color: highlighted ? "rgba(255, 215, 72, 0.48)" : `${color}48` }),
-      stroke: new Stroke({ color: highlighted ? "#ffd748" : color, width: highlighted ? 4 : 2.5 }),
-    }),
-    new Style({
-      geometry: geometry.getInteriorPoint(),
-      text: new Text({
-        text: String(index),
-        font: "700 12px Inter, sans-serif",
-        fill: new Fill({ color: "#12212d" }),
-        stroke: new Stroke({ color: "rgba(255,255,255,0.96)", width: 4 }),
-      }),
-    }),
-  ];
-  splitPieceStyleCache.set(cacheKey, styles);
-  return styles;
-}
 
 export type GeometrySplitRequestStatus = "idle" | "calculating" | "preview" | "no_split" | "error";
 
@@ -183,6 +155,18 @@ export function useGeometrySplit() {
     setRequestStatus(status);
   }, []);
 
+  const publishCutVisibility = useCallback((visible: boolean) => {
+    showCutsRef.current = visible;
+    synchronizeSplitCutVisibility(
+      layer,
+      visible,
+      isOpenRef.current && compatibleRef.current,
+      setShowCuts,
+    );
+  }, [layer]);
+
+  const showCutsForPreparation = useCallback(() => publishCutVisibility(true), [publishCutVisibility]);
+
   const invalidateResult = useCallback(() => {
     requestTokenRef.current += 1;
     activeRequestRef.current?.controller.abort();
@@ -195,7 +179,8 @@ export function useGeometrySplit() {
     setPieceBaseName("");
     setHighlightedPieceIndex(null);
     publishRequestStatus("idle");
-  }, [previewSource, publishRequestStatus]);
+    showCutsForPreparation();
+  }, [previewSource, publishRequestStatus, showCutsForPreparation]);
 
   useEffect(() => () => {
     requestTokenRef.current += 1;
@@ -252,27 +237,25 @@ export function useGeometrySplit() {
     setSelectedSource(null);
     isOpenRef.current = false;
     setIsOpen(false);
-    layer.setVisible(false);
+    publishCutVisibility(true);
     previewLayer.setVisible(false);
-    showCutsRef.current = true;
-    setShowCuts(true);
     setDrawingVertexCount(0);
     setNotice("");
     setError("");
-  }, [clearCompletedCuts, layer, previewLayer, stopDrawing]);
+  }, [clearCompletedCuts, previewLayer, publishCutVisibility, stopDrawing]);
   closeRef.current = close;
 
   const connectMap = useCallback((map: OlMap) => {
     if (mapRef.current && mapRef.current !== map) closeRef.current();
     mapRef.current = map;
-    layer.setVisible(isOpenRef.current && compatibleRef.current && showCutsRef.current);
+    publishCutVisibility(showCutsRef.current);
     previewLayer.setVisible(isOpenRef.current && compatibleRef.current && resultRef.current?.status === "success");
     return () => {
       if (mapRef.current !== map) return;
       closeRef.current();
       mapRef.current = null;
     };
-  }, [layer, previewLayer]);
+  }, [previewLayer, publishCutVisibility]);
 
   const syncWorkspace = useCallback((elements: DrawnElement[], contextKey: string, projectId: string | null, compatible: boolean) => {
     const sources = new Map<string, SplitSurfaceSource>();
@@ -349,10 +332,10 @@ export function useGeometrySplit() {
     if (!compatibleRef.current || !mapRef.current) return false;
     isOpenRef.current = true;
     setIsOpen(true);
-    layer.setVisible(showCutsRef.current);
+    publishCutVisibility(showCutsRef.current);
     if (preferredSourceId) selectSource(preferredSourceId);
     return true;
-  }, [layer, selectSource]);
+  }, [publishCutVisibility, selectSource]);
 
   const startDrawing = useCallback(() => {
     const source = selectedSourceRef.current;
@@ -562,7 +545,9 @@ export function useGeometrySplit() {
   }, [getSnapshot]);
 
   const calculate = useCallback(async () => {
-    if (activeRequestRef.current || confirmingRef.current || requestStatusRef.current === "calculating") return false;
+    if (!geometrySplitRequestCanStart(
+      Boolean(activeRequestRef.current), confirmingRef.current, requestStatusRef.current,
+    )) return false;
     const snapshot = getSnapshot();
     if (!snapshot) {
       setError("Completa una superficie y al menos un corte antes de calcular.");
@@ -584,34 +569,27 @@ export function useGeometrySplit() {
     setError("");
 
     try {
-      const response = await protectedFetch("/api/geometry/split", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ geometry: snapshot.geometry, cut_lines: snapshot.cut_lines }),
+      const outcome = await executeGeometrySplitRequest({
+        snapshot,
         signal: controller.signal,
+        isCurrent: () => isRequestCurrent(request),
+        fetcher: protectedFetch,
       });
-      if (!isRequestCurrent(request)) return false;
-
-      const responseText = await response.text();
-      if (!isRequestCurrent(request)) return false;
-
-      if (!response.ok) {
-        let body: unknown = null;
-        if (new TextEncoder().encode(responseText).byteLength <= 65_536) {
-          try { body = JSON.parse(responseText) as unknown; } catch { body = null; }
-        }
-        throw new Error(validateSplitApiError(response.status, body));
+      if (outcome.kind === "stale" || !isRequestCurrent(request)) return false;
+      if (outcome.kind === "error") {
+        showCutsForPreparation();
+        setError(outcome.message);
+        setNotice("");
+        publishRequestStatus("error");
+        return false;
       }
-
-      const rawResult = parseGeometrySplitResponseText(responseText);
-      if (!isRequestCurrent(request)) return false;
-      const validated = validateGeometrySplitResponse(rawResult, snapshot);
-      if (!isRequestCurrent(request)) return false;
+      const validated = outcome.result;
 
       resultRef.current = validated;
       resultIdentityKeyRef.current = request.identityKey;
       setResult(validated);
       if (validated.status === "no_split") {
+        showCutsForPreparation();
         previewSource.clear(true);
         previewLayer.setVisible(false);
         setPieceBaseName("");
@@ -625,7 +603,7 @@ export function useGeometrySplit() {
         const feature = new Feature<Geometry>({ geometry: piece.projectedGeometry.clone() });
         feature.setId(`split-preview-${piece.pieceIndex}`);
         feature.set("pieceIndex", piece.pieceIndex);
-        feature.setStyle((candidate) => candidate instanceof Feature ? stylesForSplitPiece(candidate) : []);
+        feature.setStyle((candidate) => candidate instanceof Feature ? splitPieceStyles(candidate) : []);
         return feature;
       });
       if (!isRequestCurrent(request)) return false;
@@ -637,19 +615,17 @@ export function useGeometrySplit() {
       publishRequestStatus("preview");
       setNotice(validated.warnings.length ? "Vista previa disponible; revisa las advertencias." : "Vista previa disponible.");
       return true;
-    } catch (requestError) {
+    } catch {
       if (!isRequestCurrent(request)) return false;
-      const message = requestError instanceof Error
-        ? requestError.message
-        : "No se pudo contactar con el servicio de división.";
-      setError(message || "No se pudo contactar con el servicio de división.");
+      showCutsForPreparation();
+      setError("No se pudo preparar la vista previa de la división.");
       setNotice("");
       publishRequestStatus("error");
       return false;
     } finally {
       if (activeRequestRef.current === request) activeRequestRef.current = null;
     }
-  }, [getSnapshot, invalidateResult, isRequestCurrent, previewLayer, previewSource, publishRequestStatus]);
+  }, [getSnapshot, invalidateResult, isRequestCurrent, previewLayer, previewSource, publishRequestStatus, showCutsForPreparation]);
 
   const cancelCalculation = useCallback(() => {
     const request = activeRequestRef.current;
@@ -664,11 +640,12 @@ export function useGeometrySplit() {
     setPieceBaseName("");
     setHighlightedPieceIndex(null);
     previewLayer.setVisible(false);
+    showCutsForPreparation();
     publishRequestStatus("idle");
     setNotice("Cálculo cancelado; se conservaron la superficie y los cortes.");
     setError("");
     return true;
-  }, [previewLayer, previewSource, publishRequestStatus]);
+  }, [previewLayer, previewSource, publishRequestStatus, showCutsForPreparation]);
 
   const discardPreview = useCallback(() => {
     if (requestStatusRef.current === "calculating" || confirmingRef.current) return false;
@@ -679,10 +656,8 @@ export function useGeometrySplit() {
   }, [invalidateResult]);
 
   const setCutsVisible = useCallback((visible: boolean) => {
-    showCutsRef.current = visible;
-    setShowCuts(visible);
-    layer.setVisible(isOpenRef.current && compatibleRef.current && visible);
-  }, [layer]);
+    publishCutVisibility(visible);
+  }, [publishCutVisibility]);
 
   const fitPreviewPiece = useCallback((pieceIndex: number) => {
     const map = mapRef.current;
@@ -705,11 +680,18 @@ export function useGeometrySplit() {
   const confirmPreview = useCallback((
     insertBatch: (items: Array<{ name: string; geometry: GeoJSONSurfaceGeometry }>) => string[] | null,
   ) => {
-    if (confirmingRef.current || requestStatusRef.current !== "preview") return { ok: false as const, ids: [] as string[] };
+    if (!geometrySplitConfirmationCanStart(confirmingRef.current, requestStatusRef.current)) {
+      return { ok: false as const, ids: [] as string[] };
+    }
     const snapshot = getSnapshot();
     const validated = resultRef.current;
-    if (!snapshot || resultIdentityKeyRef.current !== snapshot.key
-      || !validated || validated.status !== "success" || validated.pieces.length < 1) {
+    if (!snapshot || !validated || validated.status !== "success"
+      || !splitResultCanBeConfirmed(
+        resultIdentityKeyRef.current,
+        snapshot.key,
+        requestStatusRef.current,
+        validated.pieceCount,
+      )) {
       setError("La vista previa cambió; vuelve a calcular antes de añadir las áreas.");
       return { ok: false as const, ids: [] as string[] };
     }

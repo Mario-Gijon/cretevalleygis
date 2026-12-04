@@ -830,6 +830,50 @@ La prueba visual real en `Proyecto QA integración DSS-GIS 20261201` ejecutó co
 
 `npm run test:geometry-split` (7), `npm run test:geometry-split-result` (6), `npm run test:geometry-operations` (9), `npm run test:geometry-buffer` (4) y `npm run test:geometry-simplification` (5): **31/31 aprobadas**. Cubren validación estricta, `no_split`, límites, nombres, errores, identidad/solicitudes tardías, inserción del lote, rollback parcial, selección y conservación de geometrías existentes. `npm run build` pasó con TypeScript; Vite conserva la advertencia existente de chunks mayores de 500 kB. La inspección visual usó Polygon; no había una fuente MultiPolygon con huecos para probar visualmente. Las respuestas HTTP negativas se validaron mediante pruebas del parser; no se generaron fallos de autenticación ni cuerpos excesivos contra el servicio habitual.
 
+### Consolidación e integración (GEO.3D.4)
+
+La caché de estilos comparte color y trazo por índice/estado resaltado, pero ya no conserva geometrías de vistas previas anteriores: la geometría de etiqueta se obtiene de la feature que OpenLayers está dibujando en ese momento. La capa de cortes sincroniza en un único punto el ref, el estado React y `VectorLayer.setVisible()`. Descartar, iniciar o retirar un corte, invalidar una fuente, cancelar o recibir `no_split`/error restaura su visibilidad al volver a preparación; la visibilidad puede alternarse mientras se revisa una vista previa válida.
+
+La ruta asíncrona usada por el hook está extraída a `executeGeometrySplitRequest()`, que comprueba vigencia antes y después del fetch, lectura de cuerpo y validación. La prueba diferida conduce A y B por esa ruta: cancela A, inicia B, entrega A tarde y permite publicar/confirmar únicamente B. También comprueba cancelación durante `response.text()`, identidad de proyecto/fuente/cortes/sesión, cierre y las guardas de doble cálculo y doble confirmación. Abortar el fetch descarta la respuesta en navegador, pero no garantiza detener trabajo GEOS ya iniciado por el servidor.
+
+`Backend/tests/test_projects_api_integration.py` amplía el recorrido HTTP/PostGIS: conserva IDs, nombres, proyecto y geometrías de la fuente y piezas al guardar/recargar cada entidad; reconstruye la fuente con unión y comprueba diferencias vacías en ambas direcciones; reutiliza las piezas en intersección, diferencia, buffer, envolvente convexa y simplificación. Las pruebas del lote vectorial cubren conversión previa, inserción parcial, rollback, selección restaurada y conservación de elementos ajenos. El lote de interfaz sigue siendo local; cada pieza persistente se guarda con la acción habitual individual.
+
+#### Pruebas ejecutadas
+
+- Backend GIS aislado: **216 pruebas ejecutadas, 32 omitidas, resultado OK**. El directorio auxiliar de terreno y el código se montaron de forma controlada; los datos de terreno del proceso vivieron en `/tmp`, con red desactivada.
+- API/PostGIS HTTP desechables: **19/19 aprobadas**, tras aplicar migraciones a una base nueva en tmpfs y usar un verificador DSS sintético en una red Docker interna. Cubre éxito, `no_split`, autenticación, origen, límites de cuerpo/entrada, persistencia, recarga y reutilización. Los contenedores/red se retiraron al acabar; no se conectó a la base habitual.
+- Frontend: división **7/7**, respuesta/inserción/estilos/visibilidad **8/8**, flujo de petición diferida **4/4**, selección geométrica **9/9**, buffer **4/4**, simplificación **5/5**; también pasaron persistencia API, sesión compartida, análisis persistentes, criterios, comparaciones, preferencias, imágenes de alta resolución y NASA GIBS.
+- `npm run typecheck` y `npm run build`: aprobados. Vite mantiene la advertencia existente de bundles JavaScript superiores a 500 kB.
+
+#### Validación visual, ciclo de vida y datos
+
+En el navegador integrado, el proyecto QA `Proyecto QA integración DSS-GIS 20261201` tenía cero elementos guardados. Se creó una `Área 1` sintética sin guardar, se ejecutó una división vertical de dos piezas, se ocultaron los cortes y se descartó la vista previa; la captura confirmó que el corte volvió a verse. Se añadió un corte horizontal sobre la misma fuente, el nuevo cálculo produjo cuatro piezas y las etiquetas 1–4 aparecieron dentro de sus polígonos actuales. Se comprobó encuadre y resaltado. **Añadir 4 áreas** insertó las cuatro piezas seleccionadas como elementos locales, cada una marcada **Sin guardar**; la fuente continuó en el mapa. No se pulsó **Guardar**. La sesión queda con cinco elementos QA locales sin guardar (fuente y cuatro piezas); no se retiró ninguno porque no se confirmó una acción de eliminación.
+
+La revisión del código confirma que los cambios de contexto/proyecto/fuente, la salida a Capas, herramientas cartográficas incompatibles, 3D/visor aislado y desmontaje del mapa cierran la herramienta; el desmontaje aborta la petición y libera las interacciones. Las respuestas diferidas de proyecto, fuente, cortes, cierre y sesión se descartan en pruebas controladas. No se cambió de usuario ni se invalidó la sesión real. La interfaz se revisó en el viewport de escritorio del navegador (2.128 × 944); no se pudo aplicar un viewport estrecho mediante las herramientas del navegador disponibles. Los cambios de proyecto/sesión y MultiPolygon con huecos no se probaron visualmente para no alterar datos reales; quedan cubiertos por identidad/casos geométricos automatizados o revisión del código.
+
+#### Coste residual de GEOS y SQLSTATE 42601
+
+Las mediciones usaron contenedores desechables independientes, una CPU, 768 MiB, red desactivada y límite externo de 90 s. El RSS es el pico del proceso completo, no un presupuesto interno exclusivo de GEOS.
+
+| Caso sintético | Preflight | Total | Pico RSS | Resultado |
+| --- | ---: | ---: | ---: | --- |
+| Polygon, 1.000 vértices, corte simple | 0,0071 s | 0,1041 s | 77,57 MiB | 2 piezas, 1.004 vértices de salida |
+| Polygon, 10.000 vértices, corte simple | 0,0308 s | 0,4620 s | 99,14 MiB | 2 piezas, 10.004 vértices |
+| Polygon, 25.000 vértices, corte simple | 0,0881 s | 1,2673 s | 130,36 MiB | 2 piezas, 25.004 vértices |
+| Polygon regional, 45.000 vértices, corte simple | 0,1443 s | 5,0658 s | 182,65 MiB | 2 piezas, 45.005 vértices |
+| Polygon amplio, 45.000 vértices, corte simple | 0,1482 s | 2,5024 s | 173,76 MiB | Rechazo por el presupuesto existente de 100.000 vértices intermedios en diferencia simétrica |
+| Dos cortes cruzados, 10.000 vértices | 0,0291 s | 0,5946 s | 100,22 MiB | 4 piezas |
+| Polygon con tres huecos y cortes cruzados | 0,0326 s | 0,7537 s | 99,79 MiB | Caso completado |
+| MultiPolygon, 10.000 vértices combinados | 0,0331 s | 0,4750 s | 99,78 MiB | 3 piezas; componente no cortado conservado |
+| Cuadrícula de cortes, hasta 81 piezas | 0,0073 s | 0,1889 s | 80,77 MiB | 81 piezas |
+| Red de cortes rechazada por preflight | 0,0106 s | 0,0251 s | 75,10 MiB | 10.001 parejas candidatas; rechazo antes del noding |
+
+El caso regional de 45.000 vértices y el caso de 81 piezas terminan bajo los recursos fijados. La geometría amplia de 45.000 vértices se rechaza limpiamente al rebasar el presupuesto existente de intermediarios, sin aumentar ese límite ni los de entrada/salida. Las mediciones no son una garantía absoluta de memoria o duración para cualquier entrada aceptada.
+
+El aviso `SQLSTATE 42601` procede de `Backend/tests/test_projects_error_mapping.py::test_unrelated_sql_errors_remain_internal_errors`: el test construye intencionalmente `psycopg.errors.SyntaxError("invalid query")` y verifica que el mapper mantenga un HTTP 500. No ejecuta SQL ni toca PostGIS; el logger informa ese caso sintético. No se reprodujo una consulta mal formada ni se encontró un defecto de persistencia.
+
+La validación visual, la API habitual y la integración temporal dejaron GIS y DSS operativos. No se reiniciaron los servicios habituales. El volumen `cretevalleygis_postgis_data` permaneció conectado e intacto; las pruebas integradas usaron únicamente tmpfs y una red interna desechable.
+
 ## Áreas compuestas
 
 `Polygon` y `MultiPolygon` son geometrías de superficie bajo el mismo concepto funcional de área. La interfaz conserva el tipo GeoJSON real y representa una geometría compuesta con una sola identidad, nombre, selección, ficha y columna de criterios. Sus medidas geodésicas suman todos los componentes, descuentan los anillos interiores de la superficie y cuentan los vértices sin duplicar los cierres de anillo.

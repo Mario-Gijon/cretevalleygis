@@ -448,20 +448,52 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status, 413, too_large)
 
-        piece_paths = []
+        piece_records = []
         for index, piece in enumerate(result["pieces"], start=1):
             path, _, saved = self.create_geometry(f"split piece {index}", piece["geometry"])
-            piece_paths.append(path)
+            piece_records.append((path, saved))
             status, _, reloaded = http_request("GET", path)
             self.assertEqual(status, 200, reloaded)
+            self.assertEqual(reloaded["id"], saved["id"])
+            self.assertEqual(reloaded["project_id"], self.project["id"])
+            self.assertEqual(reloaded["name"], f"split piece {index}")
+            self.assertEqual(reloaded["geometry"]["type"], "Polygon")
             self.assertEqual(reloaded["geometry"], saved["geometry"])
 
         status, _, reloaded_source = http_request("GET", source_path)
         self.assertEqual(status, 200, reloaded_source)
+        self.assertEqual(reloaded_source["project_id"], self.project["id"])
+        self.assertEqual(reloaded_source["name"], "split source")
+        self.assertEqual(reloaded_source["geometry"]["type"], "Polygon")
         self.assertEqual(reloaded_source["geometry"], source)
+        self.assertEqual(len({saved["id"] for _, saved in piece_records}), len(piece_records))
+        piece_geometries = [http_request("GET", path)[2]["geometry"] for path, _ in piece_records]
+
+        status, _, reused = http_request("POST", "/api/geometry/overlay", {
+            "operation": "intersection", "geometry_a": source, "geometry_b": piece_geometries[0],
+        })
+        self.assertEqual(status, 200, reused)
+        self.assertEqual(reused["result_status"], "success")
+        self.assertEqual(reused["geometry"]["type"], "Polygon")
+
+        status, _, difference_piece = http_request("POST", "/api/geometry/overlay", {
+            "operation": "difference", "geometry_a": source, "geometry_b": piece_geometries[0],
+        })
+        self.assertEqual(status, 200, difference_piece)
+        self.assertEqual(difference_piece["result_status"], "success")
+        for operation, first, second in (
+            ("difference", difference_piece["geometry"], piece_geometries[1]),
+            ("difference", piece_geometries[1], difference_piece["geometry"]),
+        ):
+            status, _, comparison = http_request(
+                "POST", "/api/geometry/overlay", {"operation": operation, "geometry_a": first, "geometry_b": second}
+            )
+            self.assertEqual(status, 200, comparison)
+            self.assertEqual(comparison["result_status"], "empty")
+
         status, _, reloaded_pieces = http_request("POST", "/api/geometry/overlay/multiple", {
             "operation": "union",
-            "geometries": [http_request("GET", path)[2]["geometry"] for path in piece_paths],
+            "geometries": piece_geometries,
         })
         self.assertEqual(status, 200, reloaded_pieces)
         self.assertEqual(reloaded_pieces["result_status"], "success")
@@ -475,7 +507,6 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
             self.assertEqual(status, 200, reconstruction)
             self.assertEqual(reconstruction["result_status"], "empty")
 
-        piece_geometries = [http_request("GET", path)[2]["geometry"] for path in piece_paths]
         status, _, reused = http_request("POST", "/api/geometry/convex-hull", {"geometries": piece_geometries})
         self.assertEqual(status, 200, reused)
         self.assertEqual(reused["result_status"], "success")
