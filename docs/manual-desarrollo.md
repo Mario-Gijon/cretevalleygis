@@ -937,7 +937,7 @@ GEO.4 consolida los flujos existentes sin añadir operaciones ni cambiar límite
 | Buffer interior | Solo Polygon/MultiPolygon; puede reducir, separar o eliminar componentes. | Mismo CRS y presupuestos específicos de buffer; una desaparición se comunica sin inventar una superficie. | **Aprobada**: suite de buffer. **No ejecutada**: verificación visual de cada resultado topológico. |
 | Envolvente convexa | Una o varias geometrías de punto, línea o superficie; resultados degenerados no se convierten artificialmente en áreas. | De 1 a 20 entradas y 100.000 vértices agregados; la superficie final respeta persistencia. | **Aprobada**: preview visual y suite automatizada de operaciones. **No ejecutada**: combinaciones degeneradas visuales. |
 | Simplificación | Polygon y MultiPolygon, incluidos componentes simples y múltiples; tolerancia en metros proyectados de EPSG:3857. | Tolerancia máxima de 50.000 m; se preserva validez y topología según el motor existente. Sin reducción no se permite añadir un duplicado. | **Aprobada**: 5 pruebas automatizadas; preview de 5 vértices indicó «Sin reducción» y dejó Añadir deshabilitado. **No ejecutada**: inspección visual de huecos y ambos tipos MultiPolygon. |
-| División de superficies | Polígonos, cortes simples, múltiples, cruzados/cerrados, huecos y MultiPolygon según el contrato vigente. | Se conservan máximos aprobados: 20 cortes, 10.000 vértices de corte, 100.000 vértices intermedios, 100 piezas, y 50.000 vértices/6 MiB por pieza; no se relajaron tolerancias ni presupuestos. | **Aprobada**: pruebas 7/9/4 y regresión de inserción parcial; GEO.3D.4 documenta vistas previas y lotes. **No ejecutada**: cadena guardar/recargar en GEO.4. |
+| División de superficies | Polígonos, cortes simples, múltiples, cruzados/cerrados, huecos y MultiPolygon según el contrato vigente. | Se conservan máximos aprobados: 20 cortes, 10.000 vértices de corte, 100.000 vértices intermedios, 100 piezas, 50.000 posiciones y 6 MiB agregados entre todas las piezas; cada pieza también debe cumplir sus límites individuales de persistencia (50.000 posiciones y 6 MiB). No se relajaron tolerancias ni presupuestos. | **Aprobada**: pruebas 7/9/4 y regresión de inserción parcial; GEO.3D.4 documenta vistas previas y lotes. **No ejecutada**: cadena guardar/recargar en GEO.4. |
 
 Para overlays, el contrato vectorial existente conserva los límites de entrada (50.000 vértices y 6 MiB por geometría; 100.000 vértices agregados/intermedios), cuerpo HTTP de 8 MiB y compatibilidad de salida con persistencia (50.000 vértices y 6 MiB). La división mantiene su propio presupuesto intermedio. Ninguno se amplió. Los presupuestos de buffer y los límites de teselas/píxeles raster siguen siendo independientes. Las salidas son geometrías nuevas; la operación no modifica operandos.
 
@@ -965,3 +965,34 @@ No se completaron los flujos A/B/C de GEO.4 hasta persistencia: no se modificó 
 GIS y DSS permanecieron accesibles en sus pestañas habituales; DSS no tuvo cambios de código. No se reiniciaron servicios. La denegación de Docker impidió inspeccionar contenedores, backend/OpenAPI activos, hash desplegado o volumen PostGIS; por eso no se afirma correspondencia de despliegue. El navegador integrado no permitió cambiar el viewport: la comprobación visual se hizo a 2.128 × 944. MultiPolygon con huecos se encuentra cubierto por pruebas existentes, pero no se inspeccionó visualmente en GEO.4. Las transiciones reales de expiración/cambio de sesión no se hicieron sobre la sesión vigente. La regresión de transporte HTTP añadida queda pendiente de un runner de integración autorizado.
 
 No se usaron bases, volúmenes, publicaciones, alternativas manuales ni credenciales habituales. DrawingToolbar.tsx permanece como cambio local ajeno y no forma parte de GEO.4. No se modificaron límites, motor GEOS, DSS ni Decision Plugins. El cambio queda preparado exclusivamente para revisión en feat/gis-dss-integration; no se fusiona con main ni se inicia 04C.
+
+## GEO.4.1 — Cierre de validaciones pendientes del bloque geométrico
+
+### Contratos y validación HTTP
+
+La revisión del límite de división corrige la descripción de GEO.4: el resultado completo permite **50.000 posiciones agregadas entre todas las piezas y 6 MiB de JSON de respuesta agregado**. Además, cada pieza debe seguir cumpliendo individualmente el contrato de persistencia GIS de hasta 50.000 posiciones y 6 MiB de GeoJSON. No cambió ningún límite de código.
+
+El acceso ordinario al socket de Docker estaba bloqueado. Se solicitó y obtuvo acceso mediante el mecanismo autorizado de Codex; `docker ps` permitió inspeccionar los servicios locales y levantar una red de prueba interna. Contra PostGIS en `tmpfs` se ejecutó `test_binary_overlay_http_contract_requires_named_operands_and_authentication` y toda `test_projects_api_integration.py`: **20/20 aprobadas**. La cobertura confirma overlay binario autenticado con 200; falta de cada operando nombrado; falta de la lista múltiple; cardinalidad inválida; diferencia simétrica con cardinalidad no válida; 401/403; y errores sanitizados. No se encontró un defecto del contrato ni una expectativa incorrecta del test.
+
+### Cambios de contexto
+
+En el navegador real, con polígonos sintéticos sin guardar en el proyecto QA:
+
+- Al editar un operando durante una previsualización, desaparecieron el resultado y su tarjeta; el área del operando se actualizó de 5.050,06 a 5.412,56 km².
+- Al eliminar un operando, desapareció la vista previa, se indicó que faltaban exclusiones y la generación quedó deshabilitada.
+- Con una vista previa activa se cambió a `Issue 1`, sin geometrías guardadas. Se descartó la geometría local de prueba; el nuevo proyecto mostró 0 elementos y ninguna vista previa anterior. Después se volvió al proyecto QA vacío.
+- Tras invalidar, la interfaz ya no ofrecía **Añadir área** ni una confirmación activa; no se envió ninguna geometría.
+
+No se hizo una respuesta HTTP controlada durante una solicitud activa: el navegador integrado no ofrece interceptación de red. La prueba `test:geometry-operations` pasó **10/10**; comprueba identidad ante cambio de operación, orden, revisión, borrado y contexto, descarta respuestas tardías y verifica la cancelación/token de la solicitud. La revisión de `useGeometryOperations` y `GeometryOperationsPanel` confirma las mismas guardas antes de mostrar o confirmar. Esto es prueba de helper y revisión de código, no una prueba React con respuesta retenida.
+
+### Geometría derivada e integración GIS–DSS
+
+En un stack completamente desechable de PostGIS y Mongo (ambas bases en `tmpfs`, red interna, sin puertos publicados, secretos efímeros y sin correo saliente) pasaron la prueba `dssGisWorkflow.integration.test.js` y una variante de validación temporal: **2/2**. La variante intersectó dos superficies sintéticas mediante el endpoint binario, guardó la salida en el primer proyecto, la recuperó y comparó el GeoJSON; luego la incorporó como alternativa geográfica a un Issue sintético. Se verificaron el GeoJSON congelado, el `geometryId`, el nombre de origen, la publicación asociada y la alternativa proveniente del segundo proyecto. El criterio `geometry-area-ha` devolvió un área positiva disponible en las unidades declaradas.
+
+No había rásteres de prueba (`.tif`, `.vrt` u otros) ni una región de terreno configurada en el stack efímero. Por tanto no se ejecutó análisis raster. La variante no seleccionó elevación ni otro criterio incompleto. La prueba oficial conserva su cobertura de que la elevación sin análisis se devuelve como `pending` y `null`, no como una métrica inventada.
+
+### Entorno y datos
+
+Se retiraron los contenedores, la red y la imagen temporal; el PostGIS de prueba y Mongo estaban respaldados solo por `tmpfs`. Al cerrar, los contenedores habituales de GIS backend y PostGIS figuraban saludables; frontend GIS, QGIS Server y backend/frontend DSS seguían activos. No se reinició ningún servicio. No se tocaron sus bases o volúmenes, datos de trabajo, publicaciones históricas, alternativas manuales, Decision Plugins, secretos ni `.env`. El proyecto QA habitual quedó activo y con 0 elementos guardados. `DrawingToolbar.tsx` permanece intacto y excluido.
+
+Las únicas limitaciones son la falta de una prueba de transporte retenido durante una solicitud activa y de análisis raster sin datos de terreno de prueba. No se reprodujo ningún defecto de producto que requiera cambios de código. GEO.4.1 queda listo para revisión externa; no se fusiona con `main` ni se inicia 04C.
