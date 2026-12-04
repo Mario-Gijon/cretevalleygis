@@ -1112,4 +1112,57 @@ La transferencia real adicional usando el `urllib` del script no se repitió: la
 
 El estudio 04C.pre ya había descargado el ZIP regional de GSA Grecia (42.811.088 bytes) e inspeccionado GHI y PVOUT; ese archivo corresponde al producto regional 1994–2018 y no se reutilizó aquí. La [FAQ de GSA](https://globalsolaratlas.info/support/faq) presenta CC BY 4.0 y la atribución que nombra Solargis, World Bank Group y ESMAP. Las páginas regionales, como la [ficha oficial de Indonesia](https://globalsolaratlas.info/download/indonesia), dicen que existe una “mandatory and binding addition”; el [texto de términos](https://globalsolaratlas.info/support/terms-of-use) no fue legible en la revisión actual. Por tanto no se concluye una prohibición comercial ni se habilita redistribución, transformación o WMS sin revisar las condiciones completas. Los paquetes país/región representan datos hasta 2018; las capas globales fueron actualizadas en 2026 hasta 2025, según las páginas oficiales de país. GSA continúa como candidato de mayor resolución; no se incorpora al catálogo operativo en este hito.
 
-Para 04C.1B, revisar con proveedor la discrepancia de unidades y planos, aprobar qué productos se habilitan y luego publicar un catálogo GIS explícito con cuatro capas independientes por fuente/plano. Mostrar origen y resolución en la leyenda, conservar NoData por producto y evitar el mosaico o fallback automático SARAH3–ERA5. Usar las fuentes numéricas verificadas para análisis y las copias COG para lectura eficiente; integrar WMS y análisis cuando los hitos posteriores lo autoricen. DSS, QGIS Server, frontend, análisis zonal, base de datos y criterios quedan fuera de 04C.1A.
+04C.1B completó el catálogo y su integración de backend; las decisiones, verificaciones y pruebas constan en la sección siguiente. El futuro 04C.2 podrá integrar la visualización cartográfica, manteniendo las fuentes y planos separados, respetando NoData y leyendo valores nativos para análisis. WMS, componentes frontend y análisis zonal no forman parte de 04C.1B.
+
+## 04C.1B — Catálogo de productos solares e integración con el backend GIS
+
+### Arquitectura y contrato
+
+La definición única de los dos paquetes y ocho activos vive en [solar_products.py](../QGIS/scripts/solar_products.py). La importan el proceso administrativo [acquire_solar_products.py](../QGIS/scripts/acquire_solar_products.py) y el catálogo [solar_catalog.py](../Backend/app/solar_catalog.py); así, IDs, edición, unidades, plano, período y nombres de archivo no se mantienen en dos listas independientes. Se conservaron los IDs de 04C.1A. No se creó una abstracción de proveedores ni un servicio separado.
+
+GIS incorpora `GET /api/solar/products` en OpenAPI. Usa el middleware de sesión DSS y `current_principal`, como las demás rutas protegidas. Es de solo lectura y devuelve los ocho productos aunque falten los archivos. No acepta rutas ni URLs del cliente y no devuelve rutas absolutas, checksums ni datos de píxel. `resolve_solar_raster()` es una resolución interna por ID fijo: comprueba que el paquete esté verificado, confina la ruta en el directorio solar autorizado y exige aprobación semántica para lectura analítica.
+
+Cada elemento incluye ID, proveedor y versiones, variable, fuente, plano, período, unidades de catálogo/TIFF/analítica, estado semántico, licencia y atribución, procedencia, CRS, resolución angular publicada, dimensiones, extensión, tipo de dato, NoData, supuestos, disponibilidad, advertencias y habilitación analítica. La resolución se denomina **cuadrícula publicada**; no se presenta como resolución de observaciones originales.
+
+| Producto | Fuente y plano | ID estable |
+| --- | --- | --- |
+| Irradiación | ERA5, horizontal | `pvgis6.annual_irradiation.era5.horizontal.2014-2024` |
+| Irradiación | SARAH3, horizontal | `pvgis6.annual_irradiation.sarah3.horizontal.2014-2024` |
+| Irradiación | ERA5, inclinación óptima | `pvgis6.annual_irradiation.era5.optimal_surface_tilt.2014-2024` |
+| Irradiación | SARAH3, inclinación óptima | `pvgis6.annual_irradiation.sarah3.optimal_surface_tilt.2014-2024` |
+| Rendimiento | ERA5, horizontal | `pvgis6.pv_energy_yield.era5.horizontal.2014-2024` |
+| Rendimiento | SARAH3, horizontal | `pvgis6.pv_energy_yield.sarah3.horizontal.2014-2024` |
+| Rendimiento | ERA5, inclinación óptima | `pvgis6.pv_energy_yield.era5.optimal_surface_tilt.2014-2024` |
+| Rendimiento | SARAH3, inclinación óptima | `pvgis6.pv_energy_yield.sarah3.optimal_surface_tilt.2014-2024` |
+
+Los estados de disponibilidad son `not_installed`, `installation_incomplete`, `installed_unverified`, `installed_verified`, `corrupt_or_incompatible` y `storage_unavailable`. La semántica se expresa aparte como `approved` o `pending_review`; un producto puede estar correctamente instalado aunque su métrica aún no esté aprobada. Un directorio de staging huérfano se informa incompleto. La falta de datos no genera valores ni rellena SARAH3 con ERA5.
+
+### Almacenamiento y comprobaciones ordinarias
+
+El backend usa `SOLAR_PRODUCTS_ROOT=/io/data/solar`, dentro del volumen de datos ya montado. La ubicación estable es `/io/data/solar/PVGIS6/1.0.0/{irradiation|pv-energy-yield}/2014-2024/`, con `source/`, `original/`, `prepared/` y `manifest.json`. Compose solo declara la raíz de configuración; 04C.1B no instaló archivos en ese volumen, no cambió su definición, no modificó PostGIS y no ejecutó migraciones.
+
+El endpoint comprueba rutas fijas y manifiestos pequeños; no abre los ocho rasters, no recorre directorios ni calcula hashes de COG/ZIP por petición. La verificación exhaustiva sigue siendo administrativa. `verification.json` registra versión del contrato, IDs, SHA-256 del manifiesto y firmas de tamaño, inode, `mtime` y `ctime` de los archivos esperados. Cada consulta compara las firmas actuales; si cambia o falta un archivo, el registro deja de validar. Este sidecar es una marca operativa local, no una firma criptográfica contra un actor con permisos de escritura al volumen. Las rutas pasan controles de confinamiento y rechazan symlinks.
+
+Para revisar o volver a verificar un bundle ya instalado, el ejecutable ofrece `--verify-existing`, que nunca descarga y escribe el registro local tras validar. Antes de registrar, la validación comprueba SHA-256 fijado y MD5 oficial del ZIP; calcula por lectura incremental el hash de cada entrada, valida nombres y tamaños exactos, compara cada original TIFF tanto con su SHA del manifiesto como con los bytes de su miembro ZIP, vuelve a validar los metadatos GDAL y las muestras de cobertura, y contrasta el COG con el original, incluidos todos sus valores nativos. También coteja identidad de paquete y activos con el catálogo de código, exige IDs únicos y no usa rutas recibidas en el manifiesto.
+
+### Unidades y discrepancias
+
+La ficha del [catálogo oficial JRC](https://data.jrc.ec.europa.eu/dataset/131b88ed-74b7-4ceb-81da-b48b49a47ce1) describe la distribución de irradiación como media anual 2014–2024 y expresa kWh/m². La [documentación JRC de descargas geoespaciales](https://joint-research-centre.ec.europa.eu/photovoltaic-geographical-information-system-pvgis/general-information/geospatial-data-download_en) describe estos rasters como promedios anuales/mensuales de largo plazo basados en datos horarios. Junto con el `UNIT=kWh/m²/year` del GeoTIFF, esto permite **inferir y aprobar** `kWh/m²/year` como unidad analítica de la irradiación media de totales anuales. La unidad de catálogo y la etiqueta del TIFF permanecen separadas en el API y el manifiesto; no se alteran píxeles ni se aplica una conversión numérica.
+
+El manifiesto nuevo distingue `unit_status=semantically_approved_difference` para la irradiación y `unit_status=pending_review` para rendimiento; `consistent` se usa si coinciden las etiquetas. La validación sigue aceptando los manifiestos anteriores de 04C.1A y verifica que su aviso histórico de discrepancia no haya cambiado.
+
+El mismo registro JRC identifica el rendimiento como valor específico en kWh/kWp, calculado con el modelo fotovoltaico de silicio cristalino PVGIS 2025 y pérdidas del 14 %. Sin embargo, la etiqueta `kWh/year` de los TIFF no establece por sí sola la capacidad normalizada a la que corresponde. Como la documentación consultada no permite enlazar inequívocamente esa etiqueta con kWh/kWp, los cuatro productos siguen en `pending_review`, `analytical_unit=null` y `analytical_eligible=false`. Permanecen catalogados y verificables para inspección, pero el resolutor analítico los rechaza por defecto.
+
+Los TIFF horizontales conservan el metadato original `DESCRIPTION` con la palabra `inclined`; la ficha JRC y los nombres de los subconjuntos indican horizontal. Se conserva el metadato y se emite advertencia. La identidad del plano usa el subconjunto oficial y el nombre de archivo, no una modificación del GeoTIFF.
+
+### Verificación con los datos existentes y pruebas
+
+Los bundles que ya estaban en `/tmp/04c1a-pvgis-acquired-final` se montaron **solo en lectura** y se validaron sin red ni descarga: cuatro activos de irradiación y cuatro de rendimiento; cada TIFF original coincidió con su miembro del ZIP fijado. Para comprobar disponibilidad del backend, se copió el material a un `tmpfs` de contenedor desechable y se escribieron allí los sidecars. El backend devolvió ocho `installed_verified`, cuatro de irradiación `analytical_eligible=true` y cuatro de rendimiento `false`. Las copias temporales desaparecieron al cerrar el contenedor. Los bundles fuente de `/tmp` no se modificaron.
+
+Las pruebas de [test_solar_catalog.py](../Backend/tests/test_solar_catalog.py) aprobaron **20/20** en la imagen backend, sin red y con almacenamiento efímero. Cubren los ocho IDs, ausencia y staging parcial, paquete válido e incompleto, manifiestos ausentes/corruptos/incompatibles, IDs duplicados, discrepancia semántica, vínculo original–ZIP, symlinks, invalidación del sidecar, sanitización, OpenAPI y middleware de autenticación; la ruta HTTP se invoca mediante ASGI en proceso, no con un servidor desplegado. La suite existente [test_solar_product_acquisition.py](../QGIS/scripts/tests/test_solar_product_acquisition.py) aprobó **18/18** en la imagen QGIS sin red. Las consultas ordinarias se comprobaron sin ejecutar la rutina de verificación exhaustiva ni abrir ZIP o raster. No se ejecutó una suite DSS porque no cambió código DSS.
+
+El entorno habitual no se reinició ni modificó. No se instalaron productos en `qgis_world_data`, no se tocaron bases, publicaciones, secretos o archivos `.env`, y no se añadieron datos raster a Git. El cambio local ajeno `Frontend/src/components/DrawingToolbar.tsx` se conservó sin incluirlo. El estado se publica en la rama `feat/gis-dss-integration`; los SHA están registrados en el seguimiento DSS.
+
+### Preparación concreta para 04C.2
+
+Crear ocho capas con el ID fijo del catálogo como identificador de capa; etiquetas compactas que indiquen variable, ERA5/SARAH3, plano y período; atribución JRC; extensión y resolución angular; estilo NoData transparente y leyenda en la unidad analítica/etiqueta que corresponda. Resolver COG por ID autorizado para representación y conservar los originales o lectura COG a resolución nativa para operaciones numéricas. No fusionar fuentes, inventar continuidad en áreas NoData ni usar overviews para estadísticas zonales. Una leyenda común solo procede entre activos con misma variable, unidad y semántica; SARAH3 y ERA5 se mantienen seleccionables por separado. La implementación de WMS, proyecto QGIS y UI queda pendiente de aprobación de 04C.1B.

@@ -28,17 +28,28 @@ import zipfile
 
 import numpy as np
 from osgeo import gdal, osr
+from solar_products import (
+    ATTRIBUTION,
+    ARCHIVES,
+    DATASET_RELEASE,
+    LICENSE,
+    OFFICIAL_HOST,
+    PERIOD,
+    PROVIDER_PRODUCT,
+    PUBLISHER,
+    PVGIS_VERSION,
+    ArchiveSpec,
+    RasterSpec,
+    bundle_relative_parts,
+    create_verification_record,
+    product_identity,
+    safe_bundle_file,
+    validate_manifest_identity,
+)
 
 gdal.UseExceptions()
 
 
-PUBLISHER = "European Commission, Joint Research Centre"
-PVGIS_VERSION = "6"
-DATASET_RELEASE = "1.0.0"
-PERIOD = "2014-2024"
-LICENSE = "CC BY 4.0"
-ATTRIBUTION = "PVGIS © European Communities, 2001-2026"
-OFFICIAL_HOST = "research-data.ec.europa.eu"
 DOWNLOAD_TIMEOUT_SECONDS = 180
 MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024
 MAX_EXTRACTED_PREPARED_BYTES = 512 * 1024 * 1024
@@ -50,124 +61,6 @@ PREPARED_OPTIONS = [
     "BIGTIFF=IF_SAFER",
 ]
 
-
-@dataclass(frozen=True)
-class RasterSpec:
-    product_id: str
-    filename: str
-    source: str
-    variable: str
-    plane: str
-    catalog_unit: str
-    expected_gdal_unit: str
-    width: int
-    height: int
-    pixel_size_degrees: float
-    extent: tuple[float, float, float, float]
-    raster_bytes: int
-
-
-@dataclass(frozen=True)
-class ArchiveSpec:
-    key: str
-    title: str
-    filename: str
-    url: str
-    record_url: str
-    bytes: int
-    official_md5: str
-    reviewed_sha256: str
-    catalog_description: str
-    rasters: tuple[RasterSpec, ...]
-    assumptions: tuple[str, ...] = ()
-
-
-def _raster(
-    group: str,
-    variable: str,
-    source: str,
-    plane: str,
-    filename: str,
-    catalog_unit: str,
-    gdal_unit: str,
-    width: int,
-    height: int,
-    resolution: float,
-    extent: tuple[float, float, float, float],
-    byte_count: int,
-) -> RasterSpec:
-    return RasterSpec(
-        product_id=f"pvgis6.{group}.{source.lower()}.{plane}.{PERIOD}",
-        filename=filename,
-        source=source,
-        variable=variable,
-        plane=plane,
-        catalog_unit=catalog_unit,
-        expected_gdal_unit=gdal_unit,
-        width=width,
-        height=height,
-        pixel_size_degrees=resolution,
-        extent=extent,
-        raster_bytes=byte_count,
-    )
-
-
-ERA5_EXTENT = (-180.0, -57.5, 180.0, 75.0)
-SARAH3_EXTENT = (-65.0, -57.5, 65.0, 65.0)
-
-IRRADIATION_ARCHIVE = ArchiveSpec(
-    key="irradiation",
-    title="Solar irradiation, annual average for 2014-2024",
-    filename="PVGIS6_average_annual_irradiation_2014_2024.zip",
-    url=(
-        "https://research-data.ec.europa.eu/records/ebmfe-9a666/files/"
-        "PVGIS6_average_annual_irradiation_2014_2024.zip?download=1"
-    ),
-    record_url="https://research-data.ec.europa.eu/records/ebmfe-9a666",
-    bytes=24_572_126,
-    official_md5="436b639777be3672392216c7a2c20fd7",
-    reviewed_sha256="8e149e97d9f9277703d6a8b2f7cd9352b0c5fa44cada26fe11cb276cebda8e79",
-    catalog_description=(
-        "Solar irradiation values extracted and processed by PVGIS from SARAH3 "
-        "and ERA5; the distribution contains horizontal and optimally tilted subsets."
-    ),
-    rasters=(
-        _raster("annual_irradiation", "global_solar_irradiation", "ERA5", "horizontal", "average_global_inclined_irradiation_2014_2024_horizontal_ERA5.tif", "kWh/m²", "kWh/m²/year", 3600, 1325, 0.1, ERA5_EXTENT, 19_088_504),
-        _raster("annual_irradiation", "global_solar_irradiation", "SARAH3", "horizontal", "average_global_inclined_irradiation_2014_2024_horizontal_SARAH3.tif", "kWh/m²", "kWh/m²/year", 2600, 2450, 0.05, SARAH3_EXTENT, 25_495_254),
-        _raster("annual_irradiation", "global_solar_irradiation", "ERA5", "optimal_surface_tilt", "average_global_inclined_irradiation_2014_2024_optimal_surface_tilt_ERA5.tif", "kWh/m²", "kWh/m²/year", 3600, 1325, 0.1, ERA5_EXTENT, 19_088_504),
-        _raster("annual_irradiation", "global_solar_irradiation", "SARAH3", "optimal_surface_tilt", "average_global_inclined_irradiation_2014_2024_optimal_surface_tilt_SARAH3.tif", "kWh/m²", "kWh/m²/year", 2600, 2450, 0.05, SARAH3_EXTENT, 25_495_254),
-    ),
-)
-
-YIELD_ARCHIVE = ArchiveSpec(
-    key="yield",
-    title="PV energy yield, annual average for 2014-2024",
-    filename="PVGIS6_average_annual_energy_yield_2014_2024.zip",
-    url=(
-        "https://research-data.ec.europa.eu/records/cmh3g-1mt79/files/"
-        "PVGIS6_average_annual_energy_yield_2014_2024.zip?download=1"
-    ),
-    record_url="https://research-data.ec.europa.eu/records/cmh3g-1mt79",
-    bytes=24_698_352,
-    official_md5="f61420d54a1d059174c59a4e262a6354",
-    reviewed_sha256="390464a3403b09834ba0a46c28b5b808075df27a95f93f54a8426e3177d0472f",
-    catalog_description=(
-        "PV energy yield from the PVGIS 2025 crystalline silicon model, with "
-        "14% system losses; horizontal and optimally tilted subsets are supplied."
-    ),
-    rasters=(
-        _raster("pv_energy_yield", "specific_pv_energy_yield", "ERA5", "horizontal", "average_annual_energy_yield_2014_2024_horizontal_ERA5.tif", "kWh/kWp", "kWh/year", 3600, 1325, 0.1, ERA5_EXTENT, 19_088_490),
-        _raster("pv_energy_yield", "specific_pv_energy_yield", "SARAH3", "horizontal", "average_annual_energy_yield_2014_2024_horizontal_SARAH3.tif", "kWh/kWp", "kWh/year", 2600, 2450, 0.05, SARAH3_EXTENT, 25_495_240),
-        _raster("pv_energy_yield", "specific_pv_energy_yield", "ERA5", "optimal_surface_tilt", "average_annual_energy_yield_2014_2024_optimal_surface_tilt_ERA5.tif", "kWh/kWp", "kWh/year", 3600, 1325, 0.1, ERA5_EXTENT, 19_088_490),
-        _raster("pv_energy_yield", "specific_pv_energy_yield", "SARAH3", "optimal_surface_tilt", "average_annual_energy_yield_2014_2024_optimal_surface_tilt_SARAH3.tif", "kWh/kWp", "kWh/year", 2600, 2450, 0.05, SARAH3_EXTENT, 25_495_240),
-    ),
-    assumptions=(
-        "PVGIS 2025 crystalline silicon performance model",
-        "14% system losses",
-    ),
-)
-
-ARCHIVES = {spec.key: spec for spec in (IRRADIATION_ARCHIVE, YIELD_ARCHIVE)}
 
 COVERAGE_PROBES = {
     "Jaen, Spain": (-3.7849, 37.7796),
@@ -497,13 +390,17 @@ def validate_raster(path: Path, spec: RasterSpec, *, require_cog: bool = False) 
         spec.extent[0], spec.pixel_size_degrees, 0.0,
         spec.extent[3], 0.0, -spec.pixel_size_degrees,
     )
-    if metadata["driver"] != "GTiff" or metadata["crs_epsg"] != "4326":
+    if metadata["driver"] != "GTiff" or metadata["crs_epsg"] != spec.crs_epsg:
         raise AcquisitionError(f"{path.name} is not a WGS84 GeoTIFF")
-    if metadata["width"] != spec.width or metadata["height"] != spec.height or metadata["band_count"] != 1:
+    if (
+        metadata["width"] != spec.width
+        or metadata["height"] != spec.height
+        or metadata["band_count"] != spec.band_count
+    ):
         raise AcquisitionError(f"{path.name} dimensions or band count differ from the reviewed raster")
-    if metadata["data_type"] != "Float32" or metadata["nodata"] != -9999.0:
+    if metadata["data_type"] != spec.data_type or metadata["nodata"] != spec.nodata:
         raise AcquisitionError(f"{path.name} type or NoData differs from the reviewed raster")
-    if metadata["mask_flags"] != 8 or metadata["area_or_point"] != "Area":
+    if metadata["mask_flags"] != 8 or metadata["area_or_point"] != spec.pixel_interpretation:
         raise AcquisitionError(f"{path.name} mask or pixel interpretation differs from the reviewed raster")
     if not math.isclose(spec.width * spec.pixel_size_degrees, spec.extent[2] - spec.extent[0], abs_tol=1e-10):
         raise AcquisitionError(f"{path.name} expected width and extent are inconsistent")
@@ -622,13 +519,25 @@ def prepare_cog(source_path: Path, prepared_path: Path, spec: RasterSpec) -> dic
     }
 
 
-def _metadata_warnings(raster: RasterSpec, actual: dict) -> list[str]:
+def _metadata_warnings(raster: RasterSpec, actual: dict, *, legacy_manifest: bool = False) -> list[str]:
     warnings = []
     if raster.catalog_unit != raster.expected_gdal_unit:
-        warnings.append(
-            f"JRC distribution describes {raster.catalog_unit}; GeoTIFF UNIT tag is "
-            f"{raster.expected_gdal_unit}. Both are preserved; resolve before analytical criteria."
-        )
+        if not legacy_manifest and raster.semantic_status == "approved":
+            warnings.append(
+                f"JRC distribution describes {raster.catalog_unit}; GeoTIFF UNIT tag is "
+                f"{raster.expected_gdal_unit}. The approved annual interpretation preserves "
+                "both source labels and does not change pixel values."
+            )
+        elif not legacy_manifest:
+            warnings.append(
+                f"JRC distribution describes {raster.catalog_unit}; GeoTIFF UNIT tag is "
+                f"{raster.expected_gdal_unit}. Both are preserved; analytical use remains disabled."
+            )
+        else:
+            warnings.append(
+                f"JRC distribution describes {raster.catalog_unit}; GeoTIFF UNIT tag is "
+                f"{raster.expected_gdal_unit}. Both are preserved; resolve before analytical criteria."
+            )
     description = (actual.get("description") or "").casefold()
     if raster.plane == "horizontal" and "inclined" in description:
         warnings.append(
@@ -638,9 +547,25 @@ def _metadata_warnings(raster: RasterSpec, actual: dict) -> list[str]:
     return warnings
 
 
+def _unit_status(raster: RasterSpec, actual: dict, *, legacy_manifest: bool = False) -> str:
+    if raster.catalog_unit == actual.get("unit"):
+        return "consistent"
+    if legacy_manifest:
+        return "metadata_discrepancy"
+    return "semantically_approved_difference" if raster.semantic_status == "approved" else "pending_review"
+
+
 def _write_json_atomic(path: Path, value: dict) -> None:
     temporary = path.with_name(path.name + ".tmp")
-    with temporary.open("w", encoding="utf-8") as output:
+    flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NONBLOCK", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(temporary, flags, 0o600)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+        metadata = os.fstat(output.fileno())
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise AcquisitionError("atomic manifest target is not a private regular file")
+        output.seek(0)
+        output.truncate()
         json.dump(value, output, indent=2, sort_keys=True, ensure_ascii=False)
         output.write("\n")
         output.flush()
@@ -649,36 +574,160 @@ def _write_json_atomic(path: Path, value: dict) -> None:
 
 
 def _target_directory(root: Path, spec: ArchiveSpec) -> Path:
-    category = "irradiation" if spec.key == "irradiation" else "pv-energy-yield"
-    return root / "PVGIS6" / DATASET_RELEASE / category / PERIOD
+    return root.joinpath(*bundle_relative_parts(spec))
 
 
-def validate_published_bundle(bundle: Path, spec: ArchiveSpec) -> dict:
-    manifest_path = bundle / "manifest.json"
+def _coverage_matches(actual: dict, expected: dict) -> bool:
+    if not isinstance(expected, dict) or set(actual) != set(expected):
+        return False
+    if actual.get("points") != expected.get("points"):
+        return False
+    actual_window = actual.get("sample_window_near_crete")
+    expected_window = expected.get("sample_window_near_crete")
+    if not isinstance(actual_window, dict) or not isinstance(expected_window, dict):
+        return False
+    for key in ("origin_pixel", "size", "valid_count"):
+        if actual_window.get(key) != expected_window.get(key):
+            return False
+    for key in ("min", "max", "mean", "stddev_population"):
+        actual_value = actual_window.get(key)
+        expected_value = expected_window.get(key)
+        if actual_value is None or expected_value is None:
+            if actual_value is not expected_value:
+                return False
+        elif not math.isclose(float(actual_value), float(expected_value), rel_tol=1e-10, abs_tol=1e-10):
+            return False
+    return set(actual_window) == set(expected_window)
+
+
+def _zip_member_sha256(archive_path: Path, spec: ArchiveSpec) -> dict[str, str]:
+    expected = {raster.filename: raster for raster in spec.rasters}
     try:
+        with zipfile.ZipFile(archive_path) as archive:
+            members = archive.infolist()
+            seen: set[str] = set()
+            by_name = {}
+            for info in members:
+                member_path = _safe_zip_member(info)
+                name = member_path.as_posix()
+                if name not in expected or name in seen or name != PurePosixPath(name).name:
+                    raise AcquisitionError("existing ZIP member list differs from the pinned product")
+                if info.file_size != expected[name].raster_bytes:
+                    raise AcquisitionError("existing ZIP member size differs from the pinned product")
+                seen.add(name)
+                by_name[name] = info
+            if seen != set(expected):
+                raise AcquisitionError("existing ZIP is missing a pinned raster member")
+
+            digests = {}
+            for name, info in by_name.items():
+                digest = hashlib.sha256()
+                size = 0
+                with archive.open(info) as source:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        size += len(chunk)
+                        digest.update(chunk)
+                if size != info.file_size:
+                    raise AcquisitionError("existing ZIP member size changed while verifying")
+                digests[name] = digest.hexdigest()
+            return digests
+    except AcquisitionError:
+        raise
+    except (OSError, RuntimeError, zipfile.BadZipFile) as error:
+        raise AcquisitionError("existing source ZIP is corrupt or unreadable") from error
+
+
+def _manifest_identity_matches(manifest: dict, spec: ArchiveSpec) -> dict[str, dict]:
+    try:
+        return validate_manifest_identity(manifest, spec)
+    except ValueError as error:
+        raise AcquisitionError("existing solar manifest identity is incompatible") from error
+
+
+def _verification_record(bundle: Path, spec: ArchiveSpec, manifest_path: Path) -> dict:
+    try:
+        return create_verification_record(
+            bundle,
+            spec,
+            manifest_path.read_bytes(),
+            datetime.now(timezone.utc).isoformat(),
+        )
+    except (OSError, ValueError) as error:
+        raise AcquisitionError("could not create the solar verification record") from error
+
+
+def _existing_bundle_file(bundle: Path, relative_path: str) -> Path:
+    try:
+        return safe_bundle_file(bundle, relative_path)
+    except ValueError as error:
+        raise AcquisitionError("existing solar bundle contains an unsafe path or symbolic link") from error
+
+
+def validate_published_bundle(bundle: Path, spec: ArchiveSpec, *, write_verification: bool = False) -> dict:
+    if bundle.is_symlink() or not bundle.is_dir():
+        raise AcquisitionError("existing solar bundle is not a safe directory")
+    manifest_path = _existing_bundle_file(bundle, "manifest.json")
+    try:
+        if manifest_path.stat().st_size > 1_048_576:
+            raise AcquisitionError("existing solar manifest exceeds its size limit")
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+    except AcquisitionError:
+        raise
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         raise AcquisitionError("existing solar bundle has no valid manifest") from error
-    if manifest.get("manifest_schema_version") != 1 or manifest.get("archive_key") != spec.key:
-        raise AcquisitionError("existing solar bundle has a different product identity")
-    archive_path = bundle / "source" / spec.filename
-    if not archive_path.is_file() or sha256_file(archive_path) != spec.reviewed_sha256:
-        raise AcquisitionError("existing source ZIP fails its reviewed checksum")
-    by_id = {entry.get("product_id"): entry for entry in manifest.get("assets", [])}
-    if set(by_id) != {r.product_id for r in spec.rasters}:
-        raise AcquisitionError("existing manifest product list differs from the pinned catalogue")
+    by_id = _manifest_identity_matches(manifest, spec)
+    archive_path = _existing_bundle_file(bundle, f"source/{spec.filename}")
+    if not archive_path.is_file() or archive_path.stat().st_size != spec.bytes:
+        raise AcquisitionError("existing source ZIP is missing or incomplete")
+    if md5_file(archive_path) != spec.official_md5 or sha256_file(archive_path) != spec.reviewed_sha256:
+        raise AcquisitionError("existing source ZIP fails its pinned checksums")
+    zip_members = _zip_member_sha256(archive_path, spec)
     for raster in spec.rasters:
         item = by_id[raster.product_id]
-        original = bundle / "original" / raster.filename
-        prepared = bundle / "prepared" / f"{Path(raster.filename).stem}.cog.tif"
-        if not original.is_file() or sha256_file(original) != item.get("source_sha256"):
-            raise AcquisitionError(f"existing original raster failed checksum: {raster.filename}")
-        if not prepared.is_file() or sha256_file(prepared) != item.get("prepared", {}).get("sha256"):
-            raise AcquisitionError(f"existing prepared raster failed checksum: {prepared.name}")
-        validate_raster(original, raster)
+        original = _existing_bundle_file(bundle, f"original/{raster.filename}")
+        prepared_name = f"{Path(raster.filename).stem}.cog.tif"
+        prepared = _existing_bundle_file(bundle, f"prepared/{prepared_name}")
+        if not original.is_file() or original.stat().st_size != raster.raster_bytes:
+            raise AcquisitionError("existing original raster is missing or incomplete")
+        original_digest = sha256_file(original)
+        if original_digest != item.get("source_sha256") or original_digest != zip_members[raster.filename]:
+            raise AcquisitionError("existing original raster does not match the verified source ZIP")
+        actual_metadata = validate_raster(original, raster)
+        if item.get("source_bytes") != raster.raster_bytes or item.get("raster_metadata") != actual_metadata:
+            raise AcquisitionError("existing original raster metadata does not match its manifest")
+        if item.get("metadata_warnings") != _metadata_warnings(
+            raster,
+            actual_metadata,
+            legacy_manifest="semantic_status" not in item,
+        ):
+            raise AcquisitionError("existing solar metadata warnings were changed")
+        if item.get("unit_status") != _unit_status(
+            raster,
+            actual_metadata,
+            legacy_manifest="semantic_status" not in item,
+        ):
+            raise AcquisitionError("existing solar unit interpretation status is incompatible")
+        if not _coverage_matches(sample_raster(original, raster), item.get("coverage_validation")):
+            raise AcquisitionError("existing solar coverage evidence differs from its raster")
+        prepared_record = item.get("prepared")
+        if not isinstance(prepared_record, dict) or prepared_record.get("filename") != prepared_name:
+            raise AcquisitionError("existing prepared raster identity is invalid")
+        if not prepared.is_file() or prepared.stat().st_size != prepared_record.get("bytes"):
+            raise AcquisitionError("existing prepared raster is missing or incomplete")
+        if sha256_file(prepared) != prepared_record.get("sha256"):
+            raise AcquisitionError("existing prepared raster fails its manifest checksum")
+        if (
+            prepared_record.get("format") != "COG"
+            or prepared_record.get("native_values_exact") is not True
+            or prepared_record.get("creation_options") != PREPARED_OPTIONS
+        ):
+            raise AcquisitionError("existing prepared raster metadata is incompatible")
         validate_raster(prepared, raster, require_cog=True)
         if not sha256_equal_native_pixels(original, prepared):
-            raise AcquisitionError(f"existing prepared values differ: {prepared.name}")
+            raise AcquisitionError("existing prepared raster values differ from its original")
+    if write_verification:
+        marker = _verification_record(bundle, spec, manifest_path)
+        _write_json_atomic(bundle / "verification.json", marker)
     return manifest
 
 
@@ -695,20 +744,9 @@ def _build_manifest(
         original = extracted[raster.filename]
         actual = validate_raster(original, raster)
         assets.append({
-            "product_id": raster.product_id,
-            "provider": PUBLISHER,
-            "provider_product": "PVGIS 6 Geospatial Solar Radiation and PV Performance Data",
-            "provider_version": PVGIS_VERSION,
-            "dataset_release": DATASET_RELEASE,
-            "variable": raster.variable,
-            "source_dataset": raster.source,
-            "period": PERIOD,
-            "plane": raster.plane,
-            "catalog_unit": raster.catalog_unit,
+            **product_identity(spec, raster),
             "geotiff_unit_tag": actual["unit"],
-            "unit_status": "metadata_discrepancy" if raster.catalog_unit != actual["unit"] else "consistent",
-            "assumptions": list(spec.assumptions),
-            "source_filename": raster.filename,
+            "unit_status": _unit_status(raster, actual),
             "source_bytes": original.stat().st_size,
             "source_sha256": sha256_file(original),
             "raster_metadata": actual,
@@ -721,7 +759,7 @@ def _build_manifest(
         "archive_key": spec.key,
         "product_title": spec.title,
         "provider": PUBLISHER,
-        "provider_product": "PVGIS 6 Geospatial Solar Radiation and PV Performance Data",
+        "provider_product": PROVIDER_PRODUCT,
         "provider_version": PVGIS_VERSION,
         "dataset_release": DATASET_RELEASE,
         "period": PERIOD,
@@ -817,9 +855,9 @@ def acquire_product(
     downloader: Callable[[ArchiveSpec, Path, ByteBudget], dict] = download_archive,
 ) -> tuple[Path, dict]:
     root = root.resolve()
-    target = _target_directory(root, spec)
+    target = safe_bundle_file(root, "/".join(bundle_relative_parts(spec)))
     if target.exists():
-        return target, validate_published_bundle(target, spec)
+        return target, validate_published_bundle(target, spec, write_verification=True)
     target.parent.mkdir(parents=True, exist_ok=True)
     stage = target.parent / f".solar-pvgis-staging-{spec.key}"
     if stage.is_symlink():
@@ -828,12 +866,16 @@ def acquire_product(
     source_dir = stage / "source"
     original_dir = stage / "original"
     prepared_dir = stage / "prepared"
+    if any(path.is_symlink() for path in (source_dir, original_dir, prepared_dir)):
+        raise AcquisitionError("solar staging contains a symbolic link")
     source_dir.mkdir(exist_ok=True)
+    archive_path = source_dir / spec.filename
+    if archive_path.is_symlink() or archive_path.with_name(archive_path.name + ".part").is_symlink():
+        raise AcquisitionError("solar staging archive paths must not be symbolic links")
     shutil.rmtree(original_dir, ignore_errors=True)
     shutil.rmtree(prepared_dir, ignore_errors=True)
     prepared_dir.mkdir()
     try:
-        archive_path = source_dir / spec.filename
         archive_record = downloader(spec, archive_path, download_budget)
         extracted_bytes = _validate_expected_members(archive_path, spec)
         output_budget.consume(extracted_bytes, f"{spec.key} extracted files")
@@ -854,6 +896,7 @@ def acquire_product(
             acquired_at=datetime.now(timezone.utc).isoformat(),
         )
         _write_json_atomic(stage / "manifest.json", manifest)
+        validate_published_bundle(stage, spec, write_verification=True)
         if target.exists():
             raise AcquisitionError("target product directory appeared during acquisition")
         os.replace(stage, target)
@@ -883,6 +926,11 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--root", default=os.environ.get("SOLAR_PRODUCTS_ROOT", "/io/data/solar"))
     parser.add_argument("--max-download-mib", type=int, default=100)
     parser.add_argument("--max-extracted-prepared-mib", type=int, default=512)
+    parser.add_argument(
+        "--verify-existing",
+        action="store_true",
+        help="exhaustively verify already installed bundles and write their local verification record; never downloads",
+    )
     args = parser.parse_args(argv)
     if not 1 <= args.max_download_mib <= 100:
         parser.error("--max-download-mib must be between 1 and 100")
@@ -898,6 +946,20 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_arguments(argv)
     selected = list(ARCHIVES.values()) if args.product == "all" else [ARCHIVES[args.product]]
+    if args.verify_existing:
+        if not args.root.is_dir():
+            raise AcquisitionError("authorized solar product root does not exist")
+        with _exclusive_lock(args.root):
+            for spec in selected:
+                directory = _target_directory(args.root, spec)
+                manifest = validate_published_bundle(directory, spec, write_verification=True)
+                print(json.dumps({
+                    "product": spec.key,
+                    "status": "verified_existing",
+                    "asset_ids": [asset["product_id"] for asset in manifest["assets"]],
+                }, ensure_ascii=False), flush=True)
+        return 0
+
     download_budget = ByteBudget(min(MAX_DOWNLOAD_BYTES, args.max_download_mib * 1024 * 1024))
     output_budget = ByteBudget(min(MAX_EXTRACTED_PREPARED_BYTES, args.max_extracted_prepared_mib * 1024 * 1024))
     _check_space(args.root, selected)

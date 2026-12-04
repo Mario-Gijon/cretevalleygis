@@ -34,6 +34,7 @@ from app.objective_comparisons import router as objective_comparisons_router
 from app.issue_preparation import router as issue_preparation_router
 from app.dss_issue_view import router as dss_issue_view_router
 from app.routers.projects import router as projects_router
+from app.solar_catalog import router as solar_catalog_router
 
 from terrain_request import (
     MAX_BBOX_SPAN_DEGREES,
@@ -609,6 +610,7 @@ app.include_router(analysis_persistence_router)
 app.include_router(objective_comparisons_router)
 app.include_router(issue_preparation_router)
 app.include_router(dss_issue_view_router)
+app.include_router(solar_catalog_router)
 app.add_middleware(ApiRequestBodyLimit)
 
 

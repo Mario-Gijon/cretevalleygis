@@ -73,6 +73,7 @@ services:
       DATABASE_USER: cretevalleygis_app
       DATABASE_PASSWORD: ${POSTGIS_APP_PASSWORD:?Set POSTGIS_APP_PASSWORD in the ignored local .env file}
       TERRAIN_REGION_ROOT: /io/data/terrain/regions
+      SOLAR_PRODUCTS_ROOT: /io/data/solar
       TERRAIN_SCRIPT_PATH: /io/scripts/prepare-terrain.py
       TERRAIN_STYLE_REFRESH_SCRIPT_PATH: /io/scripts/refresh-terrain-style.py
       TERRAIN_MAX_TILES: "${TERRAIN_MAX_TILES:-16}"
