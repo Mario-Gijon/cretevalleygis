@@ -1989,6 +1989,121 @@ button {
   box-shadow: 0 6px 18px rgb(5 41 76 / 7%);
 }
 
+.geometry-split-panel {
+  max-height: min(72vh, 640px);
+  overflow: auto;
+}
+
+.geometry-split-source-info,
+.geometry-split-budget {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.geometry-split-source-info {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.geometry-split-source-info span:first-child {
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.geometry-split-budget {
+  flex-wrap: wrap;
+  padding: 0 2px;
+}
+
+.geometry-split-budget strong {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.geometry-split-drawing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.geometry-split-list {
+  display: grid;
+  max-height: 210px;
+  gap: 3px;
+  overflow-y: auto;
+}
+
+.geometry-split-cut-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 3px;
+  border-bottom: 1px solid var(--border);
+}
+
+.geometry-split-cut-swatch {
+  width: 18px;
+  flex: 0 0 18px;
+  border-top: 3px dashed #a30d49;
+  box-shadow: 0 -2px 0 #fff;
+}
+
+.geometry-split-cut-name {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 1px;
+}
+
+.geometry-split-cut-name strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.geometry-split-cut-name small {
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.geometry-split-cut-row > button {
+  width: 26px;
+  height: 26px;
+  flex: 0 0 26px;
+}
+
+.geometry-split-readiness {
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.geometry-split-readiness--ready {
+  color: #176f43;
+  font-weight: 680;
+}
+
+.app-shell[data-theme="dark"] .geometry-split-readiness--ready {
+  color: #72d6a0;
+}
+
+.app-shell[data-theme="dark"] .geometry-split-cut-swatch {
+  box-shadow: 0 -2px 0 #152c39;
+}
+
 .geometry-operations-heading {
   display: flex;
   min-width: 0;

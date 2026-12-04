@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { GitCompareArrows, LoaderCircle, Sparkles, X } from "lucide-react";
+import { GitCompareArrows, LoaderCircle, Scissors, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import type { GeometryOperationPreview, GeometryOverlayOperation } from "@/hooks/useGeometryOperations";
@@ -29,6 +29,8 @@ type GeometryOperationsPanelProps = {
   onGeneratePreview: (operation: GeometryOverlayOperation, areaIds: string[], toleranceM?: number) => void;
   onConfirm: (operation: GeometryOverlayOperation, areaIds: string[], name: string, toleranceM?: number) => void;
   onClearPreview: () => void;
+  onOpenSplit: () => void;
+  canOpenSplit: boolean;
   onClose: () => void;
 };
 
@@ -78,6 +80,8 @@ export function GeometryOperationsPanel({
   onGeneratePreview,
   onConfirm,
   onClearPreview,
+  onOpenSplit,
+  canOpenSplit,
   onClose,
 }: GeometryOperationsPanelProps) {
   const geometryElements = useMemo(() => areas.filter(elementHasGeoJSON), [areas]);
@@ -212,6 +216,12 @@ export function GeometryOperationsPanel({
           <X size={16} aria-hidden="true" />
         </Button>
       </div>
+
+      {canOpenSplit && surfaceElements.length > 0 && (
+        <Button variant="outline" size="small" onClick={onOpenSplit} title="Dibuja líneas temporales para preparar una división de superficie.">
+          <Scissors size={14} aria-hidden="true" /> Dividir superficie
+        </Button>
+      )}
 
       <label className="geometry-operations-field" htmlFor="geometry-operation-type">
         <span>Operación</span>

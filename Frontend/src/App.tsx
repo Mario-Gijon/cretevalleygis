@@ -38,6 +38,7 @@ import { ProjectManagerDialog } from "@/components/ProjectManagerDialog";
 import { GeometryPersistenceActions } from "@/components/GeometryPersistenceActions";
 import { ProjectSwitchDialog } from "@/components/ProjectSwitchDialog";
 import { GeometryOperationsPanel } from "@/components/GeometryOperationsPanel";
+import { GeometrySplitPanel } from "@/components/GeometrySplitPanel";
 import { ElevationProfilePanel } from "@/components/ElevationProfilePanel";
 import { ObjectiveAreaComparison } from "@/components/ObjectiveAreaComparison";
 import { InfoTooltip } from "@/components/InfoTooltip";
@@ -55,6 +56,7 @@ import { useElevationProfiles } from "@/hooks/useElevationProfiles";
 import { useGeometryBuffer } from "@/hooks/useGeometryBuffer";
 import type { GeometryBufferIdentity } from "@/lib/geometry-buffer-state";
 import { useGeometryOperations } from "@/hooks/useGeometryOperations";
+import { useGeometrySplit } from "@/hooks/useGeometrySplit";
 import { usePointInspector } from "@/hooks/usePointInspector";
 import { usePlaceSearchMarker } from "@/hooks/usePlaceSearchMarker";
 import { useTerrainAnalysis, type PersistentAnalysisExecution } from "@/hooks/useTerrainAnalysis";
@@ -303,10 +305,16 @@ export default function App() {
   const elevationProfiles = useElevationProfiles();
   const geometryBuffer = useGeometryBuffer();
   const geometryOperations = useGeometryOperations();
+  const geometrySplit = useGeometrySplit();
   const geometryWorkspaceContextRef = useRef(0);
   const geometryOperationContextKey = projectCatalog.activeProjectId
     ? `project:${projectCatalog.activeProjectId}`
     : `temporary:${geometryWorkspaceContextRef.current}`;
+  const geometrySplitContextKey = [
+    geometryOperationContextKey,
+    `session:${sessionUser.user_id}:${geometrySplit.sessionGeneration}`,
+    dssIssueId ? `issue:${dssIssueId}` : "workspace",
+  ].join(":");
   const geometryBufferContextKey = [
     projectCatalog.activeProjectId ? `project:${projectCatalog.activeProjectId}` : `temporary:${geometryWorkspaceContextRef.current}`,
     `session:${sessionUser.user_id}`,
@@ -593,6 +601,7 @@ export default function App() {
 
   const handleMapReady = useCallback((map: OlMap) => {
     const detachDrawingTools = drawingTools.connectMap(map, Boolean(dssIssueId));
+    const detachGeometrySplit = geometrySplit.connectMap(map);
     const detachPointInspector = dssIssueId ? null : pointInspector.connectMap(map);
     const issueClick = dssIssueId ? map.on("singleclick", (event) => {
       const feature = map.forEachFeatureAtPixel(
@@ -605,20 +614,33 @@ export default function App() {
     }) : null;
     return () => {
       if (issueClick) unByKey(issueClick);
+      detachGeometrySplit?.();
       detachPointInspector?.();
       detachDrawingTools?.();
     };
-  }, [dssIssueId, drawingTools.connectMap, issueAlternatives.layer, issueAlternatives.select, pointInspector.connectMap]);
+  }, [dssIssueId, drawingTools.connectMap, geometrySplit.connectMap, issueAlternatives.layer, issueAlternatives.select, pointInspector.connectMap]);
 
   const handleDrawingToolChange = useCallback((tool: Parameters<typeof drawingTools.setActiveTool>[0]) => {
+    if (geometrySplit.isOpen) {
+      if (tool === "navigate") {
+        if (geometrySplit.isDrawing) geometrySplit.cancelDrawing();
+      } else {
+        geometrySplit.close();
+        setGeometryOperationsOpen(false);
+      }
+    }
     if (pointInspector.active) pointInspector.setEnabled(false);
     drawingTools.setActiveTool(tool);
-  }, [drawingTools.setActiveTool, pointInspector.active, pointInspector.setEnabled]);
+  }, [drawingTools.setActiveTool, geometrySplit.cancelDrawing, geometrySplit.close, geometrySplit.isDrawing, geometrySplit.isOpen, pointInspector.active, pointInspector.setEnabled]);
 
   const togglePointInspector = useCallback(() => {
     if (!pointInspector.active) drawingTools.setActiveTool("navigate");
+    if (geometrySplit.isOpen) {
+      geometrySplit.close();
+      setGeometryOperationsOpen(false);
+    }
     pointInspector.setEnabled(!pointInspector.active);
-  }, [drawingTools.setActiveTool, pointInspector.active, pointInspector.setEnabled]);
+  }, [drawingTools.setActiveTool, geometrySplit.close, geometrySplit.isOpen, pointInspector.active, pointInspector.setEnabled]);
 
   const requestTerrainNavigation = useCallback((center: [number, number], zoom: number) => {
     const safeZoom = Math.max(1, Math.min(18, zoom));
@@ -966,6 +988,8 @@ export default function App() {
   const changeViewMode = (nextMode: ViewMode) => {
     if (nextMode === viewMode) return;
     if (nextMode === "3d") {
+      geometrySplit.close();
+      setGeometryOperationsOpen(false);
       geometryBuffer.clearPreview();
       if (geometryOperationsOpen) {
         geometryOperations.clearPreview();
@@ -1197,6 +1221,28 @@ export default function App() {
   }, [drawingTools.elements, geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, geometryPersistence.isWorkspaceCurrent, projectCatalog.activeProjectId, terrainAnalysis.recoverPersistentAnalysis, terrainAnalysis.setAreaHydration]);
 
   useEffect(() => {
+    geometrySplit.syncWorkspace(
+      drawingTools.elements,
+      geometrySplitContextKey,
+      projectCatalog.activeProjectId,
+      !dssIssueId && viewMode === "2d" && !projectLoadBusy && !projectSwitchSaving && !projectSwitchRequest
+        && !isolatedTerrainTarget && !dssIssueTerrainTarget,
+    );
+  }, [
+    dssIssueId,
+    dssIssueTerrainTarget,
+    drawingTools.elements,
+    geometrySplit.syncWorkspace,
+    geometrySplitContextKey,
+    isolatedTerrainTarget,
+    projectCatalog.activeProjectId,
+    projectLoadBusy,
+    projectSwitchRequest,
+    projectSwitchSaving,
+    viewMode,
+  ]);
+
+  useEffect(() => {
     terrainAnalysis.syncAreas(drawingTools.elements);
   }, [drawingTools.elements, terrainAnalysis.syncAreas]);
 
@@ -1250,11 +1296,40 @@ export default function App() {
   };
 
   const openGeometryOperations = () => {
+    geometrySplit.close();
     geometryOperations.clearPreview();
     setPanelTab("areas");
     setAreaPanelView("list");
     setPanelOpen(true);
     setGeometryOperationsOpen(true);
+  };
+
+  const openGeometrySplit = () => {
+    if (viewMode !== "2d" || dssIssueId || projectLoadBusyRef.current || projectSwitchSavingRef.current
+      || projectSwitchRequestRef.current || isolatedTerrainTarget || dssIssueTerrainTarget) return;
+    geometryBuffer.clearPreview();
+    geometryOperations.clearPreview();
+    drawingTools.setActiveTool("navigate");
+    if (pointInspector.active) pointInspector.setEnabled(false);
+    setPanelTab("areas");
+    setAreaPanelView("list");
+    setPanelOpen(true);
+    setGeometryOperationsOpen(true);
+    const selectedAreaId = drawingTools.selectedIds.length === 1
+      && drawingTools.elements.some((element) => element.id === drawingTools.selectedIds[0]
+        && (element.geometryType === "Polygon" || element.geometryType === "MultiPolygon")
+        && element.geoJsonGeometry?.type === element.geometryType)
+      ? drawingTools.selectedIds[0]
+      : null;
+    geometrySplit.open(selectedAreaId);
+  };
+
+  const closeLayerPanel = () => {
+    if (geometrySplit.isOpen) {
+      geometrySplit.close();
+      setGeometryOperationsOpen(false);
+    }
+    setPanelOpen(false);
   };
 
   const generateGeometryOperationPreview = (
@@ -1324,6 +1399,7 @@ export default function App() {
   };
 
   const openAreaDetails = (id: string) => {
+    geometrySplit.close();
     if (geometryOperationsOpen) {
       geometryOperations.clearPreview();
       setGeometryOperationsOpen(false);
@@ -1336,6 +1412,7 @@ export default function App() {
 
   const resetProjectLocalViews = useCallback(() => {
     geometryWorkspaceContextRef.current += 1;
+    geometrySplit.close();
     terrainAnalysis.resetWorkspace();
     geometryBuffer.clearPreview();
     geometryOperations.clearPreview();
@@ -1348,7 +1425,7 @@ export default function App() {
     setPanelTab("areas");
     setIsolatedTerrainTarget(null);
     elevationProfiles.closePanel();
-  }, [elevationProfiles.closePanel, geometryBuffer.clearPreview, geometryOperations.clearPreview, setComparisonUnsavedState, terrainAnalysis.resetWorkspace]);
+  }, [elevationProfiles.closePanel, geometryBuffer.clearPreview, geometryOperations.clearPreview, geometrySplit.close, setComparisonUnsavedState, terrainAnalysis.resetWorkspace]);
 
   const performProjectSelection = useCallback(async (
     targetId: string | null,
@@ -1676,6 +1753,11 @@ export default function App() {
 
   const handleStageContextMenu = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     if (!(event.target instanceof HTMLElement) || !event.target.closest(".map-canvas")) return;
+    if (geometrySplit.isDrawing) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const stage = event.currentTarget.getBoundingClientRect();
     const opened = drawingTools.openTraceContextMenu({
       x: event.clientX - stage.left,
@@ -1685,7 +1767,7 @@ export default function App() {
       event.preventDefault();
       event.stopPropagation();
     }
-  }, [drawingTools.openTraceContextMenu]);
+  }, [drawingTools.openTraceContextMenu, geometrySplit.isDrawing]);
 
   const handleTraceClickCapture = useCallback((event: ReactMouseEvent<HTMLElement>) => {
     if (isolatedTerrainTarget) return;
@@ -1711,7 +1793,14 @@ export default function App() {
         target.closest("input, textarea, select, [contenteditable='true'], [role='textbox']")
       ) return;
 
+      if (geometrySplit.isOpen && (event.key === "Delete" || event.key === "Del")) return;
+
       if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "z") {
+        if (geometrySplit.isDrawing && geometrySplit.canUndoVertex) {
+          event.preventDefault();
+          geometrySplit.undoLastVertex();
+          return;
+        }
         if (!drawingTools.canUndoVertex) return;
         event.preventDefault();
         drawingTools.undoLastVertex();
@@ -1721,7 +1810,13 @@ export default function App() {
       if (event.ctrlKey || event.metaKey) return;
       if (event.key === "Enter" && target instanceof HTMLElement && target.closest(".trace-context-menu")) return;
 
-      if (event.key === "Escape" && drawingTools.activeTool !== "navigate") {
+      if (event.key === "Escape" && geometrySplit.isDrawing) {
+        event.preventDefault();
+        geometrySplit.cancelDrawing();
+      } else if (event.key === "Enter" && geometrySplit.isDrawing && geometrySplit.canFinish) {
+        event.preventDefault();
+        geometrySplit.finishDrawing();
+      } else if (event.key === "Escape" && drawingTools.activeTool !== "navigate") {
         event.preventDefault();
         drawingTools.cancelDrawing();
       } else if (event.key === "Enter" && drawingTools.canFinishTrace) {
@@ -1743,6 +1838,13 @@ export default function App() {
     handleDeleteSelected,
     drawingTools.finishTrace,
     drawingTools.undoLastVertex,
+    geometrySplit.cancelDrawing,
+    geometrySplit.canFinish,
+    geometrySplit.canUndoVertex,
+    geometrySplit.finishDrawing,
+    geometrySplit.isDrawing,
+    geometrySplit.isOpen,
+    geometrySplit.undoLastVertex,
     drawingTools.selectedIds.length,
     dssIssueId,
     dssIssueTerrainTarget,
@@ -1846,8 +1948,12 @@ export default function App() {
             aria-expanded={panelOpen}
             aria-controls="layer-panel"
             onClick={() => {
-              if (panelOpen) geometryBuffer.clearPreview();
-              setPanelOpen((open) => !open);
+              if (panelOpen) {
+                geometryBuffer.clearPreview();
+                closeLayerPanel();
+              } else {
+                setPanelOpen(true);
+              }
             }}
           >
             {panelOpen ? <PanelLeftClose size={17} /> : <Layers size={17} />}
@@ -1908,7 +2014,7 @@ export default function App() {
             type="button"
             className="panel-scrim"
             aria-label="Cerrar panel de capas"
-            onClick={() => setPanelOpen(false)}
+            onClick={closeLayerPanel}
           />
         )}
         <aside
@@ -1928,7 +2034,7 @@ export default function App() {
               size="icon"
               className="panel-close"
               aria-label="Cerrar panel de capas"
-              onClick={() => setPanelOpen(false)}
+              onClick={closeLayerPanel}
             >
               <X size={17} />
             </Button>
@@ -1947,6 +2053,10 @@ export default function App() {
                 aria-controls="panel-tab-content"
                 tabIndex={panelTab === tab ? 0 : -1}
                 onClick={() => {
+                  if (tab !== "areas" && geometrySplit.isOpen) {
+                    geometrySplit.close();
+                    setGeometryOperationsOpen(false);
+                  }
                   setPanelTab(tab);
                   if (tab === "areas") setAreaPanelView("list");
                 }}
@@ -2087,18 +2197,34 @@ export default function App() {
               onAssociateCandidate={(element, candidate) => { void geometryPersistence.associateCandidate(element, projectCatalog.activeProjectId, candidate); }}
               onRemoveLocal={(element) => geometryPersistence.removeMissingLocal(element.id, () => drawingTools.deleteElement(element.id))}
             />
-            {geometryOperationsOpen && <GeometryOperationsPanel
-              areas={drawingTools.elements}
-              contextKey={geometryOperationContextKey}
-              preview={geometryOperations.preview}
-              onGeneratePreview={generateGeometryOperationPreview}
-              onConfirm={confirmGeometryOperation}
-              onClearPreview={geometryOperations.clearPreview}
-              onClose={() => {
-                geometryOperations.clearPreview();
-                setGeometryOperationsOpen(false);
-              }}
-            />}
+            {geometryOperationsOpen && (geometrySplit.isOpen ? (
+              <GeometrySplitPanel
+                elements={drawingTools.elements}
+                split={geometrySplit}
+                onClose={() => {
+                  geometrySplit.close();
+                  geometryOperations.clearPreview();
+                  setGeometryOperationsOpen(false);
+                }}
+              />
+            ) : (
+              <GeometryOperationsPanel
+                areas={drawingTools.elements}
+                contextKey={geometryOperationContextKey}
+                preview={geometryOperations.preview}
+                onGeneratePreview={generateGeometryOperationPreview}
+                onConfirm={confirmGeometryOperation}
+                onClearPreview={geometryOperations.clearPreview}
+                onOpenSplit={openGeometrySplit}
+                canOpenSplit={viewMode === "2d" && !dssIssueId && !projectLoadBusy && !projectSwitchSaving
+                  && !projectSwitchRequest && !isolatedTerrainTarget && !dssIssueTerrainTarget}
+                onClose={() => {
+                  geometryOperations.clearPreview();
+                  geometrySplit.close();
+                  setGeometryOperationsOpen(false);
+                }}
+              />
+            ))}
           </> : <GeometryDetails
             element={selectedElement}
             analysis={terrainAnalysis.analyses[selectedElement.id]}
@@ -2281,6 +2407,7 @@ export default function App() {
             elevationProfileMarkerLayer={elevationProfiles.markerLayer}
             geometryBufferPreviewLayer={geometryBuffer.previewLayer}
             geometryOperationPreviewLayer={geometryOperations.previewLayer}
+            geometrySplitCutsLayer={geometrySplit.layer}
             publishedAlternativesLayer={issueAlternatives.layer}
             issueView={Boolean(dssIssueId)}
             explorationElevationMode={explorationElevationMode}

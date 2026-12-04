@@ -366,6 +366,7 @@ type MapViewProps = {
   elevationProfileMarkerLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   geometryBufferPreviewLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   geometryOperationPreviewLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
+  geometrySplitCutsLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   publishedAlternativesLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   issueView: boolean;
   explorationElevationMode: ExplorationElevationMode;
@@ -425,6 +426,7 @@ export default function MapView({
   elevationProfileMarkerLayer,
   geometryBufferPreviewLayer,
   geometryOperationPreviewLayer,
+  geometrySplitCutsLayer,
   publishedAlternativesLayer,
   issueView,
   explorationElevationMode,
@@ -647,6 +649,7 @@ export default function MapView({
         elevationProfileMarkerLayer,
         geometryBufferPreviewLayer,
         geometryOperationPreviewLayer,
+        geometrySplitCutsLayer,
         publishedAlternativesLayer,
       ],
       controls: defaultControls({
@@ -1114,7 +1117,7 @@ export default function MapView({
       updateExplorationRef.current = null;
       scheduleElevationScaleRef.current = null;
     };
-  }, [baseLayersRef, drawingsLayer, mapRef, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, onCenterChange, onMapReady, onOverlayAvailabilityChange, onQgisStatusChange, onStatusChange]);
+  }, [baseLayersRef, drawingsLayer, mapRef, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, geometrySplitCutsLayer, publishedAlternativesLayer, onCenterChange, onMapReady, onOverlayAvailabilityChange, onQgisStatusChange, onStatusChange]);
 
   useEffect(() => {
     drawingsLayer.setVisible(!issueView);
@@ -1123,8 +1126,9 @@ export default function MapView({
     elevationProfileMarkerLayer.setVisible(!issueView);
     geometryBufferPreviewLayer.setVisible(!issueView);
     geometryOperationPreviewLayer.setVisible(!issueView);
+    if (issueView) geometrySplitCutsLayer.setVisible(false);
     publishedAlternativesLayer.setVisible(issueView);
-  }, [drawingsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, issueView]);
+  }, [drawingsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, geometrySplitCutsLayer, publishedAlternativesLayer, issueView]);
 
   useEffect(() => {
     const layer = baseLayersRef.current?.nasaObservation;
