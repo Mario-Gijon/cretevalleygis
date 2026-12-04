@@ -403,12 +403,47 @@ export const GLOBAL_CONTOUR_LAYER = {
   description: "Curvas calculadas bajo demanda desde el DEM visible; intervalo automático o configurable.",
 };
 
+export const SOLAR_CARTOGRAPHIC_LAYER_ID = "solar-irradiation" as const;
+
 export type CartographicLayerId =
   | "high-resolution-imagery"
   | "nasa-observation"
+  | typeof SOLAR_CARTOGRAPHIC_LAYER_ID
   | `topography:${import("@/lib/topographic-layers").TopographicLayerId}`
   | `geographic:${GeographicOverlayId}`
   | typeof GLOBAL_CONTOUR_LAYER.id;
+
+export const DEFAULT_CARTOGRAPHIC_LAYER_ORDER: CartographicLayerId[] = [
+  "high-resolution-imagery", "nasa-observation", SOLAR_CARTOGRAPHIC_LAYER_ID,
+  "topography:elevation", "topography:slope", "topography:aspect", "topography:hillshade",
+  "geographic:boundaries", "geographic:localities", "geographic:rivers", "geographic:lakes",
+  GLOBAL_CONTOUR_LAYER.id,
+];
+
+export function normalizeCartographicLayerOrder(saved: unknown): CartographicLayerId[] {
+  const valid = Array.isArray(saved)
+    ? saved.filter((id): id is CartographicLayerId => typeof id === "string" && DEFAULT_CARTOGRAPHIC_LAYER_ORDER.includes(id as CartographicLayerId))
+    : [];
+  return [...new Set([...valid, ...DEFAULT_CARTOGRAPHIC_LAYER_ORDER])];
+}
+
+export function moveVisibleCartographicLayer(
+  order: readonly CartographicLayerId[],
+  id: CartographicLayerId,
+  direction: -1 | 1,
+  isVisible: (candidate: CartographicLayerId) => boolean,
+): CartographicLayerId[] {
+  const visible = order.filter(isVisible);
+  const activeIndex = visible.indexOf(id);
+  const adjacent = visible[activeIndex + direction];
+  if (activeIndex < 0 || !adjacent) return [...order];
+  const from = order.indexOf(id);
+  const to = order.indexOf(adjacent);
+  if (from < 0 || to < 0) return [...order];
+  const next = [...order];
+  [next[from], next[to]] = [next[to], next[from]];
+  return next;
+}
 
 export const DEFAULT_OVERLAY_VISIBILITY: GeographicOverlayVisibility = {
   boundaries: true,

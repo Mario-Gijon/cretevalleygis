@@ -230,6 +230,23 @@ class SolarProjectTests(unittest.TestCase):
             solar_project.prepare_project(self.root, archives={})
         self.assertEqual(project_path.read_text(), "manual project")
 
+    def test_non_object_publication_json_is_not_replaced(self) -> None:
+        for index, content in enumerate(("null", "[]", '"text"', "7")):
+            with self.subTest(root=content):
+                root = self.root / f"invalid-publication-{index}"
+                root.mkdir(parents=True)
+                project_path = root / "solar.qgs"
+                project_path.write_text("existing managed project bytes")
+                attachments_path = root / "solar_attachments.zip"
+                attachments_path.write_bytes(b"existing managed attachment bytes")
+                publication_path = root / "solar-project.json"
+                publication_path.write_text(content)
+                self.assertFalse(solar_project._publication_is_current(root, []))
+                with self.assertRaisesRegex(RuntimeError, "invalid solar project publication record"):
+                    solar_project.prepare_project(root, archives={})
+                self.assertEqual(project_path.read_text(), "existing managed project bytes")
+                self.assertEqual(attachments_path.read_bytes(), b"existing managed attachment bytes")
+
 
 if __name__ == "__main__":
     unittest.main()

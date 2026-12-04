@@ -314,6 +314,8 @@ class SolarCatalog:
             ):
                 return {}
             publication = json.loads(publication_path.read_text(encoding="utf-8"))
+            if not isinstance(publication, dict):
+                return {}
             if (
                 publication.get("generator") != SOLAR_WMS_GENERATOR_ID
                 or publication.get("schema_version") != 1

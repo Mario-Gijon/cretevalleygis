@@ -9,6 +9,7 @@ import { OPEN_FREE_MAP_STYLES, type BaseMapId, type OpenFreeMapId, type OpenFree
 import {
   GEOGRAPHIC_OVERLAYS, HIGH_RESOLUTION_IMAGERY, highResolutionImageryResolution,
   GLOBAL_CONTOUR_LAYER,
+  SOLAR_CARTOGRAPHIC_LAYER_ID,
   type CartographicLayerId, type GeographicOverlayId,
   type GeographicOverlayVisibility, type HighResolutionImageryMode,
   type HighResolutionImagerySourceId, type HighResolutionImageryStatus, type SatelliteImageryStatus,
@@ -23,6 +24,11 @@ import {
 } from "@/lib/exploration-terrain";
 import { TOPOGRAPHIC_LAYERS, type TopographicLayerId, type TopographicOpacity, type TopographicVisibility } from "@/lib/topographic-layers";
 import type { GlobalContourInterval } from "@/lib/global-terrain-contours";
+import {
+  solarLegendGradient, solarLegendStopPosition,
+  type SolarCatalogState, type SolarPlane, type SolarProduct,
+  type SolarSource, type SolarWmsStatus,
+} from "@/lib/solar-products";
 
 const BASE_OPTIONS: Array<{ id: BaseMapId; title: string; description: string }> = [
   { id: "positron", title: "Minimalista", description: "Cartografía clara" },
@@ -102,6 +108,18 @@ type GlobalProps = {
   onContourLineColorChange: (color: string) => void;
   contourStatus: "disabled" | "loading" | "available" | "partial" | "no-data" | "error";
   contourResolution: string | null;
+  solarCatalog: SolarCatalogState & { refresh: () => void };
+  solarSource: SolarSource;
+  solarPlane: SolarPlane;
+  solarVisible: boolean;
+  solarOpacity: number;
+  solarSelectedProduct: SolarProduct | null;
+  solarWmsStatus: SolarWmsStatus;
+  onSolarVisibleChange: (visible: boolean) => void;
+  onSolarSourceChange: (source: SolarSource) => void;
+  onSolarPlaneChange: (plane: SolarPlane) => void;
+  onSolarOpacityChange: (opacity: number) => void;
+  onSolarRetry: () => void;
 };
 
 type IsolatedProps = {
@@ -172,9 +190,15 @@ function elevationGradient(stops: readonly { valueM: number; color: string }[], 
   ).join(", ") + ")";
 }
 
+const solarNumber = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 0 });
+const solarResolutionNumber = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 });
+const solarExtentNumber = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 });
+const solarUnitLabel = (unit: string) => unit === "kWh/m²/year" ? "kWh/m²/año" : unit;
+
 function activeLabel(id: CartographicLayerId): string {
   if (id === "high-resolution-imagery") return "Satélite";
   if (id === "nasa-observation") return "Observación NASA";
+  if (id === SOLAR_CARTOGRAPHIC_LAYER_ID) return "Energía solar";
   if (id === GLOBAL_CONTOUR_LAYER.id) return GLOBAL_CONTOUR_LAYER.title;
   if (id.startsWith("topography:")) return TOPOGRAPHIC_LAYERS[id.slice(11) as TopographicLayerId].title;
   return GEOGRAPHIC_OVERLAYS[id.slice(11) as GeographicOverlayId].title;
@@ -191,6 +215,8 @@ export function CartographicLayerPanel(props: Props) {
     ? props.highResolutionVisible
     : id === "nasa-observation"
       ? props.nasaVisible
+      : id === SOLAR_CARTOGRAPHIC_LAYER_ID
+        ? props.solarVisible
       : id.startsWith("topography:")
         ? props.topographicVisibility[id.slice(11) as TopographicLayerId]
         : id === GLOBAL_CONTOUR_LAYER.id
@@ -199,6 +225,7 @@ export function CartographicLayerPanel(props: Props) {
   const setVisible = (id: CartographicLayerId, visible: boolean) => {
     if (id === "high-resolution-imagery") props.onHighResolutionVisibleChange(visible);
     else if (id === "nasa-observation") props.onNasaVisibleChange(visible);
+    else if (id === SOLAR_CARTOGRAPHIC_LAYER_ID) props.onSolarVisibleChange(visible);
     else if (id.startsWith("topography:")) props.onTopographicVisibilityChange(id.slice(11) as TopographicLayerId, visible);
     else if (id === GLOBAL_CONTOUR_LAYER.id) props.onContoursVisibleChange(visible);
     else props.onOverlayVisibilityChange(id.slice(11) as GeographicOverlayId, visible);
@@ -228,6 +255,53 @@ export function CartographicLayerPanel(props: Props) {
   );
 
   const renderSettings = (id: CartographicLayerId) => {
+    if (id === SOLAR_CARTOGRAPHIC_LAYER_ID) {
+      const product = props.solarSelectedProduct;
+      const legend = product?.cartographic.legend;
+      const wmsLabel = props.solarWmsStatus === "loading" ? "Cargando mapa…"
+        : props.solarWmsStatus === "image-received" ? "Imagen recibida; cobertura de píxeles desconocida"
+          : props.solarWmsStatus === "within-extent" ? "Dentro de la extensión del producto"
+            : props.solarWmsStatus === "outside-extent" ? "Fuera de la extensión de este producto"
+              : props.solarWmsStatus === "error" ? "No se pudo cargar el servicio cartográfico"
+                : props.solarWmsStatus === "publication-unavailable" ? "Publicación cartográfica no disponible"
+                  : "Desactivada";
+      const catalogMessage = props.solarCatalog.status === "loading" ? props.solarCatalog.message
+        : props.solarCatalog.status === "available" ? null : props.solarCatalog.message;
+      return <div className="layer-active-settings solar-layer-settings">
+        <label className="exploration-elevation-mode" htmlFor="solar-source"><span>Fuente</span>
+          <select id="solar-source" value={props.solarSource} onChange={(event) => props.onSolarSourceChange(event.currentTarget.value as SolarSource)}>
+            <option value="ERA5">ERA5</option><option value="SARAH3">SARAH3</option>
+          </select>
+        </label>
+        <label className="exploration-elevation-mode" htmlFor="solar-plane"><span>Plano</span>
+          <select id="solar-plane" value={props.solarPlane} onChange={(event) => props.onSolarPlaneChange(event.currentTarget.value as SolarPlane)}>
+            <option value="horizontal">Horizontal</option><option value="optimal_surface_tilt">Inclinación óptima</option>
+          </select>
+        </label>
+        {catalogMessage && <div className="solar-catalog-status" role={props.solarCatalog.status === "loading" ? "status" : "alert"}>
+          <span>{catalogMessage}</span>
+          {props.solarCatalog.status !== "loading" && <Button variant="outline" size="small" onClick={props.solarCatalog.refresh}><RefreshCw size={13} />Actualizar catálogo</Button>}
+        </div>}
+        {product && <>
+          <span className="topography-state" role="status">{product.availability.verified ? "Instalado y verificado" : product.availability.message}</span>
+          <span className="topography-state" role="status">{wmsLabel}</span>
+          {(props.solarWmsStatus === "error" || props.solarWmsStatus === "publication-unavailable") && <Button variant="outline" size="small" onClick={props.onSolarRetry}><RefreshCw size={13} />Reintentar mapa</Button>}
+          <span className="map-source-attribution">Irradiación global anual · {product.period} · {solarResolutionNumber.format(product.grid_resolution_degrees)}°</span>
+          <span className="map-source-attribution">Cobertura: {solarExtentNumber.format(product.geographic_extent.west)}° a {solarExtentNumber.format(product.geographic_extent.east)}° lon. · {solarExtentNumber.format(product.geographic_extent.south)}° a {solarExtentNumber.format(product.geographic_extent.north)}° lat.</span>
+          <span className="map-source-attribution">{product.attribution} · {product.license}</span>
+          <a className="map-source-attribution solar-provenance-link" href={product.provenance_url} target="_blank" rel="noreferrer">Procedencia del producto</a>
+          {legend && <div className="solar-legend" aria-label={`Leyenda: ${solarUnitLabel(legend.unit)}`}>
+            <span className="elevation-legend-title">Irradiación · {solarUnitLabel(legend.unit)}</span>
+            <i className="solar-legend__band" style={{ background: solarLegendGradient(legend) }} aria-hidden="true" />
+            <div className="solar-legend__values">
+              {legend.stops.map((stop, index) => <span key={stop.value} aria-label={`${solarNumber.format(stop.value)} ${solarUnitLabel(legend.unit)}`} style={{ left: `${solarLegendStopPosition(legend, stop)}%`, top: `${index % 2 ? 10 : 0}px` }}>{solarNumber.format(stop.value)}</span>)}
+            </div>
+          </div>}
+          <InfoTip label="Interpretación de la capa solar">La leyenda reproduce los valores y colores publicados. Los extremos de color se mantienen fuera del intervalo y NoData es transparente; los extremos no son límites físicos. La cobertura se refiere a la extensión del producto, no a una comprobación de cada píxel. Esta capa es una presentación WMS actual y no altera la instantánea analítica del DSS.</InfoTip>
+          {renderOpacity("Opacidad", "solar-opacity", props.solarOpacity, props.onSolarOpacityChange)}
+        </>}
+      </div>;
+    }
     if (id === "high-resolution-imagery") return <div className="layer-active-settings">
       <label className="exploration-elevation-mode" htmlFor="high-resolution-mode"><span>Fuente</span>
         <select id="high-resolution-mode" value={props.highResolutionMode} onChange={(event) => props.onHighResolutionModeChange(event.currentTarget.value as HighResolutionImageryMode)}>
@@ -334,6 +408,13 @@ export function CartographicLayerPanel(props: Props) {
   const visualItems: Array<{ id: CartographicLayerId; title: string; preview: string; subtitle: string; info: string }> = [
     { id: "high-resolution-imagery", title: "Satélite", preview: "satellite", subtitle: props.highResolutionSource ? sourceName : "Mosaico mundial / ortofoto", info: "Imagen RGB de Sentinel-2 o PNOA, según cobertura, escala y fuente elegida." },
     { id: "nasa-observation", title: "NASA", preview: "nasa", subtitle: props.nasaProduct === "viirs" ? "VIIRS · 375 m" : "MODIS · 250 m", info: "Observación diaria con fecha explícita; puede tener nubes y huecos orbitales." },
+    ...(mode === "2d" ? [{
+      id: SOLAR_CARTOGRAPHIC_LAYER_ID,
+      title: "Energía solar",
+      preview: "solar",
+      subtitle: props.solarSelectedProduct ? `${props.solarSource} · ${props.solarPlane === "horizontal" ? "Horizontal" : "Óptima"}` : props.solarCatalog.status === "loading" ? "Consultando catálogo" : "No disponible",
+      info: "Irradiación anual publicada como capa cartográfica; no se utiliza como criterio analítico.",
+    }] : []),
     ...layerNames.filter(() => mode === "2d").map((id) => ({
       id: ("topography:" + id) as CartographicLayerId,
       title: TOPOGRAPHIC_LAYERS[id].title,
@@ -370,7 +451,7 @@ export function CartographicLayerPanel(props: Props) {
       </div>
       <div className="visual-layer-grid">
         {visualItems.map((item) => <div className="visual-layer-card-wrap" key={item.id}>
-          <button type="button" className={"visual-layer-card" + (isVisible(item.id) ? " is-active" : "")} aria-pressed={isVisible(item.id)} aria-label={(isVisible(item.id) ? "Desactivar " : "Activar ") + item.title} onClick={() => toggleVisualLayer(item.id)}>
+          <button type="button" className={"visual-layer-card" + (isVisible(item.id) ? " is-active" : "")} aria-pressed={isVisible(item.id)} aria-label={(isVisible(item.id) ? "Desactivar " : "Activar ") + item.title} disabled={item.id === SOLAR_CARTOGRAPHIC_LAYER_ID && !props.solarSelectedProduct?.cartographic.available} onClick={() => toggleVisualLayer(item.id)}>
             <span className={"base-map-preview base-map-preview--" + item.preview} aria-hidden="true" />
             <span className="visual-layer-card__copy"><strong>{item.title}</strong><small>{item.subtitle}</small></span>
             <span className="visual-layer-card__state" aria-hidden="true">{isVisible(item.id) ? "●" : ""}</span>
@@ -380,6 +461,8 @@ export function CartographicLayerPanel(props: Props) {
       </div>
       {props.highResolutionVisible && <div className="visual-layer-summary"><span>{sourceName} · {sourceResolution}</span><InfoTip label="Fuente satelital">{props.highResolutionSource ? HIGH_RESOLUTION_IMAGERY[props.highResolutionSource].license + " · " + HIGH_RESOLUTION_IMAGERY[props.highResolutionSource].period : "No se ha resuelto una fuente para esta ubicación y escala."}</InfoTip></div>}
       {props.nasaVisible && <div className="visual-layer-summary"><span>Observación efectiva: {props.effectiveNasaDate ?? "consultando fecha"}</span><InfoTip label="Disponibilidad NASA">La fecha indicada es la observación seleccionada. No se mezclan fechas cuando faltan teselas.</InfoTip></div>}
+      {props.solarCatalog.status === "available" && !props.solarSelectedProduct?.cartographic.available && <div className="visual-layer-summary solar-catalog-status"><span>La publicación seleccionada no está disponible.</span><InfoTip label="Estado de publicación solar">El catálogo distingue productos instalados, pendientes de verificar y publicados en el visor.</InfoTip></div>}
+      {props.solarCatalog.status !== "available" && <div className="visual-layer-summary solar-catalog-status"><span>{props.solarCatalog.message}</span><Button variant="ghost" size="small" onClick={props.solarCatalog.refresh}><RefreshCw size={13} />Actualizar</Button></div>}
     </section>
 
     {mode === "2d" && <section className="layer-section geographic-layer-section" aria-labelledby="geographic-layers-title">
@@ -429,19 +512,19 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
     ? layers.imageryVisible
     : id === "nasa-observation"
       ? layers.nasaVisible
-      : id === GLOBAL_CONTOUR_LAYER.id
+        : id === GLOBAL_CONTOUR_LAYER.id
         ? layers.contoursVisible
-        : layers.overlayVisibility[id.slice(11) as GeographicOverlayId];
+        : id.startsWith("geographic:") ? layers.overlayVisibility[id.slice(11) as GeographicOverlayId] : false;
   const setVisible = (id: CartographicLayerId, value: boolean) => {
     if (id === "high-resolution-imagery") layers.onImageryVisibleChange(value);
     else if (id === "nasa-observation") layers.onNasaVisibleChange(value);
     else if (id === GLOBAL_CONTOUR_LAYER.id) layers.onContoursVisibleChange(value);
-    else layers.onOverlayVisibilityChange(id.slice(11) as GeographicOverlayId, value);
+    else if (id.startsWith("geographic:")) layers.onOverlayVisibilityChange(id.slice(11) as GeographicOverlayId, value);
   };
   const activeLayers = layers.layerOrder.filter((id) =>
     id === "high-resolution-imagery" || id === "nasa-observation"
       ? visible(id)
-      : id.startsWith("geographic:") && visible(id));
+      : (id === GLOBAL_CONTOUR_LAYER.id || id.startsWith("geographic:")) && visible(id));
   const renderOpacity = (label: string, id: string, value: number, onChange: (value: number) => void) => (
     <label className="topographic-opacity" htmlFor={id}>
       <span>{label}</span><output>{value}%</output>
@@ -504,7 +587,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
   const title = (id: CartographicLayerId) => id === "high-resolution-imagery" ? "Satélite"
     : id === "nasa-observation" ? "NASA"
       : id === GLOBAL_CONTOUR_LAYER.id ? GLOBAL_CONTOUR_LAYER.title
-      : GEOGRAPHIC_OVERLAYS[id.slice(11) as GeographicOverlayId].title;
+      : id.startsWith("geographic:") ? GEOGRAPHIC_OVERLAYS[id.slice(11) as GeographicOverlayId].title : "Capa";
 
   return <div className="cartographic-layer-panel cartographic-layer-panel--isolated">
     <section className="layer-section isolated-base-layer-section" aria-labelledby="isolated-base-layers-title">

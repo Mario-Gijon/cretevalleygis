@@ -260,6 +260,29 @@ class SolarCatalogTests(unittest.TestCase):
             changed_bundle = catalog.products()
         self.assertFalse(next(item for item in changed_bundle.products if item.id == product_id).cartographic.available)
 
+    def test_non_object_publication_json_is_a_valid_unavailable_catalog(self) -> None:
+        product_id = "pvgis6.annual_irradiation.era5.horizontal.2014-2024"
+        malformed_roots = ("null", "[]", '"text"', "7")
+        verified = SolarCatalog(self.root, require_data_mount=False)._availability_result("installed_verified")
+        for index, content in enumerate(malformed_roots):
+            with self.subTest(root=content):
+                root = self.root / f"publication-root-{index}"
+                bundle = root.joinpath("PVGIS6", "1.0.0", "irradiation", "2014-2024")
+                bundle.mkdir(parents=True)
+                (bundle / "manifest.json").write_text('{"fixture":"verified irradiance bundle"}')
+                (root / "solar.qgs").write_bytes(b"<qgis project='fixture'/>")
+                (root / "solar_attachments.zip").write_bytes(b"fixture attachments")
+                (root / "solar-project.json").write_text(content)
+                catalog = SolarCatalog(root, require_data_mount=False)
+                with patch.object(catalog, "_availability", return_value=verified):
+                    response = catalog.products()
+                self.assertEqual(len(response.products), 8)
+                product = next(item for item in response.products if item.id == product_id)
+                self.assertFalse(product.cartographic.available)
+                self.assertEqual(product.cartographic.status, "publication_missing")
+                self.assertEqual(product.availability.state, "installed_verified")
+                self.assertNotIn("sha256", response.model_dump_json())
+
     def test_partial_staging_is_reported_as_incomplete(self) -> None:
         bundle = self.root / "PVGIS6" / "1.0.0" / "irradiation" / "2014-2024"
         stage = bundle.parent / ".solar-pvgis-staging-irradiation"

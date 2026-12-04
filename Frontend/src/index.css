@@ -6063,6 +6063,7 @@ button {
 .geographic-layer-section { padding-top: 8px; border-top: 1px solid var(--border); }
 .visual-layer-section { min-width: 0; }
 .base-map-preview--nasa { background: radial-gradient(ellipse at 30% 50%, #75977a 0 15%, transparent 16%), radial-gradient(ellipse at 66% 38%, #82918a 0 14%, transparent 15%), linear-gradient(135deg, #253d4d, #607267); }
+.base-map-preview--solar { background: radial-gradient(circle at 50% 35%, #ffe98a 0 15%, transparent 16%), linear-gradient(145deg, #e0a12a 0 28%, #748c67 29% 56%, #31566a 57%); }
 .base-map-preview--terrain-hillshade { background: repeating-radial-gradient(ellipse at 50% 48%, transparent 0 5px, rgb(29 51 59 / 33%) 5px 6px), linear-gradient(135deg, #dce5d2, #88998a 52%, #e8dfc7); }
 @media (max-width: 520px) {
   .visual-layer-grid { gap: 5px; }
@@ -6074,7 +6075,20 @@ button {
 }
 
 .base-map-preview--satellite::before, .base-map-preview--satellite::after,
-.base-map-preview--nasa::before, .base-map-preview--nasa::after { display: none; }
+.base-map-preview--nasa::before, .base-map-preview--nasa::after,
+.base-map-preview--solar::before, .base-map-preview--solar::after { display: none; }
+
+.solar-layer-settings { width: calc(100% + 90px); gap: 7px; }
+.solar-layer-settings .exploration-elevation-mode { grid-template-columns: 58px minmax(0, 1fr); }
+.solar-catalog-status { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--muted); font-size: 9px; line-height: 1.35; }
+.solar-catalog-status > span { min-width: 0; }
+.solar-provenance-link { width: fit-content; color: var(--cv-blue); text-decoration: underline; text-underline-offset: 2px; }
+.solar-legend { display: grid; gap: 4px; padding: 2px 2px 20px; }
+.solar-legend__band { display: block; height: 12px; border: 1px solid color-mix(in srgb, var(--text) 20%, transparent); border-radius: 3px; }
+.solar-legend__values { position: relative; height: 22px; font-size: 8px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.solar-legend__values > span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.solar-legend__values > span:first-child { transform: none; }
+.solar-legend__values > span:last-child { transform: translateX(-100%); }
 
 .issue-selector {
   width: min(44rem, calc(100vw - 2rem));

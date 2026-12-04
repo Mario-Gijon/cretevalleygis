@@ -73,7 +73,8 @@ import { getPersistentAnalysis, getPersistentModelAvailability, listPersistentAn
 import type { GeoJSONDrawingGeometry } from "@/lib/geometry-types";
 import {
   DEFAULT_OVERLAY_VISIBILITY,
-  GLOBAL_CONTOUR_LAYER,
+  moveVisibleCartographicLayer,
+  normalizeCartographicLayerOrder,
   resolveHighResolutionImagery,
   type CartographicLayerId,
   type HighResolutionImageryMode,
@@ -87,6 +88,9 @@ import {
 import type { GlobalContourInterval } from "@/lib/global-terrain-contours";
 import { booleanPreferenceOrDefault, choicePreferenceOrDefault, colorPreferenceOrDefault, isBoundedPreferenceNumber, numberPreferenceOrDefault, readStoredBooleanPreference } from "@/lib/display-preferences";
 import { useNasaGibsDates } from "@/hooks/useNasaGibsDates";
+import { useSolarProducts } from "@/hooks/useSolarProducts";
+import { readSolarMapPreferences, SOLAR_PREFERENCE_KEYS, type SolarMapPreferences } from "@/lib/solar-map-preferences";
+import { selectSolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
 import { isNasaGibsProductId, NASA_GIBS_PRODUCT_IDS, type NasaGibsDateSelection, type NasaGibsProductId } from "@/lib/nasa-gibs";
 import {
   DEFAULT_TOPOGRAPHIC_OPACITY,
@@ -228,22 +232,13 @@ function initialTopographicOpacities(): TopographicOpacity {
 }
 
 function initialLayerOrder(): CartographicLayerId[] {
-  const fallback: CartographicLayerId[] = [
-    "high-resolution-imagery", "nasa-observation",
-    "topography:elevation", "topography:slope", "topography:aspect", "topography:hillshade",
-    "geographic:boundaries", "geographic:localities", "geographic:rivers", "geographic:lakes",
-    GLOBAL_CONTOUR_LAYER.id,
-  ];
   try {
     const saved = JSON.parse(window.localStorage.getItem("cv-gis-cartographic-layer-order") ?? "null") as unknown;
-    if (Array.isArray(saved)) {
-      const valid = saved.filter((id): id is CartographicLayerId => fallback.includes(id as CartographicLayerId));
-      return [...new Set([...valid, ...fallback])];
-    }
+    return normalizeCartographicLayerOrder(saved);
   } catch {
     // Use the stable default stack if storage is unavailable.
   }
-  return fallback;
+  return normalizeCartographicLayerOrder(null);
 }
 
 function initialGlobalContourInterval(): GlobalContourInterval {
@@ -286,6 +281,7 @@ function hasSavedTerrain3DStyle(): boolean {
 
 export default function App() {
   const { user: sessionUser, dssReturnUrl, logout: logoutDssSession, draftHandoff: dssIntegrationState, draftId } = useGISSession();
+  const solarCatalog = useSolarProducts();
   const dssDashboardUrl = dssReturnUrl ? new URL("/dashboard", dssReturnUrl).toString() : null;
   const sharedDraftReturnUrl = draftId && dssReturnUrl ? new URL(dssReturnUrl) : null;
   if (sharedDraftReturnUrl && draftId) sharedDraftReturnUrl.searchParams.set("draft", draftId);
@@ -501,6 +497,9 @@ export default function App() {
   const [topographicVisibility, setTopographicVisibility] = useState<TopographicVisibility>(initialTopographicVisibility);
   const [topographicOpacities, setTopographicOpacities] = useState<TopographicOpacity>(initialTopographicOpacities);
   const [cartographicLayerOrder, setCartographicLayerOrder] = useState<CartographicLayerId[]>(initialLayerOrder);
+  const [solarPreferences, setSolarPreferences] = useState<SolarMapPreferences>(() => readSolarMapPreferences((key) => window.localStorage.getItem(key)));
+  const [solarWmsStatus, setSolarWmsStatus] = useState<SolarWmsStatus>("disabled");
+  const [solarWmsRetryRevision, setSolarWmsRetryRevision] = useState(0);
   const [explorationElevationMode, setExplorationElevationMode] = useState<ExplorationElevationMode>(initialExplorationElevationMode);
   const [explorationElevationScale, setExplorationElevationScale] = useState<ExplorationElevationScale>(
     () => absoluteElevationScale(initialExplorationElevationMode()),
@@ -878,6 +877,16 @@ export default function App() {
     setSatelliteImageryStatus("loading");
   };
 
+  const changeSolarPreference = <K extends "visible" | "source" | "plane" | "opacity">(key: K, value: SolarMapPreferences[K]) => {
+    setSolarPreferences((current) => ({ ...current, [key]: value }));
+    const preferenceKey = key === "visible" ? SOLAR_PREFERENCE_KEYS.visible
+      : key === "source" ? SOLAR_PREFERENCE_KEYS.source
+        : key === "plane" ? SOLAR_PREFERENCE_KEYS.plane : SOLAR_PREFERENCE_KEYS.opacity;
+    try { window.localStorage.setItem(preferenceKey, String(value)); } catch { /* session preference */ }
+  };
+
+  const selectedSolarProduct = selectSolarProduct(solarCatalog.products, solarPreferences.source, solarPreferences.plane);
+
   const stepNasaDate = (step: -1 | 1) => {
     const dates = nasaDateAvailability.dates;
     const index = effectiveObservationDate ? dates.indexOf(effectiveObservationDate) : -1;
@@ -887,11 +896,18 @@ export default function App() {
 
   const moveCartographicLayer = (id: CartographicLayerId, direction: -1 | 1) => {
     setCartographicLayerOrder((current) => {
-      const index = current.indexOf(id);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= current.length) return current;
-      const next = [...current];
-      [next[index], next[target]] = [next[target], next[index]];
+      const isolated = Boolean(isolatedTerrainTarget || dssIssueTerrainTarget);
+      const visibleForOrdering = (candidate: CartographicLayerId) => {
+        if (candidate === "high-resolution-imagery") return highResolutionImageryVisible;
+        if (candidate === "nasa-observation") return satelliteImageryVisible;
+        if (candidate === "solar-irradiation") return !isolated && viewMode === "2d" && solarPreferences.visible;
+        if (candidate.startsWith("topography:")) return !isolated && viewMode === "2d" && topographicVisibility[candidate.slice(11) as TopographicLayerId];
+        if (candidate === "geographic:contours") return contoursVisible;
+        if (candidate.startsWith("geographic:")) return (isolated || viewMode === "2d") && overlayVisibility[candidate.slice(11) as GeographicOverlayId];
+        return false;
+      };
+      const next = moveVisibleCartographicLayer(current, id, direction, visibleForOrdering);
+      if (next.every((layer, index) => layer === current[index])) return current;
       try { window.localStorage.setItem("cv-gis-cartographic-layer-order", JSON.stringify(next)); } catch { /* session order */ }
       return next;
     });
@@ -2160,6 +2176,18 @@ export default function App() {
             onContourLineColorChange={setContourLineColor}
             contourStatus={contourStatus}
             contourResolution={contourResolution}
+            solarCatalog={solarCatalog}
+            solarSource={solarPreferences.source}
+            solarPlane={solarPreferences.plane}
+            solarVisible={solarPreferences.visible}
+            solarOpacity={solarPreferences.opacity}
+            solarSelectedProduct={selectedSolarProduct}
+            solarWmsStatus={solarWmsStatus}
+            onSolarVisibleChange={(visible) => changeSolarPreference("visible", visible)}
+            onSolarSourceChange={(source) => changeSolarPreference("source", source)}
+            onSolarPlaneChange={(plane) => changeSolarPreference("plane", plane)}
+            onSolarOpacityChange={(opacity) => changeSolarPreference("opacity", opacity)}
+            onSolarRetry={() => setSolarWmsRetryRevision((revision) => revision + 1)}
           />
           </>}
 
@@ -2456,6 +2484,12 @@ export default function App() {
             highResolutionImageryOpacity={highResolutionImageryOpacity}
             highResolutionImagerySource={highResolutionImagerySource}
             highResolutionImageryStatus={highResolutionImageryStatus}
+            solarCatalogStatus={solarCatalog.status}
+            solarSelectedProduct={selectedSolarProduct}
+            solarVisible={solarPreferences.visible}
+            solarOpacity={solarPreferences.opacity}
+            solarRetryRevision={solarWmsRetryRevision}
+            onSolarWmsStatusChange={(status) => { if (viewMode === "2d") setSolarWmsStatus(status); }}
             onStatusChange={handleMapStatus}
             onQgisStatusChange={handleQgisStatusChange}
             onOpenFreeMapStatusChange={handleOpenFreeMapStatusChange}

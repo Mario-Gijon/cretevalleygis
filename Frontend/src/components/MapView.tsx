@@ -41,6 +41,7 @@ import {
   GEOGRAPHIC_OVERLAYS,
   HIGH_RESOLUTION_IMAGERY,
   highResolutionImageryLoadStatus,
+  SOLAR_CARTOGRAPHIC_LAYER_ID,
   type CartographicLayerId,
   type HighResolutionImagerySourceId,
   type HighResolutionImageryStatus,
@@ -71,6 +72,7 @@ import {
 import { getSharedTerrariumDataTileSource, TERRARIUM_DATA_GUTTER } from "@/lib/terrarium-data-tile";
 import { loadGlobalContourCollections } from "@/lib/global-terrain-contour-source";
 import { resolveGlobalContourInterval, visibleDemTiles, type GlobalContourInterval } from "@/lib/global-terrain-contours";
+import { isOutsideSolarExtent, shouldRequestSolarWms, type SolarCatalogState, type SolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
 
 export type MapStatus = {
   ready: boolean;
@@ -90,6 +92,7 @@ export type BaseMapLayers = {
   contours: VectorLayer<VectorSource<Feature<Geometry>>>;
   topography: Record<TopographicLayerId, WebGLTileLayer> | null;
   nasaObservation: TileLayer<XYZ>;
+  solar: ImageLayer<ImageWMS>;
   highResolutionImagery: TileLayer<XYZ | TileWMS>;
   highResolutionImageryPending: TileLayer<XYZ | TileWMS>;
 };
@@ -390,6 +393,11 @@ type MapViewProps = {
   satelliteImagerySourceId: NasaGibsProductId;
   satelliteObservationDate: string | null;
   satelliteImageryRetryRevision: number;
+  solarCatalogStatus: SolarCatalogState["status"];
+  solarSelectedProduct: SolarProduct | null;
+  solarVisible: boolean;
+  solarOpacity: number;
+  solarRetryRevision: number;
   highResolutionImageryVisible: boolean;
   highResolutionImageryOpacity: number;
   highResolutionImagerySource: HighResolutionImagerySourceId | null;
@@ -400,6 +408,7 @@ type MapViewProps = {
   onOpenFreeMapStatusChange: (id: OpenFreeMapId, status: OpenFreeMapStatus) => void;
   onOverlayAvailabilityChange: (id: GeographicOverlayId, available: boolean) => void;
   onSatelliteImageryStatusChange: (status: SatelliteImageryStatus) => void;
+  onSolarWmsStatusChange: (status: SolarWmsStatus) => void;
   onHighResolutionImageryStatusChange: (status: HighResolutionImageryStatus) => void;
   onHighResolutionImageryDisplayedSourceChange: (source: HighResolutionImagerySourceId | null) => void;
   onExplorationTerrainStatusChange: (status: ExplorationTerrainStatus) => void;
@@ -451,6 +460,11 @@ export default function MapView({
   satelliteImagerySourceId,
   satelliteObservationDate,
   satelliteImageryRetryRevision,
+  solarCatalogStatus,
+  solarSelectedProduct,
+  solarVisible,
+  solarOpacity,
+  solarRetryRevision,
   highResolutionImageryVisible,
   highResolutionImageryOpacity,
   highResolutionImagerySource,
@@ -461,6 +475,7 @@ export default function MapView({
   onOpenFreeMapStatusChange,
   onOverlayAvailabilityChange,
   onSatelliteImageryStatusChange,
+  onSolarWmsStatusChange,
   onHighResolutionImageryStatusChange,
   onHighResolutionImageryDisplayedSourceChange,
   onExplorationTerrainStatusChange,
@@ -492,9 +507,14 @@ export default function MapView({
     majorLines: contourMajorLines, labels: contourLabels, width: contourLineWidth, color: contourLineColor });
   const contourRefreshRef = useRef<(() => void) | null>(null);
   const contourStatusCallbackRef = useRef(onContourStatusChange);
+  const solarSettingsRef = useRef({ active, catalogStatus: solarCatalogStatus, selectedProduct: solarSelectedProduct, visible: solarVisible, opacity: solarOpacity, retryRevision: solarRetryRevision });
+  const solarStatusCallbackRef = useRef(onSolarWmsStatusChange);
+  const solarRefreshRef = useRef<(() => void) | null>(null);
   contourSettingsRef.current = { visible: contoursVisible, interval: contourInterval, opacity: contourOpacity,
     majorLines: contourMajorLines, labels: contourLabels, width: contourLineWidth, color: contourLineColor };
   contourStatusCallbackRef.current = onContourStatusChange;
+  solarSettingsRef.current = { active, catalogStatus: solarCatalogStatus, selectedProduct: solarSelectedProduct, visible: solarVisible, opacity: solarOpacity, retryRevision: solarRetryRevision };
+  solarStatusCallbackRef.current = onSolarWmsStatusChange;
   activeRef.current = active;
   const centerRef = useRef(center);
   const zoomRef = useRef(zoom);
@@ -548,6 +568,14 @@ export default function MapView({
       attributions: naturalEarthAttribution,
     });
     const qgisLayer = new ImageLayer({ source: qgisSource, visible: false });
+    const solarPlaceholderSource = new ImageWMS({
+      ratio: 1,
+      hidpi: true,
+      interpolate: false,
+      params: { LAYERS: "", VERSION: "1.3.0", FORMAT: "image/png", TRANSPARENT: true },
+      serverType: "qgis",
+    });
+    const solarLayer = new ImageLayer({ source: solarPlaceholderSource, visible: false, opacity: solarOpacity / 100, zIndex: 16 });
     const highResolutionSource = highResolutionImagerySource === "pnoa"
       ? new TileWMS({
         url: HIGH_RESOLUTION_IMAGERY.pnoa.url,
@@ -636,6 +664,7 @@ export default function MapView({
         qgisLayer,
         ...Object.values(vectorBaseMapLayers),
         nasaObservationLayer,
+        solarLayer,
         highResolutionLayer,
         highResolutionPendingLayer,
         ...(topographyLayers ? Object.values(topographyLayers) : []),
@@ -671,6 +700,110 @@ export default function MapView({
         enableRotation: false,
       }),
     });
+
+    let solarSourceCurrent = solarPlaceholderSource;
+    let solarSourceKey = "";
+    let solarRequestIdentity = 0;
+    let solarImageReceived = false;
+    let solarViewKey = "";
+    let solarImageLoadStarted = () => {};
+    let solarImageLoadEnded = () => {};
+    let solarImageLoadFailed = () => {};
+    const reportSolarStatus = (status: SolarWmsStatus) => solarStatusCallbackRef.current(status);
+    const detachSolarListeners = () => {
+      solarSourceCurrent.un("imageloadstart", solarImageLoadStarted);
+      solarSourceCurrent.un("imageloadend", solarImageLoadEnded);
+      solarSourceCurrent.un("imageloaderror", solarImageLoadFailed);
+    };
+    const refreshSolarLayer = () => {
+      const settings = solarSettingsRef.current;
+      const product = settings.selectedProduct;
+      solarLayer.setOpacity(settings.opacity / 100);
+      if (!settings.active || !settings.visible) {
+        solarLayer.setVisible(false);
+        reportSolarStatus("disabled");
+        return;
+      }
+      if (settings.catalogStatus !== "available" || !product || !shouldRequestSolarWms(true, true, product)) {
+        solarLayer.setVisible(false);
+        reportSolarStatus("publication-unavailable");
+        return;
+      }
+      const size = map.getSize();
+      if (!size) {
+        solarLayer.setVisible(false);
+        reportSolarStatus("within-extent");
+        return;
+      }
+      const [west, south, east, north] = transformExtent(map.getView().calculateExtent(size), "EPSG:3857", "EPSG:4326") as [number, number, number, number];
+      if (isOutsideSolarExtent({ west, south, east, north }, product.geographic_extent)) {
+        solarLayer.setVisible(false);
+        solarViewKey = "";
+        reportSolarStatus("outside-extent");
+        return;
+      }
+
+      const wms = product.cartographic;
+      const nextSourceKey = `${product.id}:${wms.wms_service_url}:${wms.wms_layer_name}:${settings.retryRevision}`;
+      if (nextSourceKey !== solarSourceKey) {
+        solarLayer.setVisible(false);
+        detachSolarListeners();
+        solarRequestIdentity += 1;
+        const requestIdentity = solarRequestIdentity;
+        solarImageReceived = false;
+        solarViewKey = "";
+        const source = new ImageWMS({
+          url: wms.wms_service_url ?? undefined,
+          ratio: 1,
+          hidpi: true,
+          interpolate: false,
+          params: {
+            LAYERS: wms.wms_layer_name ?? "",
+            STYLES: "",
+            VERSION: "1.3.0",
+            FORMAT: "image/png",
+            TRANSPARENT: true,
+          },
+          serverType: "qgis",
+          attributions: product.attribution,
+        });
+        solarSourceCurrent = source;
+        solarSourceKey = nextSourceKey;
+        solarImageLoadStarted = () => {
+          if (solarSourceCurrent !== source || solarRequestIdentity !== requestIdentity || !solarLayer.getVisible()) return;
+          solarImageReceived = false;
+          reportSolarStatus("loading");
+        };
+        solarImageLoadEnded = () => {
+          const current = solarSettingsRef.current;
+          if (solarSourceCurrent !== source || solarRequestIdentity !== requestIdentity || !current.active || !current.visible || !solarLayer.getVisible()) return;
+          solarImageReceived = true;
+          reportSolarStatus("image-received");
+        };
+        solarImageLoadFailed = () => {
+          const current = solarSettingsRef.current;
+          if (solarSourceCurrent !== source || solarRequestIdentity !== requestIdentity || !current.active || !current.visible || !solarLayer.getVisible()) return;
+          reportSolarStatus("error");
+        };
+        source.on("imageloadstart", solarImageLoadStarted);
+        source.on("imageloadend", solarImageLoadEnded);
+        source.on("imageloaderror", solarImageLoadFailed);
+        solarLayer.setSource(source);
+        reportSolarStatus("loading");
+      } else {
+        const view = map.getView();
+        const center = view.getCenter() ?? [0, 0];
+        const viewKey = `${center[0].toFixed(2)}:${center[1].toFixed(2)}:${(view.getResolution() ?? 0).toPrecision(5)}:${size[0]}:${size[1]}`;
+        if (viewKey !== solarViewKey) {
+          solarViewKey = viewKey;
+          reportSolarStatus("within-extent");
+        }
+      }
+      solarLayer.setOpacity(settings.opacity / 100);
+      if (!solarLayer.getVisible()) solarLayer.setVisible(true);
+      if (solarImageReceived && solarViewKey === "") reportSolarStatus("image-received");
+    };
+    solarRefreshRef.current = refreshSolarLayer;
 
     let contourController: AbortController | null = null;
     let contourRequestKey = "";
@@ -1051,6 +1184,7 @@ export default function MapView({
       overlays: overlayLayers,
       topography: topographyLayers,
       nasaObservation: nasaObservationLayer,
+      solar: solarLayer,
       highResolutionImagery: highResolutionLayer,
       highResolutionImageryPending: highResolutionPendingLayer,
       contours: contourLayer,
@@ -1069,6 +1203,7 @@ export default function MapView({
       mapZoomRef.current = zoom;
       updateExplorationVisibility(zoom, latitude, resolution);
       onCenterChange([longitude, latitude], extent, resolution, zoom);
+      refreshSolarLayer();
       if (adaptiveCalculationPending) scheduleAdaptiveScaleAttempt();
     };
     map.on("moveend", updateCenter);
@@ -1110,6 +1245,10 @@ export default function MapView({
       map.un("change:size", updateCenter);
       map.un("moveend", refreshGlobalContours);
       map.un("change:size", refreshGlobalContours);
+      solarLayer.setVisible(false);
+      solarRequestIdentity += 1;
+      detachSolarListeners();
+      solarRefreshRef.current = null;
       contourController?.abort();
       contourRefreshRef.current = null;
       detachDrawingTools?.();
@@ -1371,12 +1510,17 @@ export default function MapView({
     layers.highResolutionImagery.setZIndex(order("high-resolution-imagery"));
     layers.highResolutionImageryPending.setZIndex(order("high-resolution-imagery") + 0.01);
     layers.nasaObservation.setZIndex(order("nasa-observation"));
+    layers.solar.setZIndex(order(SOLAR_CARTOGRAPHIC_LAYER_ID));
     layers.contours.setZIndex(order("geographic:contours"));
     (Object.keys(layers.overlays) as GeographicOverlayId[]).forEach((id) => layers.overlays[id].setZIndex(order(`geographic:${id}`)));
     if (layers.topography) (Object.keys(layers.topography) as TopographicLayerId[]).forEach((id) => layers.topography?.[id].setZIndex(order(`topography:${id}`)));
     // Drawings and interaction overlays always stay above cartographic layers.
     [drawingsLayer, geometrySplitPreviewLayer, geometrySplitCutsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, measurementsLayer].forEach((layer, index) => layer.setZIndex(100 + index));
   }, [baseLayersRef, cartographicLayerOrder, drawingsLayer, geometrySplitPreviewLayer, geometrySplitCutsLayer, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer]);
+
+  useEffect(() => {
+    solarRefreshRef.current?.();
+  }, [active, baseLayersRef, solarCatalogStatus, solarSelectedProduct, solarVisible, solarOpacity, solarRetryRevision, mapGeneration]);
 
   useEffect(() => {
     const view = mapRef.current?.getView();

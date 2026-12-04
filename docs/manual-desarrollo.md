@@ -1253,4 +1253,63 @@ El RSS del proceso QGIS Server empezó en 219 MiB y alcanzó 287 MiB en el mayor
 
 Se reconstruyó y recreó **solo** <code>cretevalleygis-backend-1</code> para cargar el objeto cartográfico nuevo. QGIS Server detectó el proyecto por su ruta dinámica, devolvió WMS real y no se reinició. GIS frontend, PostGIS, DSS y sus volúmenes continuaron con los mismos contenedores. El hash del inventario de los 649 archivos de <code>/io/data/world</code> y <code>/io/data/terrain</code> antes y después fue idéntico. No hubo escrituras en PostGIS, bases de trabajo, publicaciones, secretos o <code>DrawingToolbar.tsx</code>; ningún raster se agregó a Git. La vista GIS, DSS y la vista de imagen WMS permanecen abiertas en el navegador.
 
-<code>04C.2B</code> consumirá <code>cartographic.available</code>, <code>wms_layer_name</code>, <code>wms_service_url</code> y <code>legend</code> del catálogo sin duplicar la política de color. Añadirá en Capas un grupo compacto **Energía solar**, con selección de variable, ERA5/SARAH3, plano, visibilidad, opacidad, leyenda, período, resolución, atribución y cobertura. Una sola capa estará activa por vez. OpenLayers podrá consumir el WMS en 2D; MapLibre 3D se valorará por separado. Se mantendrán energía solar, terreno y geometrías de usuario como fuentes independientes. Esta UI no forma parte de 04C.2A.
+La interfaz descrita aquí quedó integrada en 04C.2B. El consumo del catálogo, el grupo **Energía solar**, el orden 2D, la cobertura y las validaciones están detallados a continuación.
+
+## 04C.2B — Integración de capas solares en la interfaz GIS
+
+### Arquitectura e interfaz
+
+GIS continúa en `feat/gis-dss-integration`, sobre `e14ba69b81ef6851f37e5efa0eae2bcb0ef4cb7b`. El único cambio previo ajeno sigue siendo `Frontend/src/components/DrawingToolbar.tsx`; se preservó exactamente y quedó excluido del commit. DSS no recibió cambios de producto, análisis, criterios ni Decision Plugins.
+
+El grupo compacto **Energía solar** de `CartographicLayerPanel.tsx` ofrece una capa estable con selector ERA5/SARAH3, plano horizontal/inclinación óptima, opacidad 0–100 %, leyenda, período, resolución angular, cobertura, licencia, atribución y procedencia. Solo habilita los cuatro productos de irradiación cuyo `cartographic.available` sea verdadero; los productos de rendimiento permanecen no autorizados. ERA5 es el estado inicial por su cobertura geográfica más extensa, no como afirmación de superioridad de precisión. El cambio de zona no sustituye automáticamente la fuente.
+
+`solar-products.ts` valida en tiempo de ejecución el contrato completo, los IDs y la identidad de fuente/plano, estados, leyenda, CRS y URL. La URL WMS debe ser exactamente el proxy local `/qgis/ogc/solar`; no se aceptan endpoints arbitrarios recibidos del API. `useSolarProducts.ts` consulta una vez con `protectedFetch`, distingue sesión inválida, error de red y respuesta incompatible, permite actualización explícita y usa `AbortController` más identidad de solicitud para descartar respuestas obsoletas. No inicia descargas ni presenta los productos fotovoltaicos pendientes como opciones.
+
+La leyenda deriva del catálogo: emplea los colores y posiciones numéricas reales de los siete stops, etiqueta `kWh/m²/año` y muestra cifras redondeadas legibles con formato español. Los stops conservan sus posiciones no uniformes; la visualización declara que los extremos usan el color límite, NoData es transparente y la escala cromática no son límites físicos absolutos. El periodo mostrado es el promedio anual fijo 2014–2024. Las explicaciones adicionales están en tooltips compactos.
+
+### OpenLayers, orden y preferencias
+
+`MapView.tsx` crea una sola fuente WMS `ImageWMS` estable e independiente de las capas de terreno y satélite. La capa solo se activa en vista 2D cuando se selecciona un producto publicado; desactivada o fuera de la extensión conocida no genera una petición. La sustitución de producto y el reintento renuevan la solicitud y limpian listeners anteriores; la navegación y el redimensionamiento actualizan el mapa. El estado distingue inactiva, cargando, respuesta recibida, fuera de extensión, error y publicación no disponible. “Imagen recibida” no se presenta como verificación del contenido de cada píxel: la cobertura efectiva puede ser menor que la extensión rectangular y NoData debe permanecer transparente.
+
+El ID cartográfico solar es estable e independiente del producto. `cartographic-layers.ts` normaliza órdenes anteriores sin perder las capas conocidas y mueve la capa entre capas visibles aunque haya capas ocultas intermedias. El orden se conserva al alternar fuentes; contornos, geometrías, marcadores, mediciones, previews y resultados permanecen por encima de las capas cartográficas. Las vistas que no admiten esta capa filtran su ID: la vista global 3D no la muestra y el visor aislado mantiene solo sus capas compatibles. El visor aislado conserva sus herramientas propias del modelo.
+
+`solar-map-preferences.ts` persiste visibilidad, fuente, plano, opacidad y orden con validación y fallback. Los valores iniciales son capa oculta, ERA5, horizontal y 65 %; valores inválidos recuperan un estado seguro. La preferencia sobrevive a recargar el GIS. En 3D no se altera la selección solar global ni se confunde irradiación con elevación.
+
+### Validación visual real
+
+La comprobación se realizó en las aplicaciones locales y con el WMS publicado, no en un mockup. Se empleó el proyecto QA vacío para comprobar la interfaz sin crear datos y el proyecto sintético ya existente `Hito 03C.2 E2E 20261130` (dos superficies guardadas) para comprobar el orden de dibujo. En esta última vista, con ERA5 superpuesto, los bordes azules de las áreas siguieron visibles por encima de la imagen solar. No se dibujó, guardó, editó ni eliminó ninguna geometría.
+
+| Zona y modo | Comprobación visual |
+| --- | --- |
+| Jaén | ERA5 y SARAH3 visibles; la capa responde al cambio de fuente y plano. |
+| Creta | Se mostraron ERA5 horizontal y SARAH3 con inclinación óptima, con la leyenda del catálogo; la vista final volvió a Creta con la capa desactivada. |
+| Marrakech | ERA5 y SARAH3 dentro de su cobertura; no se cambia de producto automáticamente. |
+| Santiago de Chile y Sídney | SARAH3 indica fuera de extensión y queda sin imagen solar; ERA5 conserva su cobertura. No se utiliza ERA5 como relleno de SARAH3. |
+| Punto marítimo (0°, −15°) | NoData permanece transparente sobre el mapa base; no se colorea como irradiación cero. La respuesta del servidor puede recibirse aunque todos los píxeles solicitados sean NoData. |
+| Superficies sintéticas existentes | Los contornos de las dos áreas del proyecto E2E se mantienen sobre el WMS solar. No se persistieron nuevas geometrías. |
+| Mapa global 2D → 3D | El terreno 3D se cargó; el panel 3D conserva Satélite y omite la capa solar. Al regresar a 2D el catálogo y su preferencia siguen disponibles. |
+| Issue histórico → visor 3D aislado | En solo lectura se abrió `DSS-GIS per-cell demo 20261130`, alternativa `Jaén Oeste (prueba 03C.3)`. La cuadrícula Copernicus DEM GLO-30 se cargó completa (15.488/15.488 muestras); el panel conservó mapas base, capas visuales/geográficas y herramientas del modelo, sin Energía solar. Se cerró el visor y se volvió al gestor sin alterar el Issue. |
+| Opacidad y concurrencia | Se comprobaron 0, 50, 100 y restauración a 65 %. Un cambio rápido ERA5 → SARAH3 → ERA5 acabó con ERA5 seleccionado y una imagen recibida; las regresiones prueban cancelación y descarte de respuestas obsoletas. |
+| Recarga | Tras recargar el GIS, se recuperaron ERA5, horizontal, 65 %, solar oculta y curvas ocultas. La solicitud autenticada del catálogo produjo cuatro productos cartográficos publicados. |
+
+La comprobación de WMS de 04C.2A añadió muestreo de alfa cero para mar, celdas NoData, límites y regiones fuera de SARAH3/ERA5; la validación visual 04C.2B coincide con ese contrato. La UI muestra explícitamente que la cobertura efectiva por píxel no se deduce únicamente de la extensión de producto.
+
+### Pruebas y servicios
+
+| Prueba | Resultado |
+| --- | --- |
+| `npm run test:solar-map` | Aprobada: contrato/IDs, selección, no autorizado, estados, leyenda y posiciones, URL, cobertura, preferencias, orden, compatibilidad de visores, cancelación y respuestas obsoletas. |
+| `npm run typecheck` / `npm run build` | Aprobados. Vite mantiene un aviso informativo por chunks mayores de 500 kB. |
+| Preferencias, imágenes de alta resolución y NASA GIBS | Las tres regresiones frontend aprobadas. |
+| Curvas de nivel, proyección de terreno y malla 3D | Aprobadas; curvas continuas entre teselas y benchmark de 36 teselas montañosas: 111.330 segmentos reales en 1.374 ms (límite 120.000). Malla 3D: 56 comprobaciones aprobadas. |
+| `test_solar_catalog.py` | 22/22 aprobadas en contenedor desechable sin red; incluye JSON raíz `null`, lista, cadena y número, autenticación y publicación no disponible. |
+| `test_solar_product_acquisition.py` + `test_solar_project.py` | 23/23 aprobadas en la imagen QGIS desechable sin red; incluye protección frente a reemplazar el registro malformado. |
+| Backend GIS habitual | `/health` 200, `/health/database` 200 y catálogo sin sesión 401. La interfaz autenticada mostró los cuatro productos publicados y la respuesta WMS real. |
+
+La corrección defensiva localizada de `_published_products()` exige que `solar-project.json` tenga una raíz de objeto antes de usar `.get()`. Para `null`, lista, cadena o número el catálogo mantiene su contrato y reporta la publicación no disponible; no produce HTTP 500. `prepare-solar-project.py` aplica la misma protección administrativa para no sobrescribir un registro malformado o no gestionado. Las pruebas pasaron antes de desplegar.
+
+Tras las pruebas se reconstruyó y recreó únicamente `cretevalleygis-backend-1`, que quedó saludable con ID `37f76706ea2b`. `/health` y `/health/database` respondieron 200. No se reinició QGIS Server (`c7a1a9559d36`), PostGIS (`bea5344747a1`), frontends GIS/DSS ni servicios DSS; QGIS Server atendió la capa WMS real y PostGIS permaneció saludable. No se modificaron bases, volúmenes, datos de trabajo, publicaciones históricas, secretos o archivos `.env`. No se añadieron dependencias ni archivos raster a Git.
+
+La compilación advierte que algunos chunks minificados exceden 500 kB; no bloquea la build ni impidió cargar la aplicación. La prueba visual usó modelos y áreas sintéticas ya existentes. No se hicieron operaciones de edición/persistencia para crear superficies de prueba, análisis zonales ni criterios DSS, que están fuera del hito. No se cambió código DSS.
+
+La implementación de 04C.2B queda preparada para revisión externa. No iniciar 04C.3 ni fusionar con `main` hasta recibir revisión.
