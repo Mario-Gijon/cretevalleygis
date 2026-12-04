@@ -16,12 +16,21 @@ from app.geometry_operations import (
     MAX_OVERLAY_INPUT_VERTICES,
     MAX_SPLIT_CUT_LINES,
     MAX_SPLIT_CUT_VERTICES,
+    MAX_SPLIT_PREFLIGHT_CANDIDATE_PAIRS,
+    MAX_SPLIT_PREFLIGHT_COMPARISONS,
     MAX_SPLIT_INTERMEDIATE_VERTICES,
     MAX_SPLIT_RESULT_JSON_BYTES,
     MAX_SPLIT_RESULT_PIECES,
     MAX_SPLIT_RESULT_VERTICES,
     MAX_SIMPLIFY_TOLERANCE_M,
     GeometryOperationError,
+    SplitComplexityLimitError,
+    _estimate_split_interactions,
+    _serialize_split_piece,
+    _split_area_tolerance,
+    _split_has_overlapping_interiors,
+    _validate_split_partition,
+    _web_mercator_spatial_reference,
     create_buffer,
     create_convex_hull,
     create_multiple_overlay,
@@ -983,6 +992,90 @@ class GeometryOperationTests(unittest.TestCase):
                 result = self.split(source, cutter)
                 self.assert_split_pieces_reconstruct(source, result, 2)
 
+    def test_split_preflight_keeps_dense_boundary_with_one_simple_cut_bounded(self) -> None:
+        source_json = regular_polygon(45_000, center=(-3.7, 40.4), radius=0.01)
+        source = ogr.CreateGeometryFromJson(json.dumps(source_json))
+        cutter = ogr.CreateGeometryFromJson(json.dumps(line((-3.7, 40.38), (-3.7, 40.42))))
+
+        estimate = _estimate_split_interactions(source, [cutter])
+
+        self.assertEqual(estimate.segment_count, 45_000)
+        self.assertLess(estimate.candidate_pairs, 10)
+        self.assertLess(estimate.comparisons, MAX_SPLIT_PREFLIGHT_COMPARISONS)
+        self.assertEqual(self.split(source_json, line((-3.7, 40.38), (-3.7, 40.42)))['piece_count'], 2)
+
+    def test_split_preflight_counts_cut_self_crossings_holes_and_duplicate_lines(self) -> None:
+        source_json = polygon(
+            [[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]],
+            [[1, 1], [1, 3], [3, 3], [3, 1], [1, 1]],
+        )
+        source = ogr.CreateGeometryFromJson(json.dumps(source_json))
+        vertical = ogr.CreateGeometryFromJson(json.dumps(line((2, -1), (2, 5))))
+        horizontal = ogr.CreateGeometryFromJson(json.dumps(line((-1, 2), (5, 2))))
+        crossed = _estimate_split_interactions(source, [vertical, horizontal])
+        self.assertGreaterEqual(crossed.candidate_pairs, 9)
+
+        self_crossing = ogr.CreateGeometryFromJson(json.dumps(line(
+            (-1, -1), (5, 5), (-1, 5), (5, -1),
+        )))
+        self_crossing_estimate = _estimate_split_interactions(source, [self_crossing])
+        self.assertGreater(self_crossing_estimate.candidate_pairs, 0)
+        self.assertGreater(self_crossing_estimate.comparisons, 0)
+
+        duplicate_estimate = _estimate_split_interactions(source, [vertical, vertical.Clone()])
+        self.assertGreater(duplicate_estimate.candidate_pairs, 0)
+
+        monotonic_dense_cut = ogr.CreateGeometryFromJson(json.dumps(line(*[
+            (0.5, 0.1 + 0.8 * index / 9_999) for index in range(10_000)
+        ])))
+        dense_cut_estimate = _estimate_split_interactions(
+            ogr.CreateGeometryFromJson(json.dumps(rectangle(0, 0, 1, 1))),
+            [monotonic_dense_cut],
+        )
+        self.assertLess(dense_cut_estimate.candidate_pairs, MAX_SPLIT_PREFLIGHT_CANDIDATE_PAIRS)
+        self.assertLess(dense_cut_estimate.comparisons, MAX_SPLIT_PREFLIGHT_COMPARISONS)
+
+    def test_split_preflight_budget_rejects_before_intersection_or_noding(self) -> None:
+        source = rectangle(0, 0, 1, 1)
+        cuts = (line((0.5, -0.1), (0.5, 1.1)), line((-0.1, 0.5), (1.1, 0.5)))
+        with (
+            mock.patch("app.geometry_operations.MAX_SPLIT_PREFLIGHT_COMPARISONS", 1),
+            mock.patch.object(ogr.Geometry, "Intersection", autospec=True) as intersection,
+            mock.patch.object(ogr.Geometry, "Union", autospec=True) as union,
+            mock.patch.object(ogr.Geometry, "Polygonize", autospec=True) as polygonize,
+        ):
+            with self.assertRaises(SplitComplexityLimitError) as raised:
+                self.split(source, *cuts)
+
+        self.assertEqual(raised.exception.estimate.comparisons, 2)
+        self.assertLessEqual(raised.exception.estimate.candidate_pairs, 1)
+        intersection.assert_not_called()
+        union.assert_not_called()
+        polygonize.assert_not_called()
+
+        with mock.patch("app.geometry_operations.MAX_SPLIT_PREFLIGHT_CANDIDATE_PAIRS", 1):
+            with self.assertRaisesRegex(GeometryOperationError, "parejas de segmentos"):
+                self.split(source, *cuts)
+
+        self.assertEqual(MAX_SPLIT_PREFLIGHT_COMPARISONS, 250_000)
+        self.assertEqual(MAX_SPLIT_PREFLIGHT_CANDIDATE_PAIRS, 10_000)
+
+    def test_split_revalidates_serialized_geojson_topology_and_geographic_limits(self) -> None:
+        projected = projected_geometry(rectangle(-3.7, 40.3, -3.6, 40.4), 3857)
+        invalid_topology = ogr.CreateGeometryFromJson(json.dumps(polygon(
+            [[0, 0], [1, 1], [0, 1], [1, 0], [0, 0]],
+        )))
+        outside_web_mercator = ogr.CreateGeometryFromJson(json.dumps(rectangle(-1, 85.2, 1, 85.3)))
+
+        for serialized_geometry, expected_message in (
+            (invalid_topology, "topológicamente válido"),
+            (outside_web_mercator, "latitud polar fuera de EPSG:3857"),
+        ):
+            with self.subTest(expected_message=expected_message):
+                with mock.patch("app.geometry_operations.ogr.CreateGeometryFromJson", return_value=serialized_geometry):
+                    with self.assertRaisesRegex(GeometryOperationError, expected_message):
+                        _serialize_split_piece(projected, _web_mercator_spatial_reference())
+
     def test_split_preserves_holes_and_splits_only_when_cut_network_closes_faces(self) -> None:
         source = polygon(
             [[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]],
@@ -1122,8 +1215,6 @@ class GeometryOperationTests(unittest.TestCase):
         self.assertEqual(MAX_SPLIT_INTERMEDIATE_VERTICES, 100_000)
 
     def test_split_rejects_deliberate_partition_loss_expansion_and_overlap(self) -> None:
-        from app.geometry_operations import _split_area_tolerance, _validate_split_partition
-
         source = projected_geometry(rectangle(0, 0, 1, 1), 3857)
         self.assertEqual(_split_area_tolerance(0), 1e-12)
         self.assertEqual(_split_area_tolerance(1e5), 1e-7)
@@ -1138,6 +1229,60 @@ class GeometryOperationTests(unittest.TestCase):
             with self.subTest(partition=label):
                 with self.assertRaisesRegex(GeometryOperationError, "pierden, añaden o solapan"):
                     _validate_split_partition(source, pieces, label="fixture")
+
+    def test_split_accepts_shared_edges_and_vertices_but_rejects_tiny_duplicate_pieces(self) -> None:
+        square = ogr.CreateGeometryFromJson(json.dumps(rectangle(0, 0, 1, 1)))
+        diagonal_halves = [
+            ogr.CreateGeometryFromJson(json.dumps(polygon([[0, 0], [1, 0], [1, 1], [0, 0]]))),
+            ogr.CreateGeometryFromJson(json.dumps(polygon([[0, 0], [1, 1], [0, 1], [0, 0]]))),
+        ]
+        self.assertTrue(all(piece.IsValid() for piece in diagonal_halves))
+        self.assertFalse(_split_has_overlapping_interiors(diagonal_halves, 1e-12))
+        _validate_split_partition(square, diagonal_halves, label="shared diagonal edge")
+
+        vertex_only = [
+            ogr.CreateGeometryFromJson(json.dumps(polygon([[-3, -2], [3, 4], [0, 0], [-3, -2]]))),
+            ogr.CreateGeometryFromJson(json.dumps(polygon([[-3, -4], [3, 2], [0, 0], [-3, -4]]))),
+        ]
+        self.assertTrue(all(piece.IsValid() for piece in vertex_only))
+        first_envelope, second_envelope = (piece.GetEnvelope() for piece in vertex_only)
+        self.assertLess(max(first_envelope[0], second_envelope[0]), min(first_envelope[1], second_envelope[1]))
+        self.assertLess(max(first_envelope[2], second_envelope[2]), min(first_envelope[3], second_envelope[3]))
+        self.assertFalse(_split_has_overlapping_interiors(vertex_only, 1e-12))
+        source_with_vertex_contact = ogr.Geometry(ogr.wkbMultiPolygon)
+        for piece in vertex_only:
+            source_with_vertex_contact.AddGeometry(piece)
+        self.assertTrue(source_with_vertex_contact.IsValid())
+        _validate_split_partition(source_with_vertex_contact, vertex_only, label="shared vertex")
+
+        tiny = ogr.CreateGeometryFromJson(json.dumps(rectangle(0, 0, 1e-7, 1e-7)))
+        tiny_reordered = ogr.CreateGeometryFromJson(json.dumps(polygon(
+            [[1e-7, 1e-7], [1e-7, 0], [0, 0], [0, 1e-7], [1e-7, 1e-7]],
+        )))
+        self.assertLess(tiny.GetArea(), _split_area_tolerance(tiny.GetArea()))
+        self.assertTrue(tiny.SymDifference(tiny_reordered).IsEmpty())
+        self.assertTrue(_split_has_overlapping_interiors([tiny.Clone(), tiny_reordered], 1e-12))
+        with self.assertRaisesRegex(GeometryOperationError, "solapan"):
+            _validate_split_partition(tiny, [tiny.Clone(), tiny_reordered], label="tiny duplicate")
+
+    def test_split_checks_pairwise_overlap_even_when_area_residual_is_negative(self) -> None:
+        source = ogr.CreateGeometryFromJson(json.dumps(rectangle(0, 0, 3, 3)))
+        first = ogr.CreateGeometryFromJson(json.dumps(rectangle(0, 0, 2, 2)))
+        second = ogr.CreateGeometryFromJson(json.dumps(rectangle(1, 1, 3, 3)))
+        self.assertLess(math.fsum((first.GetArea(), second.GetArea())) - source.GetArea(), 0)
+        with mock.patch("app.geometry_operations._union_split_pieces", return_value=source.Clone()):
+            with self.assertRaisesRegex(GeometryOperationError, "solapan"):
+                _validate_split_partition(source, [first, second], label="negative residual overlap")
+
+    def test_split_accumulates_many_subtolerance_pair_overlaps_with_fsum(self) -> None:
+        pieces = [
+            ogr.CreateGeometryFromJson(json.dumps(rectangle(index * 0.8, 0, index * 0.8 + 1, 1)))
+            for index in range(7)
+        ]
+        individual_areas = [pieces[index].Intersection(pieces[index + 1]).GetArea() for index in range(6)]
+        self.assertTrue(all(area <= 1.0 for area in individual_areas))
+        self.assertGreater(math.fsum(individual_areas), 1.0)
+        self.assertTrue(_split_has_overlapping_interiors(pieces, 1.0))
 
     def test_split_checks_aggregate_cutter_budgets_before_source_topology(self) -> None:
         invalid_source = polygon([[0, 0], [1, 1], [0, 1], [1, 0], [0, 0]])

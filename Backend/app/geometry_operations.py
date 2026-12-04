@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import heapq
 import math
+from dataclasses import dataclass
 from typing import Any
 
 from osgeo import ogr, osr
@@ -35,6 +37,8 @@ MAX_SIMPLIFY_RESULT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
 MAX_SPLIT_CUT_GEOMETRIES = 20
 MAX_SPLIT_CUT_LINES = 20
 MAX_SPLIT_CUT_VERTICES = 10_000
+MAX_SPLIT_PREFLIGHT_COMPARISONS = 250_000
+MAX_SPLIT_PREFLIGHT_CANDIDATE_PAIRS = 10_000
 MAX_SPLIT_INTERMEDIATE_VERTICES = 100_000
 MAX_SPLIT_RESULT_PIECES = 100
 MAX_SPLIT_RESULT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
@@ -58,6 +62,22 @@ class GeometryOperationError(ValueError):
 
 class GeometryEngineUnavailable(RuntimeError):
     """The active GDAL/OGR build cannot run the GEOS operation."""
+
+
+@dataclass(frozen=True, slots=True)
+class SplitPreflightEstimate:
+    segment_count: int
+    comparisons: int
+    candidate_pairs: int
+    primary_axis: str
+
+
+class SplitComplexityLimitError(GeometryOperationError):
+    """A bounded segment-envelope estimate rejected a high-complexity split."""
+
+    def __init__(self, message: str, estimate: SplitPreflightEstimate):
+        super().__init__(message)
+        self.estimate = estimate
 
 
 def _count_vertices(geometry: ogr.Geometry) -> int:
@@ -542,6 +562,122 @@ def _split_validate_cutter(
     return lines, vertex_count
 
 
+@dataclass(frozen=True, slots=True)
+class _SplitSegmentEnvelope:
+    min_x: float
+    max_x: float
+    min_y: float
+    max_y: float
+    is_cut: bool
+
+
+def _split_line_segment_envelopes(line: ogr.Geometry, *, is_cut: bool) -> list[_SplitSegmentEnvelope]:
+    segments: list[_SplitSegmentEnvelope] = []
+    for index in range(line.GetPointCount() - 1):
+        first = line.GetPoint(index)
+        second = line.GetPoint(index + 1)
+        x1, y1 = float(first[0]), float(first[1])
+        x2, y2 = float(second[0]), float(second[1])
+        segments.append(_SplitSegmentEnvelope(
+            min(x1, x2), max(x1, x2), min(y1, y2), max(y1, y2), is_cut,
+        ))
+    return segments
+
+
+def _split_surface_boundary_rings(surface: ogr.Geometry) -> list[ogr.Geometry]:
+    geometry_type = surface.GetGeometryName().upper()
+    polygons = [surface] if geometry_type == "POLYGON" else [
+        surface.GetGeometryRef(index) for index in range(surface.GetGeometryCount())
+    ]
+    return [
+        polygon.GetGeometryRef(ring_index)
+        for polygon in polygons
+        for ring_index in range(polygon.GetGeometryCount())
+    ]
+
+
+def _split_preflight_comparator_error(
+    segment_count: int,
+    comparisons: int,
+    candidate_pairs: int,
+    primary_axis: str,
+) -> SplitComplexityLimitError:
+    return SplitComplexityLimitError(
+        "Complejidad excesiva: la estimación previa de interacciones entre segmentos supera el límite de "
+        f"{MAX_SPLIT_PREFLIGHT_COMPARISONS:,} comparaciones.",
+        SplitPreflightEstimate(segment_count, comparisons, candidate_pairs, primary_axis),
+    )
+
+
+def _split_preflight_interaction_error(
+    segment_count: int,
+    comparisons: int,
+    candidate_pairs: int,
+    primary_axis: str,
+) -> SplitComplexityLimitError:
+    return SplitComplexityLimitError(
+        "Complejidad excesiva: la red supera el límite previo al noding de "
+        f"{MAX_SPLIT_PREFLIGHT_CANDIDATE_PAIRS:,} parejas de segmentos con envelopes solapados.",
+        SplitPreflightEstimate(segment_count, comparisons, candidate_pairs, primary_axis),
+    )
+
+
+def _estimate_split_interactions(
+    source: ogr.Geometry,
+    cutter_lines: list[ogr.Geometry],
+) -> SplitPreflightEstimate:
+    """Bound likely cut/cut and cut/boundary interactions without materializing pairs."""
+    segments = [
+        segment
+        for ring in _split_surface_boundary_rings(source)
+        for segment in _split_line_segment_envelopes(ring, is_cut=False)
+    ]
+    for cutter in cutter_lines:
+        segments.extend(_split_line_segment_envelopes(cutter, is_cut=True))
+
+    x_degenerate_segments = sum(segment.min_x == segment.max_x for segment in segments)
+    y_degenerate_segments = sum(segment.min_y == segment.max_y for segment in segments)
+    primary_axis = "y" if x_degenerate_segments > y_degenerate_segments else "x"
+    primary_min = (lambda segment: segment.min_y) if primary_axis == "y" else (lambda segment: segment.min_x)
+    primary_max = (lambda segment: segment.max_y) if primary_axis == "y" else (lambda segment: segment.max_x)
+    segments.sort(key=lambda segment: (primary_min(segment), primary_max(segment), segment.is_cut))
+
+    active_cutters: dict[int, _SplitSegmentEnvelope] = {}
+    active_boundary: dict[int, _SplitSegmentEnvelope] = {}
+    expiration_heap: list[tuple[float, int, bool]] = []
+    comparisons = 0
+    candidate_pairs = 0
+    for segment_id, segment in enumerate(segments):
+        segment_min = primary_min(segment)
+        while expiration_heap and expiration_heap[0][0] < segment_min:
+            _, expired_id, was_cut = heapq.heappop(expiration_heap)
+            (active_cutters if was_cut else active_boundary).pop(expired_id, None)
+
+        active_sets = (active_cutters, active_boundary) if segment.is_cut else (active_cutters,)
+        for active_set in active_sets:
+            for other in active_set.values():
+                comparisons += 1
+                if comparisons > MAX_SPLIT_PREFLIGHT_COMPARISONS:
+                    raise _split_preflight_comparator_error(
+                        len(segments), comparisons, candidate_pairs, primary_axis,
+                    )
+                if primary_axis == "x":
+                    overlaps_secondary = not (segment.max_y < other.min_y or other.max_y < segment.min_y)
+                else:
+                    overlaps_secondary = not (segment.max_x < other.min_x or other.max_x < segment.min_x)
+                if overlaps_secondary:
+                    candidate_pairs += 1
+                    if candidate_pairs > MAX_SPLIT_PREFLIGHT_CANDIDATE_PAIRS:
+                        raise _split_preflight_interaction_error(
+                            len(segments), comparisons, candidate_pairs, primary_axis,
+                        )
+
+        (active_cutters if segment.is_cut else active_boundary)[segment_id] = segment
+        heapq.heappush(expiration_heap, (primary_max(segment), segment_id, segment.is_cut))
+
+    return SplitPreflightEstimate(len(segments), comparisons, candidate_pairs, primary_axis)
+
+
 def _split_linear_members(geometry: ogr.Geometry) -> list[ogr.Geometry]:
     """Extract owned line components, ignoring point-only overlay contacts."""
     geometry_name = geometry.GetGeometryName().upper()
@@ -611,17 +747,49 @@ def _union_split_pieces(pieces: list[ogr.Geometry]) -> ogr.Geometry:
     return merged
 
 
+def _split_surface_area(geometry: ogr.Geometry) -> float:
+    geometry_type = geometry.GetGeometryName().upper()
+    if geometry_type in {"POLYGON", "MULTIPOLYGON"}:
+        return geometry.GetArea()
+    if geometry_type == "GEOMETRYCOLLECTION":
+        return math.fsum(
+            _split_surface_area(geometry.GetGeometryRef(index))
+            for index in range(geometry.GetGeometryCount())
+        )
+    return 0.0
+
+
+def _split_pieces_are_duplicates(
+    first: ogr.Geometry,
+    second: ogr.Geometry,
+    area_tolerance: float,
+) -> bool:
+    if first.GetEnvelope() != second.GetEnvelope():
+        return False
+    if min(first.GetArea(), second.GetArea()) > area_tolerance:
+        return False
+    try:
+        symmetric_difference = first.SymDifference(second)
+    except RuntimeError as error:
+        _raise_geos_operation_error(error, "GEOS no pudo comprobar si dos piezas son duplicadas.")
+    if symmetric_difference is None:
+        raise GeometryEngineUnavailable("GEOS no devolvió la comparación de piezas duplicadas.")
+    _check_split_intermediate(symmetric_difference, "la comparación de piezas duplicadas")
+    return symmetric_difference.IsEmpty()
+
+
 def _split_has_overlapping_interiors(pieces: list[ogr.Geometry], area_tolerance: float) -> bool:
-    """Confirm an area-sum overlap estimate against actual pairwise intersections."""
+    """Inspect every pair whose envelopes overlap in both dimensions."""
     envelopes = [(piece.GetEnvelope(), piece) for piece in pieces]
     envelopes.sort(key=lambda item: item[0][0])
-    confirmed_overlap_area = 0.0
+    interior_overlap_areas: list[float] = []
     for index, (first_envelope, first_piece) in enumerate(envelopes):
         for second_envelope, second_piece in envelopes[index + 1 :]:
             if second_envelope[0] >= first_envelope[1]:
                 break
             if second_envelope[2] >= first_envelope[3] or second_envelope[3] <= first_envelope[2]:
                 continue
+            same_envelope = first_envelope == second_envelope
             try:
                 intersection = first_piece.Intersection(second_piece)
             except RuntimeError as error:
@@ -629,13 +797,20 @@ def _split_has_overlapping_interiors(pieces: list[ogr.Geometry], area_tolerance:
             if intersection is None:
                 raise GeometryEngineUnavailable("GEOS no devolvió la intersección entre piezas.")
             _check_split_intermediate(intersection, "la comprobación de solapamiento entre piezas")
-            intersection_area = intersection.GetArea()
+            intersection_area = _split_surface_area(intersection)
             if not math.isfinite(intersection_area) or intersection_area < 0.0:
                 raise GeometryOperationError("La comprobación de solapamiento produjo una superficie no válida.")
-            confirmed_overlap_area = math.fsum((confirmed_overlap_area, intersection_area))
-            if confirmed_overlap_area > area_tolerance:
+            if intersection_area > area_tolerance:
                 return True
-    return False
+            if same_envelope:
+                first_wkb = bytes(first_piece.ExportToWkb(ogr.wkbNDR))
+                second_wkb = bytes(second_piece.ExportToWkb(ogr.wkbNDR))
+                if first_wkb == second_wkb or _split_pieces_are_duplicates(
+                    first_piece, second_piece, area_tolerance,
+                ):
+                    return True
+            interior_overlap_areas.append(intersection_area)
+    return math.fsum(interior_overlap_areas) > area_tolerance
 
 
 def _validate_split_partition(
@@ -651,14 +826,15 @@ def _validate_split_partition(
             f"Complejidad excesiva: la división supera el límite de {MAX_SPLIT_RESULT_PIECES} piezas."
         )
 
-    total_area = 0.0
+    piece_areas: list[float] = []
     for piece in pieces:
         if piece.GetGeometryName().upper() != "POLYGON" or piece.IsEmpty() or not piece.IsValid():
             raise GeometryOperationError(f"{label}: una pieza no es un Polygon válido y no vacío.")
         area = piece.GetArea()
         if not math.isfinite(area) or area <= 0.0:
             raise GeometryOperationError(f"{label}: una pieza no tiene superficie positiva y finita.")
-        total_area += area
+        piece_areas.append(area)
+    total_area = math.fsum(piece_areas)
     if not math.isfinite(total_area):
         raise GeometryOperationError(f"{label}: la superficie agregada no es finita.")
 
@@ -691,19 +867,17 @@ def _validate_split_partition(
     _check_split_intermediate(symmetric_difference, f"la comprobación de diferencia simétrica en {label}")
 
     area_tolerance = _split_area_tolerance(source.GetArea())
-    missing_area = missing.GetArea()
-    added_area = added.GetArea()
-    symmetric_area = symmetric_difference.GetArea()
-    # Dense-ring area accumulation can yield a small negative sum-minus-union residual.
+    missing_area = _split_surface_area(missing)
+    added_area = _split_surface_area(added)
+    symmetric_area = _split_surface_area(symmetric_difference)
+    # Keep the area residual diagnostic separate from independent pair intersections.
     overlap_area = total_area - merged.GetArea()
     source_envelope = source.GetEnvelope()
     merged_envelope = merged.GetEnvelope()
     envelope_offset = max(abs(first - second) for first, second in zip(source_envelope, merged_envelope, strict=True))
     if not all(math.isfinite(value) for value in (missing_area, added_area, symmetric_area, overlap_area, envelope_offset)):
         raise GeometryOperationError(f"{label}: una comprobación de conservación produjo valores no finitos.")
-    overlap_exceeds_tolerance = overlap_area > area_tolerance and _split_has_overlapping_interiors(
-        pieces, area_tolerance
-    )
+    overlap_exceeds_tolerance = _split_has_overlapping_interiors(pieces, area_tolerance)
     if (
         missing_area > area_tolerance
         or added_area > area_tolerance
@@ -749,6 +923,9 @@ def _serialize_split_piece(
         if serialized_projected is None:
             raise GeometryOperationError("No se pudo volver a leer una pieza serializada.")
         serialized_projected.AssignSpatialReference(_wgs84_spatial_reference())
+        if serialized_projected.GetGeometryName().upper() != "POLYGON":
+            raise GeometryOperationError("La pieza GeoJSON serializada ya no es un Polygon.")
+        _validate_output_geometry(serialized_projected, "La pieza GeoJSON serializada de la división")
         serialized_projected.Transform(osr.CoordinateTransformation(_wgs84_spatial_reference(), overlay_reference))
     except GeoJSONValidationError as error:
         if "vertex limit" in str(error):
@@ -815,6 +992,8 @@ def create_surface_split(
 
     if not source_wgs84.IsValid():
         raise GeometryOperationError("Geometría inválida: la topología de la superficie no es válida en WGS84.")
+
+    _estimate_split_interactions(source_wgs84, cutter_lines_wgs84)
 
     projected_source, overlay_reference = _project_overlay_inputs([source_wgs84])
     source_projected = projected_source[0]

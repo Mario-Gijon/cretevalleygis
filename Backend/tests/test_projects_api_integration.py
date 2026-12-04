@@ -421,6 +421,18 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
             self.assertEqual(status, 422, error)
             self.assertNotIn("private data", json.dumps(error))
 
+        high_interaction_cut = {
+            "type": "LineString",
+            "coordinates": [[-3.705, 40.4] if index % 2 == 0 else [-3.695, 40.4] for index in range(2_001)],
+        }
+        status, _, complex_error = http_request(
+            "POST", "/api/geometry/split", {"geometry": source, "cut_lines": [high_interaction_cut]},
+        )
+        self.assertEqual(status, 422, complex_error)
+        self.assertIn("Complejidad excesiva", complex_error["detail"])
+        self.assertIn("parejas de segmentos", complex_error["detail"])
+        self.assertNotIn("coordinates", json.dumps(complex_error))
+
         status, _, unauthenticated = http_request(
             "POST", "/api/geometry/split", {"geometry": source, "cut_lines": [cutter]}, headers={"Cookie": ""}
         )
