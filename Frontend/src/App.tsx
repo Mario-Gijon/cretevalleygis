@@ -307,18 +307,25 @@ export default function App() {
   const geometryOperations = useGeometryOperations();
   const geometrySplit = useGeometrySplit();
   const geometryWorkspaceContextRef = useRef(0);
-  const geometryOperationContextKey = projectCatalog.activeProjectId
+  const geometryProjectContextKey = projectCatalog.activeProjectId
     ? `project:${projectCatalog.activeProjectId}`
     : `temporary:${geometryWorkspaceContextRef.current}`;
+  const geometrySessionContextKey = `session:${sessionUser.user_id}:${geometrySplit.sessionGeneration}`;
+  const geometryIssueContextKey = dssIssueId ? `issue:${dssIssueId}` : "workspace";
+  const geometryOperationContextKey = [
+    geometryProjectContextKey,
+    geometrySessionContextKey,
+    geometryIssueContextKey,
+  ].join(":");
   const geometrySplitContextKey = [
-    geometryOperationContextKey,
-    `session:${sessionUser.user_id}:${geometrySplit.sessionGeneration}`,
-    dssIssueId ? `issue:${dssIssueId}` : "workspace",
+    geometryProjectContextKey,
+    geometrySessionContextKey,
+    geometryIssueContextKey,
   ].join(":");
   const geometryBufferContextKey = [
-    projectCatalog.activeProjectId ? `project:${projectCatalog.activeProjectId}` : `temporary:${geometryWorkspaceContextRef.current}`,
+    geometryProjectContextKey,
     `session:${sessionUser.user_id}`,
-    dssIssueId ? `issue:${dssIssueId}` : "workspace",
+    geometryIssueContextKey,
   ].join(":");
   const pointInspector = usePointInspector();
   const placeSearchMarker = usePlaceSearchMarker();
@@ -549,7 +556,7 @@ export default function App() {
     })));
   }, [drawingTools.elements, elevationProfiles.syncElements]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     geometryBuffer.syncElements(drawingTools.elements.map(({ id, geometryType, geometryRevision }) => ({
       id,
       geometryType,
@@ -563,7 +570,7 @@ export default function App() {
     }
   }, [areaPanelView, geometryBuffer.clearPreview, panelOpen, panelTab, viewMode]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     geometryOperations.syncAreas(drawingTools.elements, geometryOperationContextKey);
   }, [drawingTools.elements, geometryOperationContextKey, geometryOperations.syncAreas]);
 
@@ -1328,8 +1335,9 @@ export default function App() {
   const closeLayerPanel = () => {
     if (geometrySplit.isOpen) {
       geometrySplit.close();
-      setGeometryOperationsOpen(false);
     }
+    geometryOperations.clearPreview();
+    setGeometryOperationsOpen(false);
     setPanelOpen(false);
   };
 
@@ -2063,8 +2071,9 @@ export default function App() {
                 aria-controls="panel-tab-content"
                 tabIndex={panelTab === tab ? 0 : -1}
                 onClick={() => {
-                  if (tab !== "areas" && geometrySplit.isOpen) {
-                    geometrySplit.close();
+                  if (tab !== "areas") {
+                    if (geometrySplit.isOpen) geometrySplit.close();
+                    geometryOperations.clearPreview();
                     setGeometryOperationsOpen(false);
                   }
                   setPanelTab(tab);

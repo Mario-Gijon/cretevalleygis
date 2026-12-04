@@ -12,6 +12,7 @@ import {
   transitionGeometryOperationSelection,
   toggleGeometryOperationArea,
 } from "../src/lib/geometry-operation-selection.ts";
+import { invalidateGeometryOperationRequest } from "../src/lib/geometry-operation-request.ts";
 
 test("supports bounded multi-area selection without duplicate IDs", () => {
   let selected = toggleGeometryOperationArea([], "area-a");
@@ -139,6 +140,21 @@ test("drops cancelled and late requests and accepts only a current confirmation"
   assert.equal(geometryOperationRequestIsCurrent(4, 5, false, identity, identity, revisions), false);
   assert.equal(geometryOperationRequestIsCurrent(5, 5, true, identity, identity, revisions), false);
   assert.equal(geometryOperationRequestIsCurrent(5, 5, false, identity, { ...identity, contextKey: "temporary:4" }, revisions), false);
+});
+
+test("an invalid new selection aborts the active overlay request and advances its token", () => {
+  const identity = { operation: "union", areaIds: ["a", "b"], areaGeometryRevisions: [1, 1], areaGeometryTypes: ["Polygon", "Polygon"], contextKey: "project:one" };
+  const revisions = new Map([["a", 1], ["b", 1]]);
+  const requestTokenRef = { current: 12 };
+  const controller = new AbortController();
+  const activeControllerRef = { current: controller };
+
+  assert.equal(geometryOperationRequestIsCurrent(12, requestTokenRef.current, false, identity, identity, revisions), true);
+  invalidateGeometryOperationRequest(requestTokenRef, activeControllerRef);
+  assert.equal(controller.signal.aborted, true);
+  assert.equal(activeControllerRef.current, null);
+  assert.equal(requestTokenRef.current, 13);
+  assert.equal(geometryOperationRequestIsCurrent(12, requestTokenRef.current, controller.signal.aborted, identity, identity, revisions), false);
 });
 
 test("distinguishes empty, valid surface, and invalid API results", () => {

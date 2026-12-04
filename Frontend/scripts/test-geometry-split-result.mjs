@@ -22,6 +22,7 @@ import {
 } from "../src/lib/geometry-split-batch.ts";
 import { splitPieceStyles } from "../src/lib/geometry-split-style.ts";
 import { synchronizeSplitCutVisibility } from "../src/lib/geometry-split-visibility.ts";
+import { publishSplitPreviewFeatures } from "../src/lib/geometry-split-preview.ts";
 
 const sourceGeometry = {
   type: "Polygon",
@@ -230,4 +231,22 @@ test("restoring split preparation synchronizes React visibility and the OpenLaye
   publish(true, false); // a closed or incompatible workspace remembers visibility without showing the layer
   assert.equal(stateVisible, true);
   assert.equal(layer.getVisible(), false);
+});
+
+test("a partial preview feature insertion is rolled back before result publication", () => {
+  const source = new VectorSource();
+  const layer = new VectorLayer({ source, visible: false });
+  const first = new Feature({ geometry: new Polygon([[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]) });
+  const second = new Feature({ geometry: new Polygon([[[2, 0], [3, 0], [3, 1], [2, 1], [2, 0]]]) });
+  const addFeatures = source.addFeatures.bind(source);
+  source.addFeatures = (features) => {
+    addFeatures([features[0]]);
+    throw new Error("controlled partial insertion failure");
+  };
+  let resultPublished = false;
+
+  assert.throws(() => publishSplitPreviewFeatures(source, layer, [first, second], () => { resultPublished = true; }), /controlled partial insertion failure/);
+  assert.equal(source.getFeatures().length, 0);
+  assert.equal(layer.getVisible(), false);
+  assert.equal(resultPublished, false);
 });

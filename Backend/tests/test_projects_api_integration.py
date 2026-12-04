@@ -664,6 +664,63 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(status, 422, invalid)
 
+    def test_binary_overlay_http_contract_requires_named_operands_and_authentication(self) -> None:
+        area_a = {
+            "type": "Polygon",
+            "coordinates": [[[-3.71, 40.39], [-3.69, 40.39], [-3.69, 40.41], [-3.71, 40.41], [-3.71, 40.39]]],
+        }
+        area_b = {
+            "type": "Polygon",
+            "coordinates": [[[-3.70, 40.40], [-3.68, 40.40], [-3.68, 40.42], [-3.70, 40.42], [-3.70, 40.40]]],
+        }
+        status, _, result = http_request(
+            "POST", "/api/geometry/overlay",
+            {"operation": "union", "geometry_a": area_a, "geometry_b": area_b},
+        )
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["operation"], "union")
+        self.assertEqual(result["result_status"], "success")
+
+        for missing_operand in ("geometry_a", "geometry_b"):
+            payload = {"operation": "union", "geometry_a": area_a, "geometry_b": area_b}
+            payload.pop(missing_operand)
+            status, _, error = http_request("POST", "/api/geometry/overlay", payload)
+            self.assertEqual(status, 422, error)
+            self.assertEqual(error["detail"], "Request body or parameters are invalid for this GIS operation.")
+            self.assertNotIn("exactamente 2", json.dumps(error))
+            self.assertNotIn("geometries", json.dumps(error))
+            self.assertNotIn("coordinates", json.dumps(error))
+
+        status, _, missing_list = http_request(
+            "POST", "/api/geometry/overlay/multiple", {"operation": "union"},
+        )
+        self.assertEqual(status, 422, missing_list)
+        self.assertEqual(missing_list["detail"], "Request body or parameters are invalid for this GIS operation.")
+
+        status, _, too_few_geometries = http_request(
+            "POST", "/api/geometry/overlay/multiple", {"operation": "union", "geometries": []},
+        )
+        self.assertEqual(status, 422, too_few_geometries)
+        self.assertIn("entre 2 y 20", too_few_geometries["detail"])
+
+        status, _, wrong_cardinality = http_request(
+            "POST", "/api/geometry/overlay/multiple",
+            {"operation": "symmetric_difference", "geometries": [area_a, area_b, area_a]},
+        )
+        self.assertEqual(status, 422, wrong_cardinality)
+        self.assertIn("exactamente 2", wrong_cardinality["detail"])
+
+        valid_payload = {"operation": "union", "geometry_a": area_a, "geometry_b": area_b}
+        status, _, unauthorized = http_request(
+            "POST", "/api/geometry/overlay", valid_payload, headers={"Cookie": ""},
+        )
+        self.assertEqual(status, 401, unauthorized)
+        status, _, wrong_origin = http_request(
+            "POST", "/api/geometry/overlay", valid_payload,
+            headers={"Origin": "https://invalid.example"},
+        )
+        self.assertEqual(status, 403, wrong_origin)
+
     def test_raster_extent_limit_is_reported_separately_from_vector_validity(self) -> None:
         extensive = {
             "type": "Polygon",

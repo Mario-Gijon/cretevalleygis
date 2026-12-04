@@ -30,6 +30,7 @@ import {
 } from "@/lib/geometry-split-request";
 import { splitPieceStyles } from "@/lib/geometry-split-style";
 import { synchronizeSplitCutVisibility } from "@/lib/geometry-split-visibility";
+import { publishSplitPreviewFeatures } from "@/lib/geometry-split-preview";
 import {
   createGeometrySplitSnapshot,
   MAX_SPLIT_CUT_LINES,
@@ -585,10 +586,10 @@ export function useGeometrySplit() {
       }
       const validated = outcome.result;
 
-      resultRef.current = validated;
-      resultIdentityKeyRef.current = request.identityKey;
-      setResult(validated);
       if (validated.status === "no_split") {
+        resultRef.current = validated;
+        resultIdentityKeyRef.current = request.identityKey;
+        setResult(validated);
         showCutsForPreparation();
         previewSource.clear(true);
         previewLayer.setVisible(false);
@@ -607,16 +608,25 @@ export function useGeometrySplit() {
         return feature;
       });
       if (!isRequestCurrent(request)) return false;
-      previewSource.clear(true);
-      previewSource.addFeatures(previewFeatures);
-      previewLayer.setVisible(true);
-      setPieceBaseName(selectedSourceRef.current?.name ?? "Área dividida");
-      setHighlightedPieceIndex(null);
+      publishSplitPreviewFeatures(previewSource, previewLayer, previewFeatures, () => {
+        resultRef.current = validated;
+        resultIdentityKeyRef.current = request.identityKey;
+        setResult(validated);
+        setPieceBaseName(selectedSourceRef.current?.name ?? "Área dividida");
+        setHighlightedPieceIndex(null);
+      });
       publishRequestStatus("preview");
       setNotice(validated.warnings.length ? "Vista previa disponible; revisa las advertencias." : "Vista previa disponible.");
       return true;
     } catch {
       if (!isRequestCurrent(request)) return false;
+      resultRef.current = null;
+      resultIdentityKeyRef.current = null;
+      setResult(null);
+      setPieceBaseName("");
+      setHighlightedPieceIndex(null);
+      previewSource.clear(true);
+      previewLayer.setVisible(false);
       showCutsForPreparation();
       setError("No se pudo preparar la vista previa de la división.");
       setNotice("");

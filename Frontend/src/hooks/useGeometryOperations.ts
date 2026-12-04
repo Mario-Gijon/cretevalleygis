@@ -10,6 +10,7 @@ import VectorSource from "ol/source/Vector.js";
 import { Fill, Stroke, Style } from "ol/style.js";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { getGeometryInfo, type GeometryInfo } from "@/lib/geometry-metrics";
+import { invalidateGeometryOperationRequest } from "@/lib/geometry-operation-request";
 import {
   isSurfaceGeometryType,
   type DrawingGeometryType,
@@ -153,9 +154,7 @@ export function useGeometryOperations() {
   }, []);
 
   const clearPreview = useCallback(() => {
-    requestTokenRef.current += 1;
-    activeControllerRef.current?.abort();
-    activeControllerRef.current = null;
+    invalidateGeometryOperationRequest(requestTokenRef, activeControllerRef);
     previewSource.clear(true);
     publish(null);
   }, [previewSource, publish]);
@@ -175,9 +174,7 @@ export function useGeometryOperations() {
     if (!current || (current.status !== "loading" && current.status !== "preview")) return;
     if (selectionIsCurrent(current, contextKey, currentAreasRef.current)) return;
 
-    requestTokenRef.current += 1;
-    activeControllerRef.current?.abort();
-    activeControllerRef.current = null;
+    invalidateGeometryOperationRequest(requestTokenRef, activeControllerRef);
     previewSource.clear(true);
     publish({
       ...current,
@@ -206,6 +203,7 @@ export function useGeometryOperations() {
         || (operation !== "convex_hull" && !hasSurface(area)))
       || (operation === "simplify" && (!Number.isFinite(toleranceM) || (toleranceM ?? 0) <= 0 || (toleranceM ?? Infinity) > 50_000))
     ) {
+      invalidateGeometryOperationRequest(requestTokenRef, activeControllerRef);
       previewSource.clear(true);
       const currentInputs = areaIds.map((id) => currentAreasRef.current.get(id));
       publish({
@@ -237,6 +235,7 @@ export function useGeometryOperations() {
       ...(operation === "simplify" ? { toleranceM } : {}),
     };
     if (!selectionIsCurrent(identity, currentContextRef.current, currentAreasRef.current)) {
+      invalidateGeometryOperationRequest(requestTokenRef, activeControllerRef);
       previewSource.clear(true);
       publish({ status: "error", ...identity, warnings: [], message: "Uno de los elementos cambió. Selecciónalo de nuevo antes de calcular." });
       return;
