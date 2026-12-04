@@ -86,7 +86,7 @@ export function validateSplitLineString(
       || !Number.isFinite(longitude) || !Number.isFinite(latitude)) {
       return "El corte contiene coordenadas no finitas.";
     }
-    if (longitude < -180 || longitude > 180 || Math.abs(latitude) > MAX_SPLIT_LATITUDE) {
+    if (longitude < -180 || longitude > 180 || Math.abs(latitude) >= MAX_SPLIT_LATITUDE) {
       return "El corte queda fuera del dominio WGS84 compatible con EPSG:3857.";
     }
     if (previousLongitude !== null && Math.abs(longitude - previousLongitude) > 180) {

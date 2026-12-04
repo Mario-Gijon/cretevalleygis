@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import {
   AlertTriangle,
@@ -387,7 +387,8 @@ export default function App() {
     integrationLeavingRef.current = true;
     window.location.assign(returnUrl.toString());
   }, [dssIntegrationState]);
-  const [panelWidth, setPanelWidth] = useState(460);
+  const panelMinWidth = window.innerWidth < 980 ? 280 : 460;
+  const [panelWidth, setPanelWidth] = useState(() => Math.min(460, Math.max(panelMinWidth, window.innerWidth * 0.38)));
   const [confirmationRequest, setConfirmationRequest] = useState<{ title: string; message: string; confirmLabel: string; danger: boolean } | null>(null);
   const confirmationResolverRef = useRef<((confirmed: boolean) => void) | null>(null);
   const requestConfirmation = useCallback((message: string, options: { title?: string; confirmLabel?: string; danger?: boolean } = {}) => new Promise<boolean>((resolve) => {
@@ -1220,7 +1221,7 @@ export default function App() {
     }
   }, [drawingTools.elements, geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, geometryPersistence.isWorkspaceCurrent, projectCatalog.activeProjectId, terrainAnalysis.recoverPersistentAnalysis, terrainAnalysis.setAreaHydration]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     geometrySplit.syncWorkspace(
       drawingTools.elements,
       geometrySplitContextKey,
@@ -1351,6 +1352,15 @@ export default function App() {
     geometryOperations.clearPreview();
     const id = drawingTools.addSurfaceGeometryFromGeoJSON(result, name);
     if (id) setGeometryOperationsOpen(false);
+  };
+
+  const confirmGeometrySplit = () => {
+    const outcome = geometrySplit.confirmPreview(drawingTools.addSurfaceGeometriesFromGeoJSON);
+    if (outcome.ok) {
+      setPanelTab("areas");
+      setAreaPanelView("list");
+      setGeometryOperationsOpen(false);
+    }
   };
 
   useEffect(() => {
@@ -2009,7 +2019,7 @@ export default function App() {
         className={`workspace ${panelOpen ? "workspace--panel-open" : "workspace--panel-closed"}`}
         style={panelOpen ? { gridTemplateColumns: `${panelWidth}px minmax(0, 1fr)` } : undefined}
       >
-        {panelOpen && (
+        {panelOpen && !geometrySplit.isOpen && (
           <button
             type="button"
             className="panel-scrim"
@@ -2201,6 +2211,7 @@ export default function App() {
               <GeometrySplitPanel
                 elements={drawingTools.elements}
                 split={geometrySplit}
+                onConfirm={confirmGeometrySplit}
                 onClose={() => {
                   geometrySplit.close();
                   geometryOperations.clearPreview();
@@ -2364,7 +2375,7 @@ export default function App() {
             role="separator"
             aria-label="Redimensionar panel lateral"
             aria-orientation="vertical"
-            aria-valuemin={460}
+            aria-valuemin={panelMinWidth}
             aria-valuemax={600}
             aria-valuenow={panelWidth}
             tabIndex={0}
@@ -2375,7 +2386,7 @@ export default function App() {
             onPointerMove={(event) => {
               const drag = panelResizeRef.current;
               if (!drag || drag.pointerId !== event.pointerId) return;
-              setPanelWidth(Math.max(460, Math.min(600, Math.min(window.innerWidth * 0.44, drag.startWidth + event.clientX - drag.startX))));
+              setPanelWidth(Math.max(panelMinWidth, Math.min(600, Math.min(window.innerWidth * 0.55, drag.startWidth + event.clientX - drag.startX))));
             }}
             onPointerUp={() => { panelResizeRef.current = null; }}
             onPointerCancel={() => { panelResizeRef.current = null; }}
@@ -2407,6 +2418,7 @@ export default function App() {
             elevationProfileMarkerLayer={elevationProfiles.markerLayer}
             geometryBufferPreviewLayer={geometryBuffer.previewLayer}
             geometryOperationPreviewLayer={geometryOperations.previewLayer}
+            geometrySplitPreviewLayer={geometrySplit.previewLayer}
             geometrySplitCutsLayer={geometrySplit.layer}
             publishedAlternativesLayer={issueAlternatives.layer}
             issueView={Boolean(dssIssueId)}

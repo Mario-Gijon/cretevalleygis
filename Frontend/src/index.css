@@ -384,7 +384,7 @@ button {
 }
 
 .workspace--panel-open {
-  grid-template-columns: minmax(460px, 600px) minmax(0, 1fr);
+  grid-template-columns: minmax(280px, 600px) minmax(0, 1fr);
 }
 
 .workspace--panel-closed {
@@ -2083,6 +2083,152 @@ button {
   width: 26px;
   height: 26px;
   flex: 0 0 26px;
+}
+
+.geometry-split-calculating,
+.geometry-split-result-heading,
+.geometry-split-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.geometry-split-calculating {
+  justify-content: flex-start;
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.geometry-split-spinner {
+  animation: geometry-split-spin 1s linear infinite;
+}
+
+@keyframes geometry-split-spin {
+  to { transform: rotate(360deg); }
+}
+
+.geometry-split-result {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.geometry-split-result-heading > strong,
+.geometry-split-result > strong {
+  color: var(--text);
+  font-size: 10px;
+}
+
+.geometry-split-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.geometry-split-summary span {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.geometry-split-summary strong {
+  color: var(--text);
+  text-align: right;
+}
+
+.geometry-split-warnings,
+.geometry-split-result > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.geometry-split-warnings {
+  padding-left: 16px;
+}
+
+.geometry-split-name-field small {
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.geometry-split-piece-list {
+  display: grid;
+  max-height: 190px;
+  overflow: auto;
+}
+
+.geometry-split-piece-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 1px;
+  border-bottom: 1px solid var(--border);
+}
+
+.geometry-split-piece-row--highlighted {
+  background: var(--surface-soft);
+}
+
+.geometry-split-piece-swatch {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  border: 2px solid currentColor;
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 28%, transparent);
+}
+
+.geometry-split-piece-swatch--0 { color: #1665a8; }
+.geometry-split-piece-swatch--1 { color: #b44324; }
+.geometry-split-piece-swatch--2 { color: #167349; }
+.geometry-split-piece-swatch--3 { color: #7951a8; }
+.geometry-split-piece-swatch--4 { color: #b27912; }
+.geometry-split-piece-swatch--5 { color: #087f82; }
+.geometry-split-piece-swatch--6 { color: #a63472; }
+.geometry-split-piece-swatch--7 { color: #5c6e1d; }
+.geometry-split-piece-swatch--8 { color: #3e5a9a; }
+.geometry-split-piece-swatch--9 { color: #a04f0a; }
+
+.geometry-split-piece-name {
+  display: grid;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 1px;
+}
+
+.geometry-split-piece-name strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.geometry-split-piece-name small {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.geometry-split-piece-row > button {
+  width: 25px;
+  height: 25px;
+  flex: 0 0 25px;
+}
+
+.geometry-split-confirm-actions {
+  flex-wrap: wrap;
 }
 
 .geometry-split-readiness {

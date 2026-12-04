@@ -1,13 +1,15 @@
-import { Scissors, LocateFixed, Trash2, Undo2, X, Check } from "lucide-react";
+import { Scissors, LocateFixed, Trash2, Undo2, X, Check, LoaderCircle, Eye, EyeOff, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import type { useGeometrySplit } from "@/hooks/useGeometrySplit";
-import { formatArea } from "@/lib/geometry-metrics";
+import { formatArea, formatDistance } from "@/lib/geometry-metrics";
 import { isSurfaceGeometryType } from "@/lib/geometry-types";
+import { createSplitPieceNames, maximumSplitBaseNameLength } from "@/lib/geometry-split-result";
 
 type GeometrySplitPanelProps = {
   elements: DrawnElement[];
   split: ReturnType<typeof useGeometrySplit>;
+  onConfirm: () => void;
   onClose: () => void;
 };
 
@@ -16,7 +18,7 @@ function elementHasSurfaceGeoJSON(element: DrawnElement): boolean {
     && element.geoJsonGeometry?.type === element.geometryType;
 }
 
-export function GeometrySplitPanel({ elements, split, onClose }: GeometrySplitPanelProps) {
+export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: GeometrySplitPanelProps) {
   const surfaces = elements.filter(elementHasSurfaceGeoJSON);
   const selected = split.selectedSource;
   const usedVertices = split.budget.vertexCount + (split.isDrawing ? split.drawingVertexCount : 0);
@@ -39,7 +41,7 @@ export function GeometrySplitPanel({ elements, split, onClose }: GeometrySplitPa
           id="geometry-split-source"
           value={selected?.id ?? ""}
           onChange={(event) => split.selectSource(event.currentTarget.value)}
-          disabled={split.isDrawing}
+          disabled={split.isDrawing || split.isCalculating}
         >
           <option value="">Seleccionar superficie</option>
           {surfaces.map((element) => (
@@ -60,7 +62,13 @@ export function GeometrySplitPanel({ elements, split, onClose }: GeometrySplitPa
 
       {!surfaces.length && <p className="geometry-operations-message" role="status">No hay superficies Polygon o MultiPolygon disponibles.</p>}
 
-      {!split.isDrawing ? (
+      {split.isCalculating ? (
+        <div className="geometry-split-calculating" role="status" aria-live="polite">
+          <LoaderCircle size={15} className="geometry-split-spinner" aria-hidden="true" />
+          <span>Calculando división…</span>
+          <Button variant="ghost" size="small" onClick={split.cancelCalculation}>Cancelar</Button>
+        </div>
+      ) : !split.isDrawing ? (
         <Button
           variant="outline"
           size="small"
@@ -82,6 +90,23 @@ export function GeometrySplitPanel({ elements, split, onClose }: GeometrySplitPa
             <X size={14} aria-hidden="true" /> Cancelar dibujo
           </Button>
         </div>
+      )}
+
+      {!split.isDrawing && !split.isCalculating && (
+        <Button
+          variant={split.requestStatus === "preview" ? "outline" : "primary"}
+          size="small"
+          disabled={!split.canCalculate}
+          onClick={() => { void split.calculate(); }}
+          title="Envía una instantánea de la superficie y los cortes al servicio GIS. No guarda las piezas."
+        >
+          {split.requestStatus === "preview" || split.requestStatus === "no_split" || split.requestStatus === "error"
+            ? <RotateCw size={14} aria-hidden="true" />
+            : <Scissors size={14} aria-hidden="true" />}
+          {split.requestStatus === "preview" || split.requestStatus === "no_split" || split.requestStatus === "error"
+            ? "Recalcular"
+            : "Calcular división"}
+        </Button>
       )}
 
       <div className="geometry-split-budget" aria-label="Presupuesto de cortes">
@@ -122,8 +147,98 @@ export function GeometrySplitPanel({ elements, split, onClose }: GeometrySplitPa
         </div>
       )}
 
+      {split.requestStatus === "no_split" && (
+        <div className="geometry-split-result" role="status">
+          <strong>Sin división efectiva</strong>
+          {split.result?.status === "no_split" && split.result.warnings.map((warning, index) => (
+            <p key={`${index}-${warning}`}>{warning}</p>
+          ))}
+        </div>
+      )}
+
+      {split.requestStatus === "preview" && split.result?.status === "success" && (
+        <section className="geometry-split-result" aria-label="Vista previa de piezas">
+          <div className="geometry-split-result-heading">
+            <strong>{split.result.pieceCount} áreas independientes</strong>
+            <Button
+              variant="ghost"
+              size="small"
+              onClick={() => split.setCutsVisible(!split.showCuts)}
+              title={split.showCuts ? "Ocultar cortes en el mapa" : "Mostrar cortes en el mapa"}
+            >
+              {split.showCuts ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
+              Cortes
+            </Button>
+          </div>
+          <div className="geometry-split-summary">
+            <span>Superficie resultante <strong>{formatArea(split.result.totalAreaM2)}</strong></span>
+            {selected?.areaM2 !== undefined && <span>Superficie original <strong>{formatArea(selected.areaM2)}</strong></span>}
+            <span>Cortes <strong>{split.cuts.length}</strong></span>
+            <span>CRS <strong>{split.result.processingCrs}</strong></span>
+          </div>
+          {split.result.warnings.length > 0 && (
+            <ul className="geometry-split-warnings">
+              {split.result.warnings.map((warning, index) => <li key={`${index}-${warning}`}>{warning}</li>)}
+            </ul>
+          )}
+          <label className="geometry-operations-field geometry-split-name-field" htmlFor="geometry-split-name">
+            <span>Nombre base</span>
+            <input
+              id="geometry-split-name"
+              value={split.pieceBaseName}
+              maxLength={maximumSplitBaseNameLength(split.result.pieceCount)}
+              disabled={split.isCalculating}
+              onChange={(event) => split.setPieceBaseName(event.currentTarget.value)}
+              aria-describedby="geometry-split-name-preview"
+            />
+            <small id="geometry-split-name-preview">{split.pieceBaseName.trim() || "Área"} — Pieza 1…{split.result.pieceCount}</small>
+          </label>
+          <div className="geometry-split-piece-list" aria-label="Piezas calculadas">
+            {split.result.pieces.map((piece) => {
+              const names = createSplitPieceNames(split.pieceBaseName, split.result!.pieceCount);
+              return (
+                <div className={`geometry-split-piece-row${split.highlightedPieceIndex === piece.pieceIndex ? " geometry-split-piece-row--highlighted" : ""}`} key={piece.pieceIndex}>
+                  <span className={`geometry-split-piece-swatch geometry-split-piece-swatch--${(piece.pieceIndex - 1) % 10}`} aria-hidden="true" />
+                  <span className="geometry-split-piece-name" title={names?.[piece.pieceIndex - 1] ?? `Pieza ${piece.pieceIndex}`}>
+                    <strong>{names?.[piece.pieceIndex - 1] ?? `Pieza ${piece.pieceIndex}`}</strong>
+                    <small>
+                      {formatArea(piece.geometryInfo.area)} · {formatDistance(piece.geometryInfo.perimeter)} · {piece.geometryInfo.vertices.toLocaleString("es-ES")} vértices
+                    </small>
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label={`Encuadrar pieza ${piece.pieceIndex}`}
+                    title={`${piece.apiVertexCount.toLocaleString("es-ES")} posiciones contando los cierres de anillo`}
+                    onClick={() => split.fitPreviewPiece(piece.pieceIndex)}
+                  >
+                    <LocateFixed size={14} aria-hidden="true" />
+                  </Button>
+                </div>
+              );
+            })}
+          </div>
+          <div className="geometry-split-confirm-actions">
+            <Button variant="ghost" size="small" onClick={split.discardPreview} title="Retira las piezas de vista previa y conserva la superficie y los cortes.">
+              <X size={14} aria-hidden="true" /> Descartar vista previa
+            </Button>
+            <Button variant="primary" size="small" onClick={onConfirm} disabled={!createSplitPieceNames(split.pieceBaseName, split.result.pieceCount)}>
+              <Check size={14} aria-hidden="true" /> Añadir {split.result.pieceCount} áreas
+            </Button>
+          </div>
+        </section>
+      )}
+
       <p className={`geometry-split-readiness${split.canPrepareSnapshot ? " geometry-split-readiness--ready" : ""}`} role="status">
-        {split.canPrepareSnapshot
+        {split.requestStatus === "calculating"
+          ? "Calculando…"
+          : split.requestStatus === "preview"
+            ? "Vista previa lista; las piezas aún no se han añadido."
+            : split.requestStatus === "no_split"
+              ? "No hay piezas nuevas que añadir."
+              : split.requestStatus === "error"
+                ? "El cálculo falló; revisa el mensaje y vuelve a intentarlo."
+                : split.canPrepareSnapshot
           ? "Entradas preparadas"
           : split.isDrawing
             ? "Termina o cancela el dibujo para preparar las entradas."

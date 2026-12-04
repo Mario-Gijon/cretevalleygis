@@ -6,7 +6,7 @@ import Polygon from "ol/geom/Polygon.js";
 import { getArea, getLength } from "ol/sphere.js";
 import { toLonLat } from "ol/proj.js";
 import type { ProjectionLike } from "ol/proj.js";
-import type { SurfaceGeometryType } from "@/lib/geometry-types";
+import type { SurfaceGeometryType } from "./geometry-types.ts";
 
 export type GeometryInfo =
   | { kind: "Point"; longitude: number; latitude: number }

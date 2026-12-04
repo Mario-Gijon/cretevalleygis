@@ -27,6 +27,7 @@ import Style from "ol/style/Style.js";
 import GeoJSON, { type GeoJSONLineString, type GeoJSONPoint } from "ol/format/GeoJSON.js";
 import { getGeometryInfo, getMeasurementResult, type GeometryInfo, type MeasurementResult } from "@/lib/geometry-metrics";
 import { isSurfaceGeometryType, type DrawingGeometryType, type GeoJSONDrawingGeometry, type GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
+import { insertPreparedSurfaceGeometryBatch, prepareSurfaceGeometryBatch, type SurfaceGeometryBatchItem } from "@/lib/geometry-split-batch";
 
 export type DrawingTool = "navigate" | "point" | "line" | "polygon" | "select" | "modify";
 export type MeasurementTool = "measure-distance" | "measure-area";
@@ -214,6 +215,7 @@ export function useDrawingTools() {
   const tracePausedRef = useRef(false);
   const nextIdRef = useRef(1);
   const countsRef = useRef<Record<DrawingGeometry, number>>({ Point: 0, LineString: 0, Polygon: 0, MultiPolygon: 0 });
+  const sourceBatchDepthRef = useRef(0);
 
   const refreshElements = useCallback(() => {
     setElements(
@@ -449,8 +451,12 @@ export function useDrawingTools() {
     select?.setActive(activeToolRef.current === "select");
     modify?.setActive(activeToolRef.current === "modify");
 
-    const updateSelection = () => refreshSelection();
+    const updateSelection = () => {
+      if (sourceBatchDepthRef.current > 0) return;
+      refreshSelection();
+    };
     const updateElements = () => {
+      if (sourceBatchDepthRef.current > 0) return;
       refreshElements();
       refreshSelection();
     };
@@ -624,6 +630,32 @@ export function useDrawingTools() {
     return id;
   }, [refreshElements, refreshSelection, source]);
 
+  const addSurfaceGeometriesFromGeoJSON = useCallback((items: SurfaceGeometryBatchItem[]): string[] | null => {
+    const projection = mapRef.current?.getView().getProjection();
+    if (!projection || measurementOnlyRef.current || !selectedFeaturesRef.current) return null;
+    const prepared = prepareSurfaceGeometryBatch(items, projection, nextIdRef.current);
+    if (!prepared) return null;
+
+    sourceBatchDepthRef.current += 1;
+    let ids: string[] | null;
+    try {
+      ids = insertPreparedSurfaceGeometryBatch(source, selectedFeaturesRef.current, prepared);
+    } finally {
+      sourceBatchDepthRef.current -= 1;
+    }
+    if (!ids) {
+      refreshElements();
+      refreshSelection();
+      return null;
+    }
+
+    prepared.geometryTypes.forEach((type) => { countsRef.current[type] += 1; });
+    nextIdRef.current = prepared.nextId;
+    refreshElements();
+    refreshSelection();
+    return ids;
+  }, [refreshElements, refreshSelection, source]);
+
   const clearWorkspace = useCallback(() => {
     const activeTool = activeToolRef.current;
     if (isDrawTool(activeTool)) drawInteractionsRef.current[activeTool]?.abortDrawing();
@@ -716,6 +748,7 @@ export function useDrawingTools() {
     deleteElement,
     renameElement,
     addSurfaceGeometryFromGeoJSON,
+    addSurfaceGeometriesFromGeoJSON,
     clearWorkspace,
     replaceElementsFromGeoJSON,
     replaceElementFromGeoJSON,
