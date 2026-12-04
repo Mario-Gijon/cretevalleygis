@@ -381,6 +381,112 @@ class ProjectsAPIIntegrationTests(unittest.TestCase):
         self.assertEqual(status, 200, buffered)
         self.assertEqual(buffered["result_status"], "success")
 
+    def test_surface_split_api_security_persistence_and_geometry_reuse(self) -> None:
+        source = {
+            "type": "Polygon",
+            "coordinates": [[[-3.71, 40.39], [-3.69, 40.39], [-3.69, 40.41], [-3.71, 40.41], [-3.71, 40.39]]],
+        }
+        cutter = {"type": "LineString", "coordinates": [[-3.70, 40.38], [-3.70, 40.42]]}
+        source_path, _, _ = self.create_geometry("split source", source)
+
+        status, _, result = http_request("POST", "/api/geometry/split", {"geometry": source, "cut_lines": [cutter]})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["operation"], "split")
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["source_geometry_type"], "Polygon")
+        self.assertEqual(result["source_component_count"], 1)
+        self.assertEqual(result["processing_crs"], "EPSG:3857")
+        self.assertEqual(result["piece_count"], 2)
+        self.assertEqual(result["total_vertex_count"], sum(piece["vertex_count"] for piece in result["pieces"]))
+        self.assertTrue(all(piece["geometry"]["type"] == "Polygon" for piece in result["pieces"]))
+
+        status, _, no_split = http_request(
+            "POST", "/api/geometry/split",
+            {"geometry": source, "cut_lines": [{"type": "LineString", "coordinates": [[5, 5], [6, 6]]}]},
+        )
+        self.assertEqual(status, 200, no_split)
+        self.assertEqual(no_split["result_status"], "no_split")
+        self.assertEqual(no_split["piece_count"], 0)
+        self.assertEqual(no_split["pieces"], [])
+        self.assertNotIn("geometry", no_split)
+
+        for invalid in (
+            {"geometry": source, "cut_lines": []},
+            {"geometry": source, "cut_lines": [cutter], "extra": "forbidden"},
+            {"geometry": source, "cut_lines": [{"type": "LineString", "coordinates": [["private data", 2], [3, 4]]}]},
+            {"geometry": {"type": "Point", "coordinates": [0, 0]}, "cut_lines": [cutter]},
+            {"geometry": source, "cut_lines": [cutter] * 21},
+        ):
+            status, _, error = http_request("POST", "/api/geometry/split", invalid)
+            self.assertEqual(status, 422, error)
+            self.assertNotIn("private data", json.dumps(error))
+
+        status, _, unauthenticated = http_request(
+            "POST", "/api/geometry/split", {"geometry": source, "cut_lines": [cutter]}, headers={"Cookie": ""}
+        )
+        self.assertEqual(status, 401, unauthenticated)
+        status, _, wrong_origin = http_request(
+            "POST", "/api/geometry/split", {"geometry": source, "cut_lines": [cutter]},
+            headers={"Origin": "https://invalid.example"},
+        )
+        self.assertEqual(status, 403, wrong_origin)
+        status, _, too_large = http_request(
+            "POST", "/api/geometry/split",
+            headers={"Content-Type": "application/json", "Content-Length": str(8 * 1024 * 1024 + 1)},
+        )
+        self.assertEqual(status, 413, too_large)
+
+        piece_paths = []
+        for index, piece in enumerate(result["pieces"], start=1):
+            path, _, saved = self.create_geometry(f"split piece {index}", piece["geometry"])
+            piece_paths.append(path)
+            status, _, reloaded = http_request("GET", path)
+            self.assertEqual(status, 200, reloaded)
+            self.assertEqual(reloaded["geometry"], saved["geometry"])
+
+        status, _, reloaded_source = http_request("GET", source_path)
+        self.assertEqual(status, 200, reloaded_source)
+        self.assertEqual(reloaded_source["geometry"], source)
+        status, _, reloaded_pieces = http_request("POST", "/api/geometry/overlay/multiple", {
+            "operation": "union",
+            "geometries": [http_request("GET", path)[2]["geometry"] for path in piece_paths],
+        })
+        self.assertEqual(status, 200, reloaded_pieces)
+        self.assertEqual(reloaded_pieces["result_status"], "success")
+        for operation, first, second in (
+            ("difference", source, reloaded_pieces["geometry"]),
+            ("difference", reloaded_pieces["geometry"], source),
+        ):
+            status, _, reconstruction = http_request(
+                "POST", "/api/geometry/overlay", {"operation": operation, "geometry_a": first, "geometry_b": second}
+            )
+            self.assertEqual(status, 200, reconstruction)
+            self.assertEqual(reconstruction["result_status"], "empty")
+
+        piece_geometries = [http_request("GET", path)[2]["geometry"] for path in piece_paths]
+        status, _, reused = http_request("POST", "/api/geometry/convex-hull", {"geometries": piece_geometries})
+        self.assertEqual(status, 200, reused)
+        self.assertEqual(reused["result_status"], "success")
+        status, _, reused = http_request("POST", "/api/geometry/buffer", {
+            "geometry": piece_geometries[0], "distance_m": 10,
+        })
+        self.assertEqual(status, 200, reused)
+        self.assertEqual(reused["result_status"], "success")
+        status, _, reused = http_request("POST", "/api/geometry/simplify", {
+            "geometry": piece_geometries[0], "tolerance_m": 1,
+        })
+        self.assertEqual(status, 200, reused)
+        self.assertEqual(reused["result_status"], "success")
+
+    def test_surface_split_openapi_contract(self) -> None:
+        status, _, schema = http_request("GET", "/openapi.json")
+        self.assertEqual(status, 200)
+        self.assertIn("/api/geometry/split", schema["paths"])
+        request_schema = schema["components"]["schemas"]["GeometrySplitRequest"]
+        self.assertFalse(request_schema["additionalProperties"])
+        self.assertEqual(request_schema["properties"]["cut_lines"]["minItems"], 1)
+        self.assertEqual(request_schema["properties"]["cut_lines"]["maxItems"], 20)
+
     def test_single_component_multipolygon_simplification_contract_and_reuse(self) -> None:
         outer = [
             [12.0 + 0.1 * math.cos(2 * math.pi * index / 120), 48.0 + 0.1 * math.sin(2 * math.pi * index / 120)]

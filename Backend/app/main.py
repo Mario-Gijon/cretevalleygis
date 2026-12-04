@@ -59,6 +59,7 @@ from app.terrain_model import (
 )
 from app.geometry_operations import (
     MAX_BUFFER_DISTANCE_M,
+    MAX_SPLIT_CUT_GEOMETRIES,
     MAX_SIMPLIFY_TOLERANCE_M,
     GeometryEngineUnavailable,
     GeometryOperationError,
@@ -66,6 +67,7 @@ from app.geometry_operations import (
     create_convex_hull,
     create_multiple_overlay,
     create_overlay,
+    create_surface_split,
     create_topology_preserving_simplification,
 )
 from app.place_search import PlaceSearchUnavailable, SOURCE_LABEL as PLACE_SEARCH_SOURCE, search_places
@@ -180,6 +182,33 @@ class GeometrySimplifyRequest(BaseModel):
         if not math.isfinite(value):
             raise ValueError("tolerance_m must be a finite positive number")
         return value
+
+
+class GeometrySplitRequest(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+        strict=True,
+        allow_inf_nan=False,
+        json_schema_extra={
+            "examples": [{
+                "geometry": {
+                    "type": "Polygon",
+                    "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
+                },
+                "cut_lines": [{
+                    "type": "LineString",
+                    "coordinates": [[0.5, -0.1], [0.5, 1.1]],
+                }],
+            }],
+        },
+    )
+
+    geometry: dict[str, Any] = Field(description="GeoJSON WGS84 Polygon o MultiPolygon que se dividirá.")
+    cut_lines: list[dict[str, Any]] = Field(
+        min_length=1,
+        max_length=MAX_SPLIT_CUT_GEOMETRIES,
+        description="Entre 1 y 20 geometrías LineString/MultiLineString; máximo 20 líneas internas.",
+    )
 
 
 class TerrainModelPoint(BaseModel):
@@ -475,6 +504,7 @@ jobs: dict[str, TerrainJob] = {}
 user_terrain_jobs: OrderedDict[str, TerrainJob] = OrderedDict()
 analysis_jobs: dict[str, TerrainAnalysisJob] = {}
 jobs_lock = threading.Lock()
+geometry_split_lock = threading.Lock()
 analysis_manifest_locks_guard = threading.Lock()
 analysis_manifest_locks: dict[str, threading.RLock] = {}
 terrain_model_lock = threading.Lock()
@@ -600,6 +630,7 @@ async def request_validation_handler(request: Request, error: RequestValidationE
         "/api/geometry/overlay/multiple",
         "/api/geometry/convex-hull",
         "/api/geometry/simplify",
+        "/api/geometry/split",
     }:
         # Do not echo submitted geometry fragments or parser internals.
         if request.url.path in {"/api/analysis/jobs", "/api/terrain/jobs"}:
@@ -1865,6 +1896,39 @@ def create_geometry_simplify_endpoint(request: GeometrySimplifyRequest) -> dict[
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(error),
         ) from error
+
+
+@app.post(
+    "/api/geometry/split",
+    summary="Divide una superficie mediante líneas de corte",
+    description=(
+        "Divide una geometría Polygon o MultiPolygon WGS84 mediante hasta 20 líneas LineString o "
+        "MultiLineString. El cálculo local OGR/GEOS usa EPSG:3857 y devuelve cada pieza como Polygon "
+        "independiente. La operación no persiste resultados; si no se produce una división, devuelve "
+        "result_status=no_split y una lista de piezas vacía."
+    ),
+)
+def create_geometry_split_endpoint(request: GeometrySplitRequest) -> dict[str, Any]:
+    if not geometry_split_lock.acquire(blocking=False):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="La operación de división está temporalmente ocupada.",
+        )
+    try:
+        return create_surface_split(request.geometry, request.cut_lines)
+    except GeometryEngineUnavailable as error:
+        logger.error("The local geometry engine is unavailable: %s", error)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="El motor geométrico no está disponible en este momento.",
+        ) from error
+    except GeometryOperationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+    finally:
+        geometry_split_lock.release()
 
 
 @app.post("/api/terrain/jobs")

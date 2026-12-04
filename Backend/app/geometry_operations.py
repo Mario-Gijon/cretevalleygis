@@ -32,11 +32,22 @@ MAX_CONVEX_HULL_RESULT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
 MAX_SIMPLIFY_TOLERANCE_M = 50_000.0
 MAX_SIMPLIFY_INPUT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
 MAX_SIMPLIFY_RESULT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
+MAX_SPLIT_CUT_GEOMETRIES = 20
+MAX_SPLIT_CUT_LINES = 20
+MAX_SPLIT_CUT_VERTICES = 10_000
+MAX_SPLIT_INTERMEDIATE_VERTICES = 100_000
+MAX_SPLIT_RESULT_PIECES = 100
+MAX_SPLIT_RESULT_VERTICES = MAX_PERSISTED_GEOMETRY_VERTICES
+MAX_SPLIT_RESULT_JSON_BYTES = MAX_PERSISTED_GEOMETRY_JSON_BYTES
 BUFFER_QUADRANT_SEGMENTS = 32
 MIN_BUFFER_SUPPORTED_LATITUDE = -80.0
 MAX_BUFFER_SUPPORTED_LATITUDE = 84.0
 MAX_WEB_MERCATOR_LATITUDE = 85.0511287798066
 OVERLAY_PROCESSING_CRS = "EPSG:3857"
+SPLIT_AREA_RELATIVE_TOLERANCE = 1e-12
+SPLIT_AREA_ABSOLUTE_TOLERANCE_M2 = 1e-12
+SPLIT_AREA_MAX_TOLERANCE_M2 = 1e-3
+SPLIT_LINEAR_TOLERANCE_M = 1e-6
 
 ogr.UseExceptions()
 
@@ -442,6 +453,545 @@ def _project_overlay_inputs(
                 "no se alteraron los originales."
             )
     return projected, overlay_reference
+
+
+def _split_cut_line_members(geometry: ogr.Geometry) -> list[ogr.Geometry]:
+    """Return owned, 2D LineString copies from an allowed cutter geometry."""
+    geometry_name = geometry.GetGeometryName().upper()
+    if geometry_name == "LINESTRING":
+        return [geometry.Clone()]
+    if geometry_name not in {"MULTILINESTRING", "GEOMETRYCOLLECTION"}:
+        return []
+
+    lines: list[ogr.Geometry] = []
+    for index in range(geometry.GetGeometryCount()):
+        lines.extend(_split_cut_line_members(geometry.GetGeometryRef(index)))
+    return lines
+
+
+def _split_validate_cutter(
+    cutter_json: dict[str, Any],
+    index: int,
+    remaining_line_budget: int,
+) -> tuple[list[ogr.Geometry], int]:
+    label = f"cut_lines[{index}]"
+    if not isinstance(cutter_json, dict) or set(cutter_json) != {"type", "coordinates"}:
+        raise GeometryOperationError(f"{label} debe ser una geometría GeoJSON LineString o MultiLineString estricta.")
+    geometry_type = cutter_json.get("type")
+    if not isinstance(geometry_type, str) or geometry_type not in {"LineString", "MultiLineString"}:
+        raise GeometryOperationError(f"{label} debe ser LineString o MultiLineString.")
+
+    try:
+        encoded = json.dumps(cutter_json, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as error:
+        raise GeometryOperationError(f"{label} no contiene GeoJSON válido.") from error
+    if len(encoded) > MAX_PERSISTED_GEOMETRY_JSON_BYTES:
+        raise GeometryOperationError(
+            f"Complejidad excesiva: {label} supera el límite individual de "
+            f"{MAX_PERSISTED_GEOMETRY_JSON_BYTES // (1024 * 1024)} MiB."
+        )
+
+    coordinates = cutter_json.get("coordinates")
+    raw_lines = [coordinates] if geometry_type == "LineString" else coordinates
+    if not isinstance(raw_lines, list) or not raw_lines:
+        raise GeometryOperationError(f"{label} debe contener al menos una línea.")
+    if len(raw_lines) > remaining_line_budget:
+        raise GeometryOperationError(
+            f"La división admite como máximo {MAX_SPLIT_CUT_LINES} líneas de corte, contando los componentes internos."
+        )
+
+    vertex_count = 0
+    for line_index, line_coordinates in enumerate(raw_lines):
+        line_label = f"{label}[{line_index}]" if geometry_type == "MultiLineString" else label
+        try:
+            validate_geojson_geometry({"type": "LineString", "coordinates": line_coordinates})
+        except GeoJSONValidationError as error:
+            raise GeometryOperationError(f"{line_label}: línea de corte inválida ({error}).") from error
+        if len({(position[0], position[1]) for position in line_coordinates}) < 2:
+            raise GeometryOperationError(f"{line_label} debe contener al menos dos posiciones distintas.")
+        vertex_count += len(line_coordinates)
+        if vertex_count > MAX_SPLIT_CUT_VERTICES:
+            raise GeometryOperationError(
+                "Complejidad excesiva: las líneas de corte superan el límite conjunto de "
+                f"{MAX_SPLIT_CUT_VERTICES:,} vértices."
+            )
+
+    try:
+        geometry = ogr.CreateGeometryFromJson(json.dumps(cutter_json, ensure_ascii=False, allow_nan=False))
+    except (TypeError, ValueError, RuntimeError) as error:
+        raise GeometryOperationError(f"{label} no se pudo leer como GeoJSON.") from error
+    if geometry is None or geometry.IsEmpty():
+        raise GeometryOperationError(f"{label} está vacía o no se puede leer.")
+    geometry.AssignSpatialReference(_wgs84_spatial_reference())
+    try:
+        _validate_no_antimeridian_crossing(geometry)
+    except GeometryOperationError as error:
+        raise GeometryOperationError(f"{label}: {error}") from error
+
+    min_x, max_x, min_y, max_y = geometry.GetEnvelope()
+    if not all(math.isfinite(value) for value in (min_x, max_x, min_y, max_y)):
+        raise GeometryOperationError(f"{label} contiene coordenadas no finitas.")
+    if min_y <= -MAX_WEB_MERCATOR_LATITUDE or max_y >= MAX_WEB_MERCATOR_LATITUDE:
+        raise GeometryOperationError(
+            f"Región geográfica no compatible: {label} alcanza latitudes fuera del dominio EPSG:3857."
+        )
+
+    lines = _split_cut_line_members(geometry)
+    if not lines:
+        raise GeometryOperationError(f"{label} no contiene líneas de corte utilizables.")
+    return lines, vertex_count
+
+
+def _split_linear_members(geometry: ogr.Geometry) -> list[ogr.Geometry]:
+    """Extract owned line components, ignoring point-only overlay contacts."""
+    geometry_name = geometry.GetGeometryName().upper()
+    if geometry_name == "LINESTRING":
+        return [geometry.Clone()]
+    if geometry_name in {"MULTILINESTRING", "GEOMETRYCOLLECTION"}:
+        lines: list[ogr.Geometry] = []
+        for index in range(geometry.GetGeometryCount()):
+            lines.extend(_split_linear_members(geometry.GetGeometryRef(index)))
+        return lines
+    return []
+
+
+def _split_polygon_members(geometry: ogr.Geometry) -> tuple[list[ogr.Geometry], int]:
+    """Extract owned Polygon faces and count any unexpected non-polygon members."""
+    geometry_name = geometry.GetGeometryName().upper()
+    if geometry_name == "POLYGON":
+        return [geometry.Clone()], 0
+    if geometry_name in {"MULTIPOLYGON", "GEOMETRYCOLLECTION"}:
+        if geometry_name == "MULTIPOLYGON" and geometry.GetGeometryCount() > MAX_SPLIT_RESULT_PIECES:
+            raise GeometryOperationError(
+                f"Complejidad excesiva: Polygonize produjo más de {MAX_SPLIT_RESULT_PIECES} caras candidatas."
+            )
+        polygons: list[ogr.Geometry] = []
+        non_polygon_count = 0
+        for index in range(geometry.GetGeometryCount()):
+            child_polygons, child_non_polygons = _split_polygon_members(geometry.GetGeometryRef(index))
+            polygons.extend(child_polygons)
+            non_polygon_count += child_non_polygons
+            if len(polygons) > MAX_SPLIT_RESULT_PIECES:
+                raise GeometryOperationError(
+                    f"Complejidad excesiva: Polygonize produjo más de {MAX_SPLIT_RESULT_PIECES} caras candidatas."
+                )
+        return polygons, non_polygon_count
+    return [], 1
+
+
+def _check_split_intermediate(geometry: ogr.Geometry, label: str) -> None:
+    vertex_count = _count_vertices(geometry)
+    if vertex_count > MAX_SPLIT_INTERMEDIATE_VERTICES:
+        raise GeometryOperationError(
+            f"Complejidad excesiva: {label} supera el límite de "
+            f"{MAX_SPLIT_INTERMEDIATE_VERTICES:,} vértices intermedios."
+        )
+
+
+def _split_area_tolerance(source_area: float) -> float:
+    return min(
+        SPLIT_AREA_MAX_TOLERANCE_M2,
+        max(SPLIT_AREA_ABSOLUTE_TOLERANCE_M2, source_area * SPLIT_AREA_RELATIVE_TOLERANCE),
+    )
+
+
+def _union_split_pieces(pieces: list[ogr.Geometry]) -> ogr.Geometry:
+    if not pieces:
+        raise GeometryOperationError("La división no produjo caras poligonales.")
+    merged = pieces[0].Clone()
+    for piece in pieces[1:]:
+        try:
+            next_merged = merged.Union(piece)
+        except RuntimeError as error:
+            _raise_geos_operation_error(error, "GEOS no pudo comprobar la unión de las piezas.")
+        if next_merged is None:
+            raise GeometryEngineUnavailable("GEOS no devolvió la unión de las piezas.")
+        _check_split_intermediate(next_merged, "la unión de validación")
+        merged = next_merged
+    return merged
+
+
+def _split_has_overlapping_interiors(pieces: list[ogr.Geometry], area_tolerance: float) -> bool:
+    """Confirm an area-sum overlap estimate against actual pairwise intersections."""
+    envelopes = [(piece.GetEnvelope(), piece) for piece in pieces]
+    envelopes.sort(key=lambda item: item[0][0])
+    confirmed_overlap_area = 0.0
+    for index, (first_envelope, first_piece) in enumerate(envelopes):
+        for second_envelope, second_piece in envelopes[index + 1 :]:
+            if second_envelope[0] >= first_envelope[1]:
+                break
+            if second_envelope[2] >= first_envelope[3] or second_envelope[3] <= first_envelope[2]:
+                continue
+            try:
+                intersection = first_piece.Intersection(second_piece)
+            except RuntimeError as error:
+                _raise_geos_operation_error(error, "GEOS no pudo comprobar el solapamiento entre piezas.")
+            if intersection is None:
+                raise GeometryEngineUnavailable("GEOS no devolvió la intersección entre piezas.")
+            _check_split_intermediate(intersection, "la comprobación de solapamiento entre piezas")
+            intersection_area = intersection.GetArea()
+            if not math.isfinite(intersection_area) or intersection_area < 0.0:
+                raise GeometryOperationError("La comprobación de solapamiento produjo una superficie no válida.")
+            confirmed_overlap_area = math.fsum((confirmed_overlap_area, intersection_area))
+            if confirmed_overlap_area > area_tolerance:
+                return True
+    return False
+
+
+def _validate_split_partition(
+    source: ogr.Geometry,
+    pieces: list[ogr.Geometry],
+    *,
+    label: str,
+) -> tuple[ogr.Geometry, float]:
+    if not pieces:
+        raise GeometryOperationError(f"{label}: la partición no contiene piezas.")
+    if len(pieces) > MAX_SPLIT_RESULT_PIECES:
+        raise GeometryOperationError(
+            f"Complejidad excesiva: la división supera el límite de {MAX_SPLIT_RESULT_PIECES} piezas."
+        )
+
+    total_area = 0.0
+    for piece in pieces:
+        if piece.GetGeometryName().upper() != "POLYGON" or piece.IsEmpty() or not piece.IsValid():
+            raise GeometryOperationError(f"{label}: una pieza no es un Polygon válido y no vacío.")
+        area = piece.GetArea()
+        if not math.isfinite(area) or area <= 0.0:
+            raise GeometryOperationError(f"{label}: una pieza no tiene superficie positiva y finita.")
+        total_area += area
+    if not math.isfinite(total_area):
+        raise GeometryOperationError(f"{label}: la superficie agregada no es finita.")
+
+    merged = _union_split_pieces(pieces)
+    if merged.IsEmpty() or merged.GetGeometryName().upper() not in {"POLYGON", "MULTIPOLYGON"} or not merged.IsValid():
+        raise GeometryOperationError(f"{label}: la unión de las piezas no es una superficie válida.")
+
+    try:
+        missing = source.Difference(merged)
+    except RuntimeError as error:
+        _raise_geos_operation_error(error, f"{label}: GEOS no pudo comprobar la cobertura de la superficie fuente.")
+    if missing is None:
+        raise GeometryEngineUnavailable("GEOS no devolvió la diferencia de cobertura de la superficie fuente.")
+    _check_split_intermediate(missing, f"la comprobación de pérdida en {label}")
+
+    try:
+        added = merged.Difference(source)
+    except RuntimeError as error:
+        _raise_geos_operation_error(error, f"{label}: GEOS no pudo comprobar la expansión de la superficie.")
+    if added is None:
+        raise GeometryEngineUnavailable("GEOS no devolvió la diferencia de expansión de la superficie.")
+    _check_split_intermediate(added, f"la comprobación de expansión en {label}")
+
+    try:
+        symmetric_difference = source.SymDifference(merged)
+    except RuntimeError as error:
+        _raise_geos_operation_error(error, f"{label}: GEOS no pudo calcular la diferencia simétrica.")
+    if symmetric_difference is None:
+        raise GeometryEngineUnavailable("GEOS no devolvió la diferencia simétrica de conservación.")
+    _check_split_intermediate(symmetric_difference, f"la comprobación de diferencia simétrica en {label}")
+
+    area_tolerance = _split_area_tolerance(source.GetArea())
+    missing_area = missing.GetArea()
+    added_area = added.GetArea()
+    symmetric_area = symmetric_difference.GetArea()
+    # Dense-ring area accumulation can yield a small negative sum-minus-union residual.
+    overlap_area = total_area - merged.GetArea()
+    source_envelope = source.GetEnvelope()
+    merged_envelope = merged.GetEnvelope()
+    envelope_offset = max(abs(first - second) for first, second in zip(source_envelope, merged_envelope, strict=True))
+    if not all(math.isfinite(value) for value in (missing_area, added_area, symmetric_area, overlap_area, envelope_offset)):
+        raise GeometryOperationError(f"{label}: una comprobación de conservación produjo valores no finitos.")
+    overlap_exceeds_tolerance = overlap_area > area_tolerance and _split_has_overlapping_interiors(
+        pieces, area_tolerance
+    )
+    if (
+        missing_area > area_tolerance
+        or added_area > area_tolerance
+        or symmetric_area > area_tolerance
+        or overlap_exceeds_tolerance
+        or envelope_offset > SPLIT_LINEAR_TOLERANCE_M
+    ):
+        raise GeometryOperationError(
+            f"{label}: las piezas pierden, añaden o solapan superficie fuera de la tolerancia numérica permitida."
+        )
+    return merged, area_tolerance
+
+
+def _split_piece_sort_key(piece: ogr.Geometry) -> tuple[Any, ...]:
+    min_x, max_x, min_y, max_y = piece.GetEnvelope()
+    return (
+        min_y,
+        min_x,
+        max_y,
+        max_x,
+        piece.GetArea(),
+        bytes(piece.ExportToWkb(ogr.wkbNDR)),
+    )
+
+
+def _serialize_split_piece(
+    piece_projected: ogr.Geometry,
+    overlay_reference: osr.SpatialReference,
+) -> tuple[dict[str, Any], ogr.Geometry, int]:
+    try:
+        to_wgs84 = osr.CoordinateTransformation(overlay_reference, _wgs84_spatial_reference())
+        result_wgs84 = piece_projected.Clone()
+        result_wgs84.Transform(to_wgs84)
+    except (RuntimeError, ValueError) as error:
+        raise GeometryOperationError("No se pudo transformar una pieza de división a WGS84.") from error
+    if result_wgs84.GetGeometryName().upper() != "POLYGON":
+        raise GeometryOperationError("La división produjo una salida que no es Polygon.")
+    _validate_output_geometry(result_wgs84, "La división")
+    try:
+        geometry_json = json.loads(result_wgs84.ExportToJson())
+        validate_geojson_geometry(geometry_json)
+        serialized_projected = ogr.CreateGeometryFromJson(json.dumps(geometry_json, ensure_ascii=False, allow_nan=False))
+        if serialized_projected is None:
+            raise GeometryOperationError("No se pudo volver a leer una pieza serializada.")
+        serialized_projected.AssignSpatialReference(_wgs84_spatial_reference())
+        serialized_projected.Transform(osr.CoordinateTransformation(_wgs84_spatial_reference(), overlay_reference))
+    except GeoJSONValidationError as error:
+        if "vertex limit" in str(error):
+            raise GeometryOperationError(
+                f"Complejidad excesiva: una pieza supera el límite de {MAX_SPLIT_RESULT_VERTICES:,} vértices."
+            ) from error
+        if "size limit" in str(error):
+            raise GeometryOperationError(
+                "Complejidad excesiva: una pieza supera el límite de persistencia de "
+                f"{MAX_PERSISTED_GEOMETRY_JSON_BYTES // (1024 * 1024)} MiB."
+            ) from error
+        raise GeometryOperationError(f"La pieza serializada no cumple el contrato GeoJSON ({error}).") from error
+    except (TypeError, ValueError, RuntimeError) as error:
+        if isinstance(error, GeometryOperationError):
+            raise
+        raise GeometryOperationError("No se pudo serializar una pieza de la división.") from error
+    if serialized_projected.GetGeometryName().upper() != "POLYGON" or not serialized_projected.IsValid():
+        raise GeometryOperationError("La pieza serializada no es un Polygon válido en EPSG:3857.")
+    return geometry_json, serialized_projected, _count_vertices(serialized_projected)
+
+
+def create_surface_split(
+    source_json: dict[str, Any],
+    cut_lines_json: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Partition one Polygon/MultiPolygon into bounded independent Polygon faces."""
+    if not isinstance(cut_lines_json, list) or not 1 <= len(cut_lines_json) <= MAX_SPLIT_CUT_GEOMETRIES:
+        raise GeometryOperationError(
+            f"La división requiere entre 1 y {MAX_SPLIT_CUT_GEOMETRIES} geometrías de corte."
+        )
+
+    # Validate structure and budgets before spending time in GEOS topology checks.
+    source_wgs84, _ = _load_and_validate_geometry(source_json, validate_topology=False)
+    source_type = source_wgs84.GetGeometryName().upper()
+    if source_type not in {"POLYGON", "MULTIPOLYGON"}:
+        raise GeometryOperationError("La geometría de origen debe ser Polygon o MultiPolygon.")
+    source_component_count = 1 if source_type == "POLYGON" else source_wgs84.GetGeometryCount()
+    if source_component_count < 1:
+        raise GeometryOperationError("La superficie de origen no contiene componentes poligonales.")
+
+    cutter_lines_wgs84: list[ogr.Geometry] = []
+    cutter_vertices = 0
+    for index, cutter_json in enumerate(cut_lines_json):
+        if len(cut_lines_json) > MAX_SPLIT_CUT_LINES:
+            raise GeometryOperationError(
+                f"La división admite como máximo {MAX_SPLIT_CUT_LINES} líneas de corte, contando los componentes internos."
+            )
+        lines, input_vertices = _split_validate_cutter(
+            cutter_json,
+            index,
+            MAX_SPLIT_CUT_LINES - len(cutter_lines_wgs84),
+        )
+        cutter_lines_wgs84.extend(lines)
+        cutter_vertices += input_vertices
+        if len(cutter_lines_wgs84) > MAX_SPLIT_CUT_LINES:
+            raise GeometryOperationError(
+                f"La división admite como máximo {MAX_SPLIT_CUT_LINES} líneas de corte, contando los componentes internos."
+            )
+        if cutter_vertices > MAX_SPLIT_CUT_VERTICES:
+            raise GeometryOperationError(
+                "Complejidad excesiva: las líneas de corte superan el límite conjunto de "
+                f"{MAX_SPLIT_CUT_VERTICES:,} vértices."
+            )
+
+    if not source_wgs84.IsValid():
+        raise GeometryOperationError("Geometría inválida: la topología de la superficie no es válida en WGS84.")
+
+    projected_source, overlay_reference = _project_overlay_inputs([source_wgs84])
+    source_projected = projected_source[0]
+    try:
+        to_overlay_crs = osr.CoordinateTransformation(_wgs84_spatial_reference(), overlay_reference)
+        cutter_lines_projected = [line.Clone() for line in cutter_lines_wgs84]
+        for line in cutter_lines_projected:
+            line.Transform(to_overlay_crs)
+    except (RuntimeError, ValueError) as error:
+        raise GeometryOperationError("No se pudieron proyectar las líneas de corte a EPSG:3857.") from error
+    source_snapshot = bytes(source_projected.ExportToWkb(ogr.wkbNDR))
+    for line_index, cutter in enumerate(cutter_lines_projected):
+        min_x, max_x, min_y, max_y = cutter.GetEnvelope()
+        if (
+            cutter.GetGeometryName().upper() != "LINESTRING"
+            or not math.isfinite(cutter.Length())
+            or cutter.Length() <= 0.0
+            or not all(math.isfinite(value) for value in (min_x, max_x, min_y, max_y))
+        ):
+            raise GeometryOperationError(f"cut_lines: la línea {line_index + 1} tiene longitud proyectada nula o inválida.")
+
+    try:
+        boundary = source_projected.Boundary()
+    except RuntimeError as error:
+        _raise_geos_operation_error(error, "GEOS no pudo obtener todos los anillos del límite de la superficie.")
+    if boundary is None or boundary.IsEmpty():
+        raise GeometryOperationError("No se pudo obtener el límite poligonal de la superficie.")
+
+    linework = ogr.Geometry(ogr.wkbMultiLineString)
+    linework.AssignSpatialReference(overlay_reference)
+    for boundary_line in _split_linear_members(boundary):
+        if linework.AddGeometry(boundary_line) != ogr.OGRERR_NONE:
+            raise GeometryOperationError("No se pudieron incorporar todos los anillos al linework de la división.")
+    linear_cut_count = 0
+    clipped_vertices = 0
+    for cutter in cutter_lines_projected:
+        try:
+            clipped = source_projected.Intersection(cutter)
+        except RuntimeError as error:
+            _raise_geos_operation_error(error, "GEOS no pudo recortar una línea de corte a la superficie.")
+        if clipped is None:
+            raise GeometryEngineUnavailable("GEOS no devolvió la intersección de una línea de corte.")
+        _check_split_intermediate(clipped, "la intersección de una línea con la superficie")
+        clipped_vertices += _count_vertices(clipped)
+        if clipped_vertices > MAX_SPLIT_INTERMEDIATE_VERTICES:
+            raise GeometryOperationError(
+                f"Complejidad excesiva: las intersecciones de cortes superan el límite conjunto de "
+                f"{MAX_SPLIT_INTERMEDIATE_VERTICES:,} vértices intermedios."
+            )
+        for clipped_line in _split_linear_members(clipped):
+            if not math.isfinite(clipped_line.Length()):
+                raise GeometryOperationError("La intersección de una línea produjo longitud no finita.")
+            if clipped_line.Length() <= 0.0:
+                continue
+            linear_cut_count += 1
+        # Node the original line against the original boundary below. Reusing the
+        # separately clipped endpoints can leave sub-nanometre gaps after GEOS
+        # computes the two overlay intersections independently.
+        if linework.AddGeometry(cutter) != ogr.OGRERR_NONE:
+            raise GeometryOperationError("No se pudo incorporar una línea de corte al linework de la división.")
+    _check_split_intermediate(linework, "el linework inicial")
+
+    if not hasattr(ogr.Geometry, "Union") or not hasattr(ogr.Geometry, "Polygonize"):
+        raise GeometryEngineUnavailable("OGR no dispone de las primitivas GEOS necesarias para dividir superficies.")
+    try:
+        noded_raw = linework.Union(linework)
+    except RuntimeError as error:
+        _raise_geos_operation_error(error, "GEOS no pudo nodificar y disolver el linework de la división.")
+    if noded_raw is None or noded_raw.IsEmpty():
+        raise GeometryEngineUnavailable("GEOS no devolvió linework nodificado para la división.")
+    _check_split_intermediate(noded_raw, "el linework nodificado")
+    noded_lines = _split_linear_members(noded_raw)
+    if not noded_lines:
+        raise GeometryOperationError("El noding no produjo líneas para polygonizar.")
+    noded = ogr.Geometry(ogr.wkbMultiLineString)
+    noded.AssignSpatialReference(overlay_reference)
+    for noded_line in noded_lines:
+        if noded.AddGeometry(noded_line) != ogr.OGRERR_NONE:
+            raise GeometryOperationError("No se pudo reunir la red nodificada de la división.")
+    _check_split_intermediate(noded, "el linework nodificado")
+
+    try:
+        polygonized = noded.Polygonize()
+    except RuntimeError as error:
+        _raise_geos_operation_error(error, "GEOS no pudo polygonizar la red de cortes.")
+    if polygonized is None or polygonized.IsEmpty():
+        raise GeometryOperationError("Polygonize no produjo caras a partir del límite y las líneas de corte.")
+    if polygonized.GetGeometryName().upper() not in {"POLYGON", "MULTIPOLYGON", "GEOMETRYCOLLECTION"}:
+        raise GeometryOperationError("Polygonize devolvió un tipo incompatible con una división de superficies.")
+    _check_split_intermediate(polygonized, "las caras candidatas de Polygonize")
+    candidate_faces, unexpected_face_count = _split_polygon_members(polygonized)
+    if unexpected_face_count:
+        raise GeometryOperationError("Polygonize devolvió componentes que no son superficies y no pueden descartarse.")
+    if len(candidate_faces) > MAX_SPLIT_RESULT_PIECES:
+        raise GeometryOperationError(
+            f"Complejidad excesiva: Polygonize produjo más de {MAX_SPLIT_RESULT_PIECES} caras candidatas."
+        )
+    kept_pieces: list[ogr.Geometry] = []
+    try:
+        for face in candidate_faces:
+            if face.IsEmpty() or face.GetGeometryName().upper() != "POLYGON":
+                raise GeometryOperationError("Polygonize produjo una cara vacía o incompatible.")
+            representative_point = face.PointOnSurface()
+            if representative_point is None or representative_point.IsEmpty():
+                raise GeometryOperationError("No se pudo localizar el interior de una cara polygonizada.")
+            if source_projected.Contains(representative_point):
+                kept_pieces.append(face)
+    except RuntimeError as error:
+        _raise_geos_operation_error(error, "GEOS no pudo filtrar las caras exteriores y los huecos.")
+    if not kept_pieces:
+        raise GeometryOperationError("No se pudieron recuperar caras dentro de la superficie fuente.")
+    if source_snapshot != bytes(source_projected.ExportToWkb(ogr.wkbNDR)):
+        raise GeometryOperationError("La operación alteró inesperadamente la superficie de origen.")
+
+    _validate_split_partition(source_projected, kept_pieces, label="La partición proyectada")
+    if len(kept_pieces) < source_component_count:
+        raise GeometryOperationError("La partición perdió componentes de la superficie original.")
+    if len(kept_pieces) == source_component_count:
+        warning = (
+            "Las líneas de corte no generan tramos lineales dentro de la superficie."
+            if linear_cut_count == 0
+            else "Las líneas de corte no producen una división efectiva de la superficie."
+        )
+        return {
+            "operation": "split",
+            "result_status": "no_split",
+            "source_geometry_type": "Polygon" if source_type == "POLYGON" else "MultiPolygon",
+            "source_component_count": source_component_count,
+            "processing_crs": OVERLAY_PROCESSING_CRS,
+            "piece_count": 0,
+            "total_vertex_count": 0,
+            "pieces": [],
+            "warnings": [warning],
+        }
+
+    kept_pieces.sort(key=_split_piece_sort_key)
+    response_pieces: list[dict[str, Any]] = []
+    serialized_pieces: list[ogr.Geometry] = []
+    total_output_vertices = 0
+    for piece_index, piece in enumerate(kept_pieces, start=1):
+        geometry_json, serialized_projected, vertex_count = _serialize_split_piece(piece, overlay_reference)
+        total_output_vertices += vertex_count
+        if total_output_vertices > MAX_SPLIT_RESULT_VERTICES:
+            raise GeometryOperationError(
+                f"Complejidad excesiva: las piezas superan el límite agregado de "
+                f"{MAX_SPLIT_RESULT_VERTICES:,} vértices."
+            )
+        serialized_pieces.append(serialized_projected)
+        response_pieces.append({
+            "piece_index": piece_index,
+            "geometry": geometry_json,
+            "result_geometry_type": "Polygon",
+            "vertex_count": vertex_count,
+        })
+
+    _validate_split_partition(source_projected, serialized_pieces, label="La partición serializada en WGS84")
+    response = {
+        "operation": "split",
+        "result_status": "success",
+        "source_geometry_type": "Polygon" if source_type == "POLYGON" else "MultiPolygon",
+        "source_component_count": source_component_count,
+        "processing_crs": OVERLAY_PROCESSING_CRS,
+        "piece_count": len(response_pieces),
+        "total_vertex_count": total_output_vertices,
+        "pieces": response_pieces,
+        "warnings": [],
+    }
+    try:
+        response_size = len(json.dumps(response, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8"))
+    except (TypeError, ValueError, RecursionError) as error:
+        raise GeometryOperationError("No se pudo serializar la respuesta de división.") from error
+    if response_size > MAX_SPLIT_RESULT_JSON_BYTES:
+        raise GeometryOperationError(
+            "Complejidad excesiva: la respuesta agregada de división supera el límite de "
+            f"{MAX_SPLIT_RESULT_JSON_BYTES // (1024 * 1024)} MiB."
+        )
+    return response
 
 
 def _raise_geos_operation_error(error: RuntimeError, fallback: str) -> None:

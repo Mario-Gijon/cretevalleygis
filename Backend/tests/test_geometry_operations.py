@@ -14,12 +14,19 @@ from app.geometry_operations import (
     MAX_BUFFER_DISTANCE_M,
     MAX_GEOMETRY_VERTICES,
     MAX_OVERLAY_INPUT_VERTICES,
+    MAX_SPLIT_CUT_LINES,
+    MAX_SPLIT_CUT_VERTICES,
+    MAX_SPLIT_INTERMEDIATE_VERTICES,
+    MAX_SPLIT_RESULT_JSON_BYTES,
+    MAX_SPLIT_RESULT_PIECES,
+    MAX_SPLIT_RESULT_VERTICES,
     MAX_SIMPLIFY_TOLERANCE_M,
     GeometryOperationError,
     create_buffer,
     create_convex_hull,
     create_multiple_overlay,
     create_overlay,
+    create_surface_split,
     create_topology_preserving_simplification,
 )
 from app.geojson_validation import GeoJSONValidationError, validate_geojson_geometry
@@ -106,6 +113,36 @@ class GeometryOperationTests(unittest.TestCase):
 
     def convex_hull(self, *geometries: dict) -> dict:
         return create_convex_hull(list(geometries))
+
+    def split(self, source: dict, *cuts: dict) -> dict:
+        return create_surface_split(source, list(cuts))
+
+    def assert_split_pieces_reconstruct(self, source: dict, result: dict, expected_count: int) -> None:
+        self.assertEqual(result["result_status"], "success")
+        self.assertEqual(result["piece_count"], expected_count)
+        self.assertEqual(len(result["pieces"]), expected_count)
+        pieces = []
+        for index, item in enumerate(result["pieces"], start=1):
+            self.assertEqual(item["piece_index"], index)
+            self.assertEqual(item["result_geometry_type"], "Polygon")
+            self.assertEqual(item["geometry"]["type"], "Polygon")
+            self.assertGreaterEqual(item["vertex_count"], 4)
+            piece = projected_geometry(item["geometry"], 3857)
+            self.assertTrue(piece.IsValid())
+            self.assertGreater(piece.GetArea(), 0)
+            pieces.append(piece)
+        merged = pieces[0].Clone()
+        summed_area = 0.0
+        for piece in pieces:
+            summed_area += piece.GetArea()
+        for piece in pieces[1:]:
+            merged = merged.Union(piece)
+        source_projected = projected_geometry(source, 3857)
+        difference = source_projected.SymDifference(merged)
+        self.assertLessEqual(difference.GetArea(), max(1e-3, source_projected.GetArea() * 1e-12))
+        self.assertLessEqual(summed_area - merged.GetArea(), max(1e-3, source_projected.GetArea() * 1e-12))
+        self.assertEqual(result["total_vertex_count"], sum(item["vertex_count"] for item in result["pieces"]))
+        self.assertEqual(result["source_component_count"], 1 if source["type"] == "Polygon" else len(source["coordinates"]))
 
     def assert_hull_contains(self, source: dict, result: dict) -> None:
         projected_source = projected_geometry(source, 3857)
@@ -905,6 +942,221 @@ class GeometryOperationTests(unittest.TestCase):
             create_buffer(crossing_input, 1000)
         with self.assertRaisesRegex(GeometryOperationError, "antimeridiano"):
             create_buffer({"type": "Point", "coordinates": [179.9, 10]}, 50_000)
+
+    def test_split_returns_deterministic_independent_polygons_for_basic_and_crossing_cuts(self) -> None:
+        source = rectangle(0, 0, 1, 1)
+        original = json.loads(json.dumps(source))
+        cases = (
+            ("vertical", (line((0.5, -0.1), (0.5, 1.1)),), 2),
+            ("horizontal", (line((-0.1, 0.5), (1.1, 0.5)),), 2),
+            ("diagonal", (line((-0.1, -0.1), (1.1, 1.1)),), 2),
+            ("partial boundary overlap", (line((-0.1, 0), (0.5, 0), (0.5, 1.1)),), 2),
+            ("self-crossing cutter", (line((-0.1, -0.1), (1.1, 1.1), (-0.1, 1.1), (1.1, -0.1)),), 4),
+            ("three pieces", (line((0.33, -0.1), (0.33, 1.1)), line((0.66, -0.1), (0.66, 1.1))), 3),
+            ("four crossed pieces", (line((0.5, -0.1), (0.5, 1.1)), line((-0.1, 0.5), (1.1, 0.5))), 4),
+        )
+        for label, cuts, expected_count in cases:
+            with self.subTest(case=label):
+                result = self.split(source, *cuts)
+                self.assert_split_pieces_reconstruct(source, result, expected_count)
+                self.assertEqual(source, original)
+                self.assertEqual(result, self.split(source, *cuts), "equivalent requests must keep a deterministic piece order")
+
+    def test_split_handles_closed_cuts_duplicates_and_multilinestring_equivalence(self) -> None:
+        source = rectangle(0, 0, 1, 1)
+        closed = line((0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75), (0.25, 0.25))
+        result = self.split(source, closed)
+        self.assert_split_pieces_reconstruct(source, result, 2)
+        self.assertEqual(sorted(len(item["geometry"]["coordinates"]) for item in result["pieces"]), [1, 2])
+
+        crossing = line((0.5, -0.1), (0.5, 1.1))
+        duplicate = self.split(source, crossing, crossing)
+        self.assert_split_pieces_reconstruct(source, duplicate, 2)
+        multiline = {"type": "MultiLineString", "coordinates": [crossing["coordinates"]]}
+        self.assertEqual(self.split(source, multiline), self.split(source, crossing))
+
+    def test_split_noding_keeps_cut_endpoints_connected_on_densified_polygon_boundaries(self) -> None:
+        for vertex_count, radius in ((1_000, 0.1), (10_000, 0.01), (25_000, 0.1), (45_000, 0.01)):
+            cutter = line((-3.7, 40.4 - 2 * radius), (-3.7, 40.4 + 2 * radius))
+            source = regular_polygon(vertex_count, center=(-3.7, 40.4), radius=radius)
+            with self.subTest(input_vertices=vertex_count):
+                result = self.split(source, cutter)
+                self.assert_split_pieces_reconstruct(source, result, 2)
+
+    def test_split_preserves_holes_and_splits_only_when_cut_network_closes_faces(self) -> None:
+        source = polygon(
+            [[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]],
+            [[1, 1], [1, 2], [2, 2], [2, 1], [1, 1]],
+            [[2.5, 1], [2.5, 1.5], [3, 1.5], [3, 1], [2.5, 1]],
+        )
+        hole_crossing = self.split(source, line((1.5, -1), (1.5, 5)))
+        self.assert_split_pieces_reconstruct(source, hole_crossing, 2)
+        self.assertEqual(
+            sorted(len(item["geometry"]["coordinates"]) - 1 for item in hole_crossing["pieces"]),
+            [0, 1],
+            "the original holes must remain unfilled when a cut reaches their boundary",
+        )
+
+        split = self.split(source, line((-1, 3.5), (5, 3.5)))
+        self.assert_split_pieces_reconstruct(source, split, 2)
+        hole_counts = sorted(len(item["geometry"]["coordinates"]) - 1 for item in split["pieces"])
+        self.assertEqual(hole_counts, [0, 2])
+
+    def test_split_returns_untouched_components_for_partial_multipolygon_partition(self) -> None:
+        source = multipolygon(rectangle(0, 0, 2, 2), rectangle(5, 0, 6, 1))
+        result = self.split(source, line((1, -1), (1, 3)))
+        self.assert_split_pieces_reconstruct(source, result, 3)
+        self.assertEqual(result["source_geometry_type"], "MultiPolygon")
+        untouched = rectangle(5, 0, 6, 1)
+        self.assertTrue(any(
+            projected_geometry(piece["geometry"], 3857).SymDifference(projected_geometry(untouched, 3857)).GetArea() < 1e-3
+            for piece in result["pieces"]
+        ))
+
+        unsplit = self.split(source, line((8, 0), (8, 2)))
+        self.assertEqual(unsplit["result_status"], "no_split")
+        self.assertEqual(unsplit["source_component_count"], 2)
+        self.assertEqual(unsplit["pieces"], [])
+
+    def test_split_reports_no_split_for_outside_tangent_boundary_and_open_interior_lines(self) -> None:
+        source = rectangle(0, 0, 1, 1)
+        lines = (
+            line((-2, 0.2), (-1, 0.8)),
+            line((-1, -1), (0, 0)),
+            line((0, 0), (1, 0)),
+            line((0.5, 0.5), (1, 0.5)),
+            line((0.2, 0.5), (0.8, 0.5)),
+        )
+        for cutter in lines:
+            with self.subTest(cutter=cutter):
+                result = self.split(source, cutter)
+                self.assertEqual(result["result_status"], "no_split")
+                self.assertEqual(result["piece_count"], 0)
+                self.assertEqual(result["total_vertex_count"], 0)
+                self.assertEqual(result["pieces"], [])
+
+    def test_split_keeps_small_narrow_parts_and_handles_national_and_high_mercator_extents(self) -> None:
+        cases = (
+            (rectangle(0, 0, 1e-6, 1e-6), line((1e-9, -1e-8), (1e-9, 2e-6))),
+            (rectangle(-10, 35, 18, 60), line((0, 34), (0, 61))),  # several UTM zones
+            (rectangle(-1, 84.9, 1, 85.0), line((0, 84.8), (0, 85.05))),
+        )
+        for source, cutter in cases:
+            with self.subTest(source_bounds=source["coordinates"][0][0]):
+                result = self.split(source, cutter)
+                self.assert_split_pieces_reconstruct(source, result, 2)
+
+        tiny_piece_source = rectangle(0, 0, 1e-6, 1e-6)
+        tiny_piece = self.split(tiny_piece_source, line((1e-10, -1e-8), (1e-10, 2e-6)))
+        self.assert_split_pieces_reconstruct(tiny_piece_source, tiny_piece, 2)
+        tiny_areas = sorted(projected_geometry(item["geometry"], 3857).GetArea() for item in tiny_piece["pieces"])
+        self.assertGreater(tiny_areas[0], 0)
+        self.assertLess(tiny_areas[0], 1e-3)
+
+    def test_split_validates_source_and_cut_structure_geography_and_cardinality(self) -> None:
+        source = rectangle(0, 0, 1, 1)
+        with self.assertRaisesRegex(GeometryOperationError, "Polygon o MultiPolygon"):
+            self.split(point(0, 0), line((0, 0), (1, 1)))
+        invalid_source = polygon([[0, 0], [1, 1], [0, 1], [1, 0], [0, 0]])
+        with self.assertRaisesRegex(GeometryOperationError, "topología"):
+            self.split(invalid_source, line((0.5, -1), (0.5, 2)))
+        for cutter in (
+            {"type": "Point", "coordinates": [0, 0]},
+            {"type": ["LineString"], "coordinates": [[0, 0], [1, 1]]},
+            {"type": "LineString", "coordinates": [[0, 0], [0, 0]]},
+            {"type": "LineString", "coordinates": [[0, 0]]},
+            {"type": "LineString", "coordinates": [[179, 0], [-179, 1]]},
+            {"type": "LineString", "coordinates": [[0, 85.1], [1, 85.1]]},
+            {"type": "LineString", "coordinates": [[0, 0, 1], [1, 1, 1]]},
+            {"type": "LineString", "coordinates": [[0, 0], [1, 1]], "private": "ignored"},
+        ):
+            with self.subTest(cutter_type=cutter.get("type")):
+                with self.assertRaises(GeometryOperationError):
+                    self.split(source, cutter)
+        for count in (0, 21):
+            with self.subTest(cutter_count=count):
+                with self.assertRaisesRegex(GeometryOperationError, "geometrías de corte"):
+                    create_surface_split(source, [line((0, 0), (1, 1))] * count)
+        twenty_internal_lines = {
+            "type": "MultiLineString",
+            "coordinates": [line((0.5, -0.1), (0.5, 1.1))["coordinates"] for _ in range(MAX_SPLIT_CUT_LINES)],
+        }
+        self.assertEqual(self.split(source, twenty_internal_lines)["piece_count"], 2)
+
+        antimeridian_source = polygon([[179, 10], [-179, 10], [-179, 11], [179, 11], [179, 10]])
+        with self.assertRaisesRegex(GeometryOperationError, "antimeridiano"):
+            self.split(antimeridian_source, line((179.5, 9), (179.5, 12)))
+        with self.assertRaisesRegex(GeometryOperationError, "latitudes fuera"):
+            self.split(rectangle(-1, 85.1, 1, 85.2), line((0, 85), (0, 86)))
+
+    def test_split_enforces_aggregate_line_vertex_intermediate_face_and_output_budgets(self) -> None:
+        source = rectangle(0, 0, 1, 1)
+        two_lines = {"type": "MultiLineString", "coordinates": [
+            [[0.25, -0.1], [0.25, 1.1]], [[0.75, -0.1], [0.75, 1.1]],
+        ]}
+        with mock.patch("app.geometry_operations.MAX_SPLIT_CUT_LINES", 1):
+            with self.assertRaisesRegex(GeometryOperationError, "componentes internos"):
+                self.split(source, two_lines)
+        with mock.patch("app.geometry_operations.MAX_SPLIT_CUT_VERTICES", 1):
+            with self.assertRaisesRegex(GeometryOperationError, "vértices"):
+                self.split(source, line((0.5, -0.1), (0.5, 1.1)))
+        with mock.patch("app.geometry_operations.MAX_SPLIT_CUT_VERTICES", 2):
+            self.assertEqual(self.split(source, line((0.5, -0.1), (0.5, 1.1)))["piece_count"], 2)
+        with mock.patch("app.geometry_operations.MAX_SPLIT_INTERMEDIATE_VERTICES", 4):
+            with self.assertRaisesRegex(GeometryOperationError, "vértices intermedios"):
+                self.split(source, line((0.5, -0.1), (0.5, 1.1)))
+        with mock.patch("app.geometry_operations.MAX_SPLIT_RESULT_PIECES", 3):
+            with self.assertRaisesRegex(GeometryOperationError, "más de 3 caras candidatas"):
+                self.split(source, line((0.5, -0.1), (0.5, 1.1)), line((-0.1, 0.5), (1.1, 0.5)))
+        with mock.patch("app.geometry_operations.MAX_SPLIT_RESULT_VERTICES", 9):
+            with self.assertRaisesRegex(GeometryOperationError, "límite agregado de 9"):
+                self.split(source, line((0.5, -0.1), (0.5, 1.1)))
+        with mock.patch("app.geometry_operations.MAX_SPLIT_RESULT_JSON_BYTES", 100):
+            with self.assertRaisesRegex(GeometryOperationError, "respuesta agregada"):
+                self.split(source, line((0.5, -0.1), (0.5, 1.1)))
+        self.assertGreater(MAX_SPLIT_RESULT_JSON_BYTES, 100)
+        self.assertEqual(MAX_SPLIT_RESULT_PIECES, 100)
+        self.assertEqual(MAX_SPLIT_RESULT_VERTICES, MAX_GEOMETRY_VERTICES)
+        self.assertEqual(MAX_SPLIT_CUT_LINES, 20)
+        self.assertEqual(MAX_SPLIT_CUT_VERTICES, 10_000)
+        self.assertEqual(MAX_SPLIT_INTERMEDIATE_VERTICES, 100_000)
+
+    def test_split_rejects_deliberate_partition_loss_expansion_and_overlap(self) -> None:
+        from app.geometry_operations import _split_area_tolerance, _validate_split_partition
+
+        source = projected_geometry(rectangle(0, 0, 1, 1), 3857)
+        self.assertEqual(_split_area_tolerance(0), 1e-12)
+        self.assertEqual(_split_area_tolerance(1e5), 1e-7)
+        self.assertEqual(_split_area_tolerance(1e12), 1e-3)
+        incomplete = projected_geometry(rectangle(0, 0, 0.5, 1), 3857)
+        expanded = projected_geometry(rectangle(-0.1, 0, 1.1, 1), 3857)
+        for label, pieces in (
+            ("loss", [incomplete]),
+            ("expansion", [expanded]),
+            ("overlap", [source, source]),
+        ):
+            with self.subTest(partition=label):
+                with self.assertRaisesRegex(GeometryOperationError, "pierden, añaden o solapan"):
+                    _validate_split_partition(source, pieces, label="fixture")
+
+    def test_split_checks_aggregate_cutter_budgets_before_source_topology(self) -> None:
+        invalid_source = polygon([[0, 0], [1, 1], [0, 1], [1, 0], [0, 0]])
+        with mock.patch("app.geometry_operations.MAX_SPLIT_CUT_VERTICES", 1):
+            with self.assertRaisesRegex(GeometryOperationError, "vértices"):
+                self.split(invalid_source, line((0.5, -0.1), (0.5, 1.1)))
+        with self.assertRaisesRegex(GeometryOperationError, "topología"):
+            self.split(invalid_source, line((0.5, -0.1), (0.5, 1.1)))
+
+    def test_split_rejects_invalid_polygonize_result_and_oversized_source(self) -> None:
+        source = rectangle(0, 0, 1, 1)
+        empty_polygon = ogr.Geometry(ogr.wkbPolygon)
+        with mock.patch("app.geometry_operations._split_polygon_members", return_value=([empty_polygon], 0)):
+            with self.assertRaisesRegex(GeometryOperationError, "cara vacía"):
+                self.split(source, line((0.5, -0.1), (0.5, 1.1)))
+
+        over_limit = regular_polygon(MAX_GEOMETRY_VERTICES + 1)
+        with self.assertRaisesRegex(GeometryOperationError, "límite de entrada"):
+            self.split(over_limit, line((0, 0), (1, 1)))
 
     def test_raster_extent_tile_and_pixel_caps_remain_unchanged(self) -> None:
         with self.assertRaisesRegex(ValueError, "maximum of 4°"):

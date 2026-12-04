@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import unittest
+from unittest import mock
 
+from fastapi import HTTPException
 from fastapi.exceptions import RequestValidationError
 from starlette.requests import Request
 
-from app.main import request_validation_handler
+from app.main import GeometrySplitRequest, create_geometry_split_endpoint, request_validation_handler
 
 
 def request(path: str) -> Request:
@@ -115,6 +117,36 @@ class GeometryOperationErrorResponseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(body["detail"], "Request body or parameters are invalid for this GIS operation.")
         self.assertNotIn("coordinates", body["detail"])
         self.assertNotIn("private data", body["detail"])
+
+    async def test_split_validation_does_not_echo_submitted_geometry(self) -> None:
+        error = RequestValidationError([{
+            "loc": ("body", "cut_lines", 0),
+            "type": "value_error",
+            "msg": "Value error, invalid coordinates",
+            "input": {"type": "LineString", "coordinates": [["private data", 2], [3, 4]]},
+            "ctx": {"error": ValueError("invalid coordinates")},
+        }])
+        response = await request_validation_handler(request("/api/geometry/split"), error)
+        body = json.loads(response.body)
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(body["detail"], "Request body or parameters are invalid for this GIS operation.")
+        self.assertNotIn("coordinates", body["detail"])
+        self.assertNotIn("private data", body["detail"])
+
+    def test_split_rejects_concurrent_expensive_calculation_with_service_unavailable(self) -> None:
+        request_payload = GeometrySplitRequest.model_validate({
+            "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]},
+            "cut_lines": [{"type": "LineString", "coordinates": [[0.5, 0], [0.5, 1]]}],
+        })
+        with (
+            mock.patch("app.main.geometry_split_lock", mock.Mock(acquire=mock.Mock(return_value=False))),
+            mock.patch("app.main.create_surface_split") as split,
+        ):
+            with self.assertRaises(HTTPException) as raised:
+                create_geometry_split_endpoint(request_payload)
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertEqual(raised.exception.detail, "La operación de división está temporalmente ocupada.")
+        split.assert_not_called()
 
 
 if __name__ == "__main__":

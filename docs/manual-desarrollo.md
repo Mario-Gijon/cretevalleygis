@@ -750,6 +750,57 @@ La entrada admite hasta 50.000 vértices y 6 MiB; la salida conserva los mismos 
 
 El panel requiere seleccionar exactamente una superficie Polygon o MultiPolygon y conserva la selección al cambiar desde una operación múltiple hasta que el usuario la reduzca. Permite tolerancia en m o km y muestra el máximo. La vista previa mantiene el original visible e informa recuentos original/resultante, vértices eliminados y porcentaje, superficie y variación absoluta/porcentual, perímetro, componentes, tolerancia, EPSG de cálculo y advertencias. Cambiar tolerancia, operación, geometría, revisión o proyecto invalida la solicitud y la vista previa; cancelar retira la capa temporal y descarta respuestas tardías. Confirmar añade un área independiente mediante la persistencia existente, que puede guardarse, recuperarse, reutilizarse en otras operaciones y analizarse dentro de los límites raster existentes. Las geometrías originales, revisiones y análisis permanecen intactos.
 
+## División de superficies
+
+`POST /api/geometry/split` recibe una sola superficie y una o varias líneas de corte:
+
+```json
+{
+  "geometry": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]]},
+  "cut_lines": [{"type": "LineString", "coordinates": [[0.5, -0.1], [0.5, 1.1]]}]
+}
+```
+
+La superficie admite `Polygon` y `MultiPolygon`. Cada corte es `LineString` o `MultiLineString`; este tipo compuesto solo se acepta en esta ruta y no amplía el contrato de geometrías persistibles. El modelo HTTP estricto prohíbe campos adicionales. Las líneas cerradas, autointersectantes y que se cruzan pueden nodificarse; no se prolongan líneas abiertas. Contactos puntuales, tangencias, líneas exteriores o coincidentes solo con el contorno pueden terminar en `no_split`.
+
+El motor crea copias y calcula localmente con GDAL/OGR/GEOS en EPSG:3857; PostGIS no participa en la división. Calcula la intersección de cada corte con la superficie para distinguir contactos lineales de contactos puntuales y preparar la advertencia `no_split`. Para el linework añade los anillos del límite y las líneas originales, y deja que una sola operación `Union(linework, linework)` nodifique sus cruces exactos. Así evita brechas subnanométricas que aparecían al reutilizar extremos calculados en dos intersecciones independientes; no desplaza ni ajusta coordenadas. `Polygonize()` genera las caras y solo se conservan las cuyo punto interior pertenece a la fuente; las caras externas se cuentan antes del filtrado y deben respetar el límite de 100. Conserva también los componentes MultiPolygon no cortados. Cada pieza se devuelve como `Polygon` WGS84 independiente; no se crea una `GeometryCollection`, no se persiste nada y no se cambia la geometría fuente. Una división no efectiva devuelve HTTP 200 con `result_status: "no_split"`, `piece_count: 0`, `total_vertex_count: 0`, `pieces: []` y una advertencia; nunca incluye la fuente como pieza confirmable.
+
+La respuesta efectiva incluye `operation: "split"`, `result_status: "success"`, `source_geometry_type`, `source_component_count`, `processing_crs: "EPSG:3857"`, `piece_count`, `total_vertex_count`, `pieces` y `warnings`. Cada pieza contiene su `piece_index` determinista, GeoJSON `geometry`, `result_geometry_type: "Polygon"` y `vertex_count`. Los recuentos incluyen las posiciones de cierre de anillos. No se devuelven áreas proyectadas ni identificadores de persistencia ficticios.
+
+| Presupuesto | Límite |
+| --- | ---: |
+| Geometrías de corte y líneas internas agregadas | 20 |
+| Vértices de la superficie | 50.000 |
+| Vértices agregados de cortes | 10.000 |
+| Tamaño individual de geometría | 6 MiB |
+| Vértices intermedios de linework | 100.000 |
+| Caras candidatas y piezas resultantes | 100 |
+| Vértices agregados serializados | 50.000 |
+| Respuesta JSON completa | 6 MiB |
+| Cuerpo HTTP | 8 MiB |
+
+Se rechaza toda la operación cuando se excede cualquiera de estos límites; nunca se truncan, descartan ni simplifican resultados para ajustarlos. La respuesta cuenta también la estructura y sobrecarga JSON agregada. Las entradas estructurales y sus presupuestos se validan antes de las comprobaciones topológicas costosas. Tras cada operación GEOS se comprueban los vértices o caras disponibles. El límite de 100 caras se aplica inmediatamente después de `Polygonize()` y mientras se extraen sus componentes, pero GEOS puede consumir memoria al producirlas antes de devolverlas; no constituye un tope de memoria durante esa llamada.
+
+La medición aislada progresiva utilizó un `Polygon` regular y un solo corte, con una CPU, 768 MiB y red desactivada. Incluyó cálculo, invariantes y serialización; la memoria es el máximo RSS del proceso medido en Linux, no un presupuesto del motor GEOS aislado:
+
+| Vértices de entrada | Ejecuciones | Tiempo observado | Pico RSS | Resultado |
+| ---: | ---: | ---: | ---: | --- |
+| 1.000 | 1 | 0,043 s | 77,3 MiB | 2 piezas, 1.005 vértices |
+| 10.000 | 5 | media 0,377 s | 104,0 MiB | 2 piezas, 10.005 vértices en todas las ejecuciones |
+| 25.000 | 1 | 1,911 s | 132,7 MiB | 2 piezas, 25.005 vértices |
+| 45.000 | 1 | 4,803 s | 174,5 MiB | 2 piezas, 45.005 vértices |
+| 48.000 | 1 | 2,163 s | 179,5 MiB | Rechazo seguro porque la comprobación serializada de diferencia simétrica excedió 100.000 vértices intermedios |
+
+Son medidas de una geometría sintética y no estiman rendimiento para cualquier topología. El límite efectivo puede ser inferior a 50.000 según el número de caras y los vértices que produzcan las comprobaciones; la solicitud completa se rechaza al rebasar un presupuesto intermedio.
+
+Antes de responder se validan las piezas y se comprueba la partición en EPSG:3857 mediante su unión, diferencias en ambas direcciones, diferencia simétrica y suma de áreas frente al área de la unión. Si la resta de áreas indica un posible solapamiento positivo por encima de la tolerancia, el motor confirma esa señal con las intersecciones entre piezas, ordenadas por su envelope para evitar pares espacialmente disjuntos; la comprobación evita falsos rechazos causados por el redondeo de área de anillos densos sin relajar la tolerancia. Una diferencia negativa entre la suma de áreas y la unión no indica solapamiento y puede aparecer por acumulación numérica; las comprobaciones separadas de pérdida, expansión, diferencia simétrica y envelope siguen aplicándose. En conjunto se detectan pérdidas, expansiones, huecos rellenados y solapamientos, sin construir un MultiPolygon inválido a partir de piezas que comparten bordes. Se repiten las comprobaciones después de convertir cada pieza a WGS84, serializarla como GeoJSON persistible y reproyectarla. Se rechazan piezas vacías, inválidas, duplicadas por solapamiento, fuera de la fuente, y resultados serializados que no reconstruyen la fuente dentro de la tolerancia.
+
+La política calibrada usa `epsilon_area = min(0,001, max(1e-12, source_area * 1e-12))` m² y exige que el desplazamiento de los cuatro extremos del envelope de la unión no exceda `1e-6` m. La comprobación de envelope complementa las comprobaciones de área y no es una distancia Hausdorff de todo el contorno. La política pasó casos pequeños y estrechos, incluidas piezas menores de `0,001 m²`, una extensión regional que cruza varias zonas UTM, un polígono nacional y geometrías próximas al máximo de latitud EPSG:3857, también tras el recorrido de serialización. Pruebas negativas con pérdida, expansión y copias solapadas provocadas deliberadamente se rechazaron. No hay un área mínima ni filtrado: las piezas positivas se conservan; una diferencia inferior a `1e-12 m²` es indistinguible del piso numérico aplicado y queda dentro de la limitación declarada de la comprobación.
+
+El endpoint sigue la autenticación y el control de origen compartidos. Errores estructurales se sanitizan sin devolver coordenadas enviadas; entradas o resultados incompatibles producen 422, cuerpo excesivo 413 y falta de GEOS 503. Por los recursos del backend se procesa como máximo una división simultánea por proceso: una solicitud concurrente devuelve 503 temporal de operación ocupada. El backend habitual ejecuta un worker Uvicorn; no se añade un sistema de trabajos ni persistencia. El cálculo es síncrono y `Polygonize()` puede usar memoria proporcional al noding, por lo que las pruebas no sustituyen una medición específica en despliegues con varios procesos.
+
+No se incorpora una interfaz de división en GEO.3D.1; queda para un hito posterior.
+
 ## Áreas compuestas
 
 `Polygon` y `MultiPolygon` son geometrías de superficie bajo el mismo concepto funcional de área. La interfaz conserva el tipo GeoJSON real y representa una geometría compuesta con una sola identidad, nombre, selección, ficha y columna de criterios. Sus medidas geodésicas suman todos los componentes, descuentan los anillos interiores de la superficie y cuentan los vértices sin duplicar los cierres de anillo.
