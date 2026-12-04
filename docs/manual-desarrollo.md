@@ -1166,3 +1166,91 @@ El entorno habitual no se reinició ni modificó. No se instalaron productos en 
 ### Preparación concreta para 04C.2
 
 Crear ocho capas con el ID fijo del catálogo como identificador de capa; etiquetas compactas que indiquen variable, ERA5/SARAH3, plano y período; atribución JRC; extensión y resolución angular; estilo NoData transparente y leyenda en la unidad analítica/etiqueta que corresponda. Resolver COG por ID autorizado para representación y conservar los originales o lectura COG a resolución nativa para operaciones numéricas. No fusionar fuentes, inventar continuidad en áreas NoData ni usar overviews para estadísticas zonales. Una leyenda común solo procede entre activos con misma variable, unidad y semántica; SARAH3 y ERA5 se mantienen seleccionables por separado. La implementación de WMS, proyecto QGIS y UI queda pendiente de aprobación de 04C.1B.
+## 04C.2A — Publicación WMS de irradiación PVGIS 6
+
+### Instalación y proyecto independiente
+
+Se reutilizaron los bundles ya existentes en <code>/tmp/04c1a-pvgis-acquired-final</code>; no hubo nuevas descargas. Se volvió a validar en solo lectura el ZIP fijado, sus cuatro TIFF originales, las entradas ZIP, los metadatos GDAL y la equivalencia nativa de los cuatro COG. La instalación habitual contiene solo irradiación, no rendimiento, en <code>/io/data/solar/PVGIS6/1.0.0/irradiation/2014-2024/</code>. Conserva <code>source/</code>, <code>original/</code>, <code>prepared/</code>, <code>manifest.json</code> y un <code>verification.json</code> regenerado en el destino y después de fijar sus permisos finales. No se alteró ningún raster.
+
+La escritura se preparó en un directorio staging del volumen existente <code>qgis_world_data</code> y se publicó con un renombrado atómico de ese nuevo subdirectorio a <code>/io/data/solar</code>. El backend puede leerlo y QGIS Server monta el volumen como solo lectura. El proyecto independiente es <code>/io/data/solar/solar.qgs</code>; su adjunto requerido por QGIS, <code>solar_attachments.zip</code>, y el registro administrativo privado <code>solar-project.json</code> se publican junto al proyecto. El registro enlaza el hash del QGS y su adjunto con los manifiestos de los productos. <code>prepare-solar-project.py</code> verifica las identidades y sidecars fijados, utiliza rutas relativas confinadas al volumen, excluye bundles ausentes o sin verificar, rechaza reemplazar proyectos ajenos, es idempotente y escribe el proyecto y registro de publicación de forma atómica.
+
+El proyecto usa EPSG:3857 para la vista; las cuatro fuentes originales mantienen EPSG:4326. QGIS Server resuelve el alias real <code>/ogc/solar</code> al proyecto <code>/io/data/solar/solar.qgs</code>, sin cambiar Nginx, el proxy Vite ni reiniciar QGIS Server. El GIS ya enruta <code>/qgis/*</code> a ese servidor. Los nombres cortos WMS son estables:
+
+| ID de producto | Capa WMS |
+| --- | --- |
+| <code>pvgis6.annual_irradiation.era5.horizontal.2014-2024</code> | <code>solar_annual_irradiation_era5_horizontal_2014_2024</code> |
+| <code>pvgis6.annual_irradiation.sarah3.horizontal.2014-2024</code> | <code>solar_annual_irradiation_sarah3_horizontal_2014_2024</code> |
+| <code>pvgis6.annual_irradiation.era5.optimal_surface_tilt.2014-2024</code> | <code>solar_annual_irradiation_era5_optimal_surface_tilt_2014_2024</code> |
+| <code>pvgis6.annual_irradiation.sarah3.optimal_surface_tilt.2014-2024</code> | <code>solar_annual_irradiation_sarah3_optimal_surface_tilt_2014_2024</code> |
+
+Cada capa declara PVGIS/JRC, ERA5 o SARAH3, variable, plano, 2014–2024, <code>kWh/m²/year</code>, espaciado angular de cuadrícula, extensión, licencia CC BY 4.0, atribución y URL de procedencia. No se cambian valores ni unidades. Los cuatro productos de rendimiento permanecen en catálogo como <code>not_installed</code> y <code>not_authorized</code> para cartografía; ninguno se publica ni se trata como irradiación.
+
+### Estilo y disponibilidad del catálogo
+
+Los cuatro productos de irradiación comparten una escala absoluta: un valor tiene el mismo color entre ERA5, SARAH3, plano horizontal y plano óptimo. La rampa secuencial YlOrBr va de amarillo claro a marrón intenso; no se recalcula por extensión de vista. Sus siete paradas son los percentiles 2, 10, 25, 50, 75, 90 y 98 de los **7.350.590** píxeles válidos combinados de los cuatro COG:
+
+| Percentil / valor <code>kWh/m²/year</code> | Color |
+| ---: | --- |
+| 2 / 865,344 | <code>#ffffe5</code> |
+| 10 / 1114,241 | <code>#fff7bc</code> |
+| 25 / 1510,495 | <code>#fee391</code> |
+| 50 / 1960,619 | <code>#fec44f</code> |
+| 75 / 2250,072 | <code>#fe9929</code> |
+| 90 / 2451,546 | <code>#d95f0e</code> |
+| 98 / 2606,178 | <code>#993404</code> |
+
+Los valores fuera del intervalo se limitan al color del extremo, sin recortar datos. NoData <code>-9999</code> es completamente transparente; no equivale a cero. QGIS no añade remuestreo bilineal ni otro alisado espacial. Cada COG conserva sus tres overviews internos para renderizar escalas pequeñas; el análisis numérico futuro debe leer la resolución nativa.
+
+<code>GET /api/solar/products</code> conserva separado <code>availability</code> del raster, <code>analytical_eligible</code> y el objeto <code>cartographic</code>. Este último distingue <code>eligible</code>, <code>available</code> y los estados <code>not_authorized</code>, <code>raster_not_verified</code>, <code>publication_missing</code> y <code>published</code>, e incluye nombre WMS, URL relativa, ID de estilo y leyenda numérica. Se marca disponible solo cuando el bundle está verificado y coinciden el registro del proyecto, el hash del QGS y su adjunto, el nombre de capa y el manifiesto del bundle. La respuesta no expone rutas internas ni hashes. Las firmas de verificación invalidan el catálogo si cambian los ficheros esperados; al administrar cambios hay que regenerar el proyecto para retirar capas que hayan perdido validez.
+
+### Ejemplos y validación geográfica
+
+URL de capacidades del servicio local:
+
+    http://localhost:5177/qgis/ogc/solar?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetCapabilities
+
+Ejemplo real de mapa SARAH3 horizontal, 512 × 512, sobre el Mediterráneo occidental:
+
+    http://localhost:5177/qgis/ogc/solar?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=solar_annual_irradiation_sarah3_horizontal_2014_2024&STYLES=&CRS=EPSG:4326&BBOX=30,-15,42,35&WIDTH=512&HEIGHT=512&FORMAT=image/png&TRANSPARENT=TRUE
+
+En WMS 1.3.0 con EPSG:4326 el BBOX se ordena latitud/longitud. Las capacidades reales anunciaron las cuatro capas con <code>EPSG:4326</code>, <code>EPSG:3857</code> y <code>CRS:84</code>. GetMap devolvió PNG para ambos CRS; GetLegendGraphic generó leyenda para las cuatro capas. Una capa inexistente devolvió HTTP 400 XML sin rutas, scripts ni trazas internas.
+
+Las imágenes 256 × 256 sobre los siete lugares se solicitaron para los cuatro productos, con estos resultados de celdas no transparentes:
+
+| Lugar | Productos con cobertura efectiva | Interpretación |
+| --- | ---: | --- |
+| Jaén | 4/4 | ERA5 y SARAH3, ambos planos |
+| Creta | 4/4 | ERA5 y SARAH3, ambos planos |
+| Marrakech | 4/4 | ERA5 y SARAH3, ambos planos |
+| Santiago de Chile | 2/4 | ERA5 solamente; SARAH3 fuera de extensión |
+| Sídney | 2/4 | ERA5 solamente; SARAH3 fuera de extensión |
+| Yakarta | 2/4 | ERA5 solamente; SARAH3 fuera de extensión |
+| Ottawa | 2/4 | ERA5 solamente; SARAH3 fuera de extensión |
+
+Un BBOX que cruza la frontera España–Francia tuvo celdas válidas. El punto marítimo del Mediterráneo tuvo fracción alfa 0; una zona al norte del límite ERA5 también tuvo alfa 0. En Santiago SARAH3 fue transparente y ERA5 tuvo cobertura. No se completa SARAH3 con ERA5 ni se interpreta la extensión rectangular como cobertura real. La verificación visual con una solicitud WMS auténtica se hizo en el navegador GIS sobre el Mediterráneo; se percibe la cuadrícula original, el recorte terrestre y NoData marino.
+
+### Pruebas y rendimiento
+
+| Validación | Resultado |
+| --- | --- |
+| <code>test_solar_product_acquisition.py</code> | 18/18 aprobadas; sin red |
+| <code>test_solar_project.py</code> | 4/4 aprobadas; fixtures sintéticos para verificación, idempotencia, exclusión, rutas relativas, metadatos, estilo y NoData |
+| <code>test_solar_catalog.py</code> | 21/21 aprobadas; incluye autenticación ASGI, publicación compatible, manifiesto/QGS/adjunto stale y ausencia de filtración de rutas |
+| Integración QGIS Server desechable | GetCapabilities, 4 productos × 7 lugares, frontera, mar, fuera de ambas coberturas, 4 leyendas, CRS 3857 y 4326, capa desconocida y 256/512 mundial/regional/local aprobados |
+| QGIS Server habitual | GetCapabilities anuncia 4 capas; cuatro GetMap 4326 y un GetMap 3857 devuelven 200 PNG; GetLegendGraphic, NoData alfa 0 y error sanitizado aprobados |
+
+La validación de rendimiento se hizo en un QGIS Server desechable de 1 CPU/1 GiB, red desconectada y volumen en tmpfs. Tiempos de una solicitud:
+
+| Extensión | 256 × 256 | 512 × 512 |
+| --- | ---: | ---: |
+| Mundial | 0,097 s | 0,284 s |
+| Regional | 0,045 s | 0,116 s |
+| Local | 0,032 s | 0,128 s |
+
+El RSS del proceso QGIS Server empezó en 219 MiB y alcanzó 287 MiB en el mayor valor observado entre solicitudes; no es una medición de memoria total del host. Los cuatro COG mostraron tres overviews cada uno. No se cambiaron límites de recursos ni se inició otro worker.
+
+### Servicios, datos y preparación de 04C.2B
+
+Se reconstruyó y recreó **solo** <code>cretevalleygis-backend-1</code> para cargar el objeto cartográfico nuevo. QGIS Server detectó el proyecto por su ruta dinámica, devolvió WMS real y no se reinició. GIS frontend, PostGIS, DSS y sus volúmenes continuaron con los mismos contenedores. El hash del inventario de los 649 archivos de <code>/io/data/world</code> y <code>/io/data/terrain</code> antes y después fue idéntico. No hubo escrituras en PostGIS, bases de trabajo, publicaciones, secretos o <code>DrawingToolbar.tsx</code>; ningún raster se agregó a Git. La vista GIS, DSS y la vista de imagen WMS permanecen abiertas en el navegador.
+
+<code>04C.2B</code> consumirá <code>cartographic.available</code>, <code>wms_layer_name</code>, <code>wms_service_url</code> y <code>legend</code> del catálogo sin duplicar la política de color. Añadirá en Capas un grupo compacto **Energía solar**, con selección de variable, ERA5/SARAH3, plano, visibilidad, opacidad, leyenda, período, resolución, atribución y cobertura. Una sola capa estará activa por vez. OpenLayers podrá consumir el WMS en 2D; MapLibre 3D se valorará por separado. Se mantendrán energía solar, terreno y geometrías de usuario como fuentes independientes. Esta UI no forma parte de 04C.2A.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import logging
 import os
 from pathlib import Path
@@ -20,8 +21,16 @@ from solar_products import (
     PERIOD,
     PVGIS_VERSION,
     DATASET_RELEASE,
+    SOLAR_STYLE_ID,
+    SOLAR_WMS_ATTACHMENTS_FILENAME,
+    SOLAR_WMS_GENERATOR_ID,
+    SOLAR_WMS_PROJECT_FILENAME,
+    SOLAR_WMS_PUBLICATION_FILENAME,
+    SOLAR_WMS_URL,
     bundle_relative_parts,
     safe_bundle_file,
+    solar_style_metadata,
+    solar_wms_layer_name,
     validate_manifest_identity,
     verification_record_matches,
 )
@@ -39,6 +48,12 @@ AvailabilityState = Literal[
     "storage_unavailable",
 ]
 SemanticState = Literal["approved", "pending_review"]
+CartographicStatus = Literal[
+    "not_authorized",
+    "raster_not_verified",
+    "publication_missing",
+    "published",
+]
 
 
 class SolarBounds(BaseModel):
@@ -57,6 +72,36 @@ class SolarAvailability(BaseModel):
     installed: bool
     verified: bool
     message: str
+
+
+class SolarLegendStop(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: float
+    color: str
+
+
+class SolarLegend(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    minimum: float
+    maximum: float
+    unit: str
+    stops: list[SolarLegendStop]
+    nodata: Literal["transparent"]
+    out_of_range: Literal["clamp_to_endpoint_color"]
+
+
+class SolarCartographicAvailability(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    eligible: bool
+    available: bool
+    status: CartographicStatus
+    wms_layer_name: str | None
+    wms_service_url: str | None
+    style_id: str | None
+    legend: SolarLegend | None
 
 
 class SolarProduct(BaseModel):
@@ -93,6 +138,7 @@ class SolarProduct(BaseModel):
     availability: SolarAvailability
     warnings: list[str]
     analytical_eligible: bool
+    cartographic: SolarCartographicAvailability
 
 
 class SolarProductCatalog(BaseModel):
@@ -128,6 +174,7 @@ class SolarCatalog:
             for archive in self.archives.values()
             for raster in archive.rasters
         }
+        self._wms_service_url = SOLAR_WMS_URL
         if require_data_mount:
             allowed_root = Path("/io/data").resolve(strict=False)
             if self.root != allowed_root and allowed_root not in self.root.parents:
@@ -135,6 +182,7 @@ class SolarCatalog:
 
     def products(self) -> SolarProductCatalog:
         availability = {key: self._availability(archive) for key, archive in self.archives.items()}
+        publication = self._published_products()
         products = []
         for product_id, (archive, raster) in self.products_by_id.items():
             state = availability[archive.key]
@@ -185,8 +233,122 @@ class SolarCatalog:
                 analytical_eligible=(
                     state.verified and semantic_status == "approved"
                 ),
+                cartographic=self._cartographic_availability(
+                    product_id,
+                    raster,
+                    state,
+                    publication,
+                ),
             ))
         return SolarProductCatalog(schema_version="1.0", products=products)
+
+    def _cartographic_availability(
+        self,
+        product_id: str,
+        raster,
+        availability: SolarAvailability,
+        publication: dict[str, dict],
+    ) -> SolarCartographicAvailability:
+        if not raster.cartographic_eligible:
+            return SolarCartographicAvailability(
+                eligible=False,
+                available=False,
+                status="not_authorized",
+                wms_layer_name=None,
+                wms_service_url=None,
+                style_id=None,
+                legend=None,
+            )
+
+        expected_layer_name = solar_wms_layer_name(product_id)
+        layer_publication = publication.get(product_id)
+        manifest_sha = self._current_manifest_sha(product_id) if availability.verified else None
+        published = bool(
+            layer_publication
+            and layer_publication.get("layer_name") == expected_layer_name
+            and layer_publication.get("bundle_manifest_sha256") == manifest_sha
+            and manifest_sha
+        )
+        if not availability.verified:
+            status: CartographicStatus = "raster_not_verified"
+        elif published:
+            status = "published"
+        else:
+            status = "publication_missing"
+        return SolarCartographicAvailability(
+            eligible=True,
+            available=published,
+            status=status,
+            wms_layer_name=expected_layer_name,
+            wms_service_url=self._wms_service_url,
+            style_id=SOLAR_STYLE_ID,
+            legend=SolarLegend(**solar_style_metadata()),
+        )
+
+    def _current_manifest_sha(self, product_id: str) -> str | None:
+        archive, _ = self.products_by_id[product_id]
+        try:
+            bundle = safe_bundle_file(self.root, "/".join(bundle_relative_parts(archive)))
+            manifest_path = safe_bundle_file(bundle, "manifest.json")
+            if not manifest_path.is_file() or manifest_path.stat().st_size > 1_048_576:
+                return None
+            return hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+        except (OSError, ValueError):
+            return None
+
+    def _published_products(self) -> dict[str, dict]:
+        """Accept only the script-generated project whose bytes match its private marker."""
+        if self._storage_error or self.configured_root.is_symlink():
+            return {}
+        try:
+            project_path = safe_bundle_file(self.root, "solar.qgs")
+            attachments_path = safe_bundle_file(self.root, SOLAR_WMS_ATTACHMENTS_FILENAME)
+            publication_path = safe_bundle_file(self.root, SOLAR_WMS_PUBLICATION_FILENAME)
+            if (
+                not project_path.is_file()
+                or not attachments_path.is_file()
+                or not publication_path.is_file()
+                or project_path.stat().st_size > 16 * 1024 * 1024
+                or attachments_path.stat().st_size > 16 * 1024 * 1024
+                or publication_path.stat().st_size > 1_048_576
+            ):
+                return {}
+            publication = json.loads(publication_path.read_text(encoding="utf-8"))
+            if (
+                publication.get("generator") != SOLAR_WMS_GENERATOR_ID
+                or publication.get("schema_version") != 1
+                or publication.get("project_file") != SOLAR_WMS_PROJECT_FILENAME
+                or publication.get("style_id") != SOLAR_STYLE_ID
+                or publication.get("style") != solar_style_metadata()
+                or publication.get("project_file_sha256")
+                != hashlib.sha256(project_path.read_bytes()).hexdigest()
+                or publication.get("project_attachments_file") != SOLAR_WMS_ATTACHMENTS_FILENAME
+                or publication.get("project_attachments_sha256")
+                != hashlib.sha256(attachments_path.read_bytes()).hexdigest()
+            ):
+                return {}
+            entries = publication.get("products")
+            if not isinstance(entries, list) or len(entries) > 4:
+                return {}
+            products: dict[str, dict] = {}
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    return {}
+                product_id = entry.get("id")
+                if product_id in products or product_id not in self.products_by_id:
+                    return {}
+                _, raster = self.products_by_id[product_id]
+                if (
+                    not raster.cartographic_eligible
+                    or entry.get("layer_name") != solar_wms_layer_name(product_id)
+                    or not isinstance(entry.get("bundle_manifest_sha256"), str)
+                    or len(entry["bundle_manifest_sha256"]) != 64
+                ):
+                    return {}
+                products[product_id] = entry
+            return products
+        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+            return {}
 
     def _metadata_warnings(self, archive_key: str, raster) -> list[str]:
         warnings = []

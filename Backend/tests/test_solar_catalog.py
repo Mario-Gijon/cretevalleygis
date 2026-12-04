@@ -19,7 +19,16 @@ from osgeo import gdal, osr
 
 from app import auth as auth_module
 from app.solar_catalog import SolarCatalog, router as solar_router
-from solar_products import ArchiveSpec, RasterSpec, ARCHIVES, PRODUCTS
+from solar_products import (
+    ArchiveSpec,
+    RasterSpec,
+    ARCHIVES,
+    PRODUCTS,
+    SOLAR_STYLE_ID,
+    SOLAR_WMS_URL,
+    solar_style_metadata,
+    solar_wms_layer_name,
+)
 from acquire_solar_products import (
     AcquisitionError,
     ByteBudget,
@@ -168,6 +177,18 @@ class SolarCatalogTests(unittest.TestCase):
             for plane in ("horizontal", "optimal_surface_tilt")
         })
         self.assertEqual({archive.key for archive in ARCHIVES.values()}, {"irradiation", "yield"})
+        cartographic_ids = {product_id for product_id, (_, raster) in PRODUCTS.items() if raster.cartographic_eligible}
+        self.assertEqual(cartographic_ids, {
+            f"pvgis6.annual_irradiation.{source}.{plane}.2014-2024"
+            for source in ("era5", "sarah3")
+            for plane in ("horizontal", "optimal_surface_tilt")
+        })
+        self.assertEqual(
+            solar_wms_layer_name("pvgis6.annual_irradiation.era5.horizontal.2014-2024"),
+            "solar_annual_irradiation_era5_horizontal_2014_2024",
+        )
+        with self.assertRaises(ValueError):
+            solar_wms_layer_name("pvgis6.pv_energy_yield.era5.horizontal.2014-2024")
 
     def test_missing_root_lists_known_products_without_creating_storage(self) -> None:
         absent = self.root / "not-installed"
@@ -177,7 +198,67 @@ class SolarCatalogTests(unittest.TestCase):
         self.assertEqual(len(listed.products), 8)
         self.assertTrue(all(product.availability.state == "not_installed" for product in listed.products))
         self.assertTrue(all(not product.analytical_eligible for product in listed.products))
+        self.assertTrue(all(not product.cartographic.available for product in listed.products))
+        self.assertEqual(
+            {product.cartographic.status for product in listed.products if product.cartographic.eligible},
+            {"raster_not_verified"},
+        )
+        self.assertTrue(all(not product.cartographic.eligible for product in listed.products if "yield" in product.id))
         self.assertFalse(absent.exists())
+
+    def test_cartographic_availability_requires_matching_project_and_verified_bundle(self) -> None:
+        root = self.root / "publication-root"
+        product_id = "pvgis6.annual_irradiation.era5.horizontal.2014-2024"
+        bundle = root.joinpath("PVGIS6", "1.0.0", "irradiation", "2014-2024")
+        bundle.mkdir(parents=True)
+        manifest_bytes = b'{"fixture":"verified irradiance bundle"}'
+        (bundle / "manifest.json").write_bytes(manifest_bytes)
+        project_bytes = b"<qgis project='solar-fixture'/>"
+        (root / "solar.qgs").write_bytes(project_bytes)
+        attachments_bytes = b"fixture project attachment"
+        (root / "solar_attachments.zip").write_bytes(attachments_bytes)
+        publication = {
+            "generator": "cretevalleygis.prepare-solar-project.v1",
+            "schema_version": 1,
+            "project_file": "solar.qgs",
+            "project_file_sha256": hashlib.sha256(project_bytes).hexdigest(),
+            "project_attachments_file": "solar_attachments.zip",
+            "project_attachments_sha256": hashlib.sha256(attachments_bytes).hexdigest(),
+            "style_id": SOLAR_STYLE_ID,
+            "style": solar_style_metadata(),
+            "products": [{
+                "id": product_id,
+                "layer_name": solar_wms_layer_name(product_id),
+                "bundle_manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),
+            }],
+        }
+        (root / "solar-project.json").write_text(json.dumps(publication))
+
+        catalog = SolarCatalog(root, require_data_mount=False)
+        verified = catalog._availability_result("installed_verified")
+        with patch.object(catalog, "_availability", return_value=verified):
+            response = catalog.products()
+        published = next(item for item in response.products if item.id == product_id)
+        self.assertTrue(published.cartographic.available)
+        self.assertEqual(published.cartographic.status, "published")
+        self.assertEqual(published.cartographic.wms_service_url, SOLAR_WMS_URL)
+        self.assertEqual(published.cartographic.style_id, SOLAR_STYLE_ID)
+        self.assertEqual(published.cartographic.legend.minimum, solar_style_metadata()["minimum"])
+        yield_product = next(item for item in response.products if "yield" in item.id)
+        self.assertEqual(yield_product.cartographic.status, "not_authorized")
+        self.assertNotIn(str(root), response.model_dump_json())
+        self.assertNotIn("sha256", response.model_dump_json())
+
+        (root / "solar.qgs").write_bytes(b"<qgis project='changed'/>")
+        with patch.object(catalog, "_availability", return_value=verified):
+            stale_project = catalog.products()
+        self.assertFalse(next(item for item in stale_project.products if item.id == product_id).cartographic.available)
+
+        (root / "solar.qgs").write_bytes(project_bytes)
+        (bundle / "manifest.json").write_bytes(b'{"fixture":"changed bundle"}')
+        with patch.object(catalog, "_availability", return_value=verified):
+            changed_bundle = catalog.products()
+        self.assertFalse(next(item for item in changed_bundle.products if item.id == product_id).cartographic.available)
 
     def test_partial_staging_is_reported_as_incomplete(self) -> None:
         bundle = self.root / "PVGIS6" / "1.0.0" / "irradiation" / "2014-2024"
@@ -421,6 +502,8 @@ class SolarCatalogTests(unittest.TestCase):
                 self.assertTrue(all(required.issubset(item) for item in payload["products"]))
                 self.assertTrue(all(item["availability"]["state"] == "not_installed" for item in payload["products"]))
                 self.assertTrue(all("pixels" not in item and "raster_values" not in item for item in payload["products"]))
+                self.assertTrue(all("cartographic" in item for item in payload["products"]))
+                self.assertTrue(all(not item["cartographic"]["available"] for item in payload["products"]))
                 self.assertNotIn("/io/data", raw.decode())
                 self.assertNotIn("sha256", raw.decode())
                 self.assertIn("/api/solar/products", app.openapi()["paths"])

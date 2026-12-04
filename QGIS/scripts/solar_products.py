@@ -47,6 +47,7 @@ class RasterSpec:
     band_count: int = 1
     nodata: float = -9999.0
     pixel_interpretation: str = "Area"
+    cartographic_eligible: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,6 +82,7 @@ def _raster(
     analytical_unit: str | None = None,
     semantic_status: str = "pending_review",
     semantic_rationale: str = "The analytical unit has not been approved.",
+    cartographic_eligible: bool = False,
 ) -> RasterSpec:
     return RasterSpec(
         product_id=f"pvgis6.{group}.{source.lower()}.{plane}.{PERIOD}",
@@ -98,6 +100,7 @@ def _raster(
         analytical_unit=analytical_unit,
         semantic_status=semantic_status,
         semantic_rationale=semantic_rationale,
+        cartographic_eligible=cartographic_eligible,
     )
 
 
@@ -125,10 +128,10 @@ IRRADIATION_ARCHIVE = ArchiveSpec(
         "and ERA5; the distribution contains horizontal and optimally tilted subsets."
     ),
     rasters=(
-        _raster("annual_irradiation", "global_solar_irradiation", "ERA5", "horizontal", "average_global_inclined_irradiation_2014_2024_horizontal_ERA5.tif", "kWh/m²", "kWh/m²/year", 3600, 1325, 0.1, ERA5_EXTENT, 19_088_504, analytical_unit="kWh/m²/year", semantic_status="approved", semantic_rationale=_IRRADIATION_SEMANTICS[0]),
-        _raster("annual_irradiation", "global_solar_irradiation", "SARAH3", "horizontal", "average_global_inclined_irradiation_2014_2024_horizontal_SARAH3.tif", "kWh/m²", "kWh/m²/year", 2600, 2450, 0.05, SARAH3_EXTENT, 25_495_254, analytical_unit="kWh/m²/year", semantic_status="approved", semantic_rationale=_IRRADIATION_SEMANTICS[0]),
-        _raster("annual_irradiation", "global_solar_irradiation", "ERA5", "optimal_surface_tilt", "average_global_inclined_irradiation_2014_2024_optimal_surface_tilt_ERA5.tif", "kWh/m²", "kWh/m²/year", 3600, 1325, 0.1, ERA5_EXTENT, 19_088_504, analytical_unit="kWh/m²/year", semantic_status="approved", semantic_rationale=_IRRADIATION_SEMANTICS[0]),
-        _raster("annual_irradiation", "global_solar_irradiation", "SARAH3", "optimal_surface_tilt", "average_global_inclined_irradiation_2014_2024_optimal_surface_tilt_SARAH3.tif", "kWh/m²", "kWh/m²/year", 2600, 2450, 0.05, SARAH3_EXTENT, 25_495_254, analytical_unit="kWh/m²/year", semantic_status="approved", semantic_rationale=_IRRADIATION_SEMANTICS[0]),
+        _raster("annual_irradiation", "global_solar_irradiation", "ERA5", "horizontal", "average_global_inclined_irradiation_2014_2024_horizontal_ERA5.tif", "kWh/m²", "kWh/m²/year", 3600, 1325, 0.1, ERA5_EXTENT, 19_088_504, analytical_unit="kWh/m²/year", semantic_status="approved", semantic_rationale=_IRRADIATION_SEMANTICS[0], cartographic_eligible=True),
+        _raster("annual_irradiation", "global_solar_irradiation", "SARAH3", "horizontal", "average_global_inclined_irradiation_2014_2024_horizontal_SARAH3.tif", "kWh/m²", "kWh/m²/year", 2600, 2450, 0.05, SARAH3_EXTENT, 25_495_254, analytical_unit="kWh/m²/year", semantic_status="approved", semantic_rationale=_IRRADIATION_SEMANTICS[0], cartographic_eligible=True),
+        _raster("annual_irradiation", "global_solar_irradiation", "ERA5", "optimal_surface_tilt", "average_global_inclined_irradiation_2014_2024_optimal_surface_tilt_ERA5.tif", "kWh/m²", "kWh/m²/year", 3600, 1325, 0.1, ERA5_EXTENT, 19_088_504, analytical_unit="kWh/m²/year", semantic_status="approved", semantic_rationale=_IRRADIATION_SEMANTICS[0], cartographic_eligible=True),
+        _raster("annual_irradiation", "global_solar_irradiation", "SARAH3", "optimal_surface_tilt", "average_global_inclined_irradiation_2014_2024_optimal_surface_tilt_SARAH3.tif", "kWh/m²", "kWh/m²/year", 2600, 2450, 0.05, SARAH3_EXTENT, 25_495_254, analytical_unit="kWh/m²/year", semantic_status="approved", semantic_rationale=_IRRADIATION_SEMANTICS[0], cartographic_eligible=True),
     ),
 )
 
@@ -168,6 +171,49 @@ PRODUCTS = {
 }
 if len(PRODUCTS) != sum(len(archive.rasters) for archive in ARCHIVES.values()):
     raise RuntimeError("The pinned solar product catalogue contains duplicate IDs")
+
+# One absolute value-to-colour scale is shared by the four irradiation layers.
+# Its endpoints are the combined valid-pixel 2nd and 98th percentiles from the
+# four pinned 2014-2024 COGs. The common range also makes horizontal and optimal
+# plane selections directly comparable; values outside it clamp to an endpoint.
+SOLAR_WMS_PROJECT = "solar"
+SOLAR_WMS_URL = "/qgis/ogc/solar"
+SOLAR_WMS_PROJECT_FILENAME = "solar.qgs"
+SOLAR_WMS_ATTACHMENTS_FILENAME = "solar_attachments.zip"
+SOLAR_WMS_PUBLICATION_FILENAME = "solar-project.json"
+SOLAR_WMS_GENERATOR_ID = "cretevalleygis.prepare-solar-project.v1"
+SOLAR_STYLE_ID = "pvgis6-irradiation-shared-2014-2024-v1"
+SOLAR_STYLE_MINIMUM = 865.3441040039063
+SOLAR_STYLE_MAXIMUM = 2606.177841796875
+SOLAR_COLOR_STOPS = (
+    (865.3441040039063, "#ffffe5"),
+    (1114.2408447265625, "#fff7bc"),
+    (1510.4952392578125, "#fee391"),
+    (1960.618896484375, "#fec44f"),
+    (2250.072021484375, "#fe9929"),
+    (2451.546142578125, "#d95f0e"),
+    (2606.177841796875, "#993404"),
+)
+
+
+def solar_wms_layer_name(product_id: str) -> str:
+    """Return the stable QGIS short name for an approved raster ID."""
+    pair = PRODUCTS.get(product_id)
+    if pair is None or not pair[1].cartographic_eligible:
+        raise ValueError("solar product is not approved for cartographic publication")
+    return "solar_" + product_id.removeprefix("pvgis6.").replace(".", "_").replace("-", "_")
+
+
+def solar_style_metadata() -> dict[str, object]:
+    """Return the frontend-safe numerical legend for the approved WMS style."""
+    return {
+        "minimum": SOLAR_STYLE_MINIMUM,
+        "maximum": SOLAR_STYLE_MAXIMUM,
+        "unit": "kWh/m²/year",
+        "stops": [{"value": value, "color": color} for value, color in SOLAR_COLOR_STOPS],
+        "nodata": "transparent",
+        "out_of_range": "clamp_to_endpoint_color",
+    }
 
 CATEGORIES = {"irradiation": "irradiation", "yield": "pv-energy-yield"}
 
