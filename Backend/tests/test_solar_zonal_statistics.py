@@ -1,0 +1,306 @@
+from __future__ import annotations
+
+import math
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+from osgeo import gdal, ogr, osr
+
+from app.solar_zonal_statistics import (
+    SolarZonalStatisticsError,
+    _calculate_dataset,
+    _make_wgs84_geometry,
+    calculate_solar_zonal_statistics,
+)
+
+
+NODATA = -9999.0
+SOURCE_IDENTITY = {
+    "filename": "synthetic.tif",
+    "size_bytes": 64,
+    "sha256": "0" * 64,
+    "catalog_manifest_sha256": "1" * 64,
+    "verification": "synthetic verified fixture",
+}
+
+
+def rectangle(x0: float, y0: float, x1: float, y1: float) -> dict:
+    return {"type": "Polygon", "coordinates": [[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]]}
+
+
+def polygon_with_hole() -> dict:
+    return {
+        "type": "Polygon",
+        "coordinates": [
+            [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]],
+            [[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75], [0.25, 0.25]],
+        ],
+    }
+
+
+def polygon_spec(width=2, height=2, resolution=1.0, origin=(-1.0, 2.0)):
+    return SimpleNamespace(
+        product_id="pvgis6.fixture.era5.horizontal.2014-2024",
+        source="ERA5",
+        variable="global_solar_irradiation",
+        plane="horizontal",
+        analytical_unit="kWh/m²/year",
+        pixel_size_degrees=resolution,
+        width=width,
+        height=height,
+        extent=(origin[0], origin[1] - height * resolution, origin[0] + width * resolution, origin[1]),
+        nodata=NODATA,
+    )
+
+
+def expected_cea_y(latitude: float) -> float:
+    """Independent WGS84 ellipsoidal CEA formula, used only for test oracles."""
+    a = 6_378_137.0
+    e2 = 6.6943799901413165e-3
+    e = math.sqrt(e2)
+    sine = math.sin(math.radians(latitude))
+    return a * (1.0 - e2) / 2.0 * (
+        sine / (1.0 - e2 * sine * sine) + math.atanh(e * sine) / e
+    )
+
+
+def expected_rectangle_area(x0, y0, x1, y1):
+    return 6_378_137.0 * math.radians(x1 - x0) * (expected_cea_y(y1) - expected_cea_y(y0))
+
+
+class SolarZonalStatisticsTests(unittest.TestCase):
+    def setUp(self) -> None:
+        gdal.UseExceptions()
+        ogr.UseExceptions()
+        self.temporary = tempfile.TemporaryDirectory()
+        self.path = Path(self.temporary.name) / "fixture.tif"
+        self.spec = polygon_spec()
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def write_raster(self, values=None, *, spec=None, mask=None, nodata=NODATA):
+        spec = spec or self.spec
+        values = np.asarray(values if values is not None else [[10, 20], [30, 40]], dtype=np.float32)
+        driver = gdal.GetDriverByName("GTiff")
+        dataset = driver.Create(str(self.path), spec.width, spec.height, 1, gdal.GDT_Float32)
+        x0, y0 = spec.extent[0], spec.extent[3]
+        dataset.SetGeoTransform((x0, spec.pixel_size_degrees, 0.0, y0, 0.0, -spec.pixel_size_degrees))
+        wgs84 = osr.SpatialReference()
+        wgs84.ImportFromEPSG(4326)
+        wgs84.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        dataset.SetProjection(wgs84.ExportToWkt())
+        band = dataset.GetRasterBand(1)
+        if nodata is not None:
+            band.SetNoDataValue(nodata)
+        band.WriteArray(values)
+        if mask is not None:
+            band.CreateMaskBand(gdal.GMF_PER_DATASET)
+            band.GetMaskBand().WriteArray(np.asarray(mask, dtype=np.uint8))
+        dataset.FlushCache()
+        dataset = None
+        return gdal.Open(str(self.path), gdal.GA_ReadOnly)
+
+    def calculate(self, geometry, values=None, **options):
+        dataset = self.write_raster(values, **options)
+        try:
+            wgs84 = _make_wgs84_geometry(geometry)
+            return _calculate_dataset(wgs84, dataset, self.spec, SOURCE_IDENTITY)
+        finally:
+            dataset = None
+
+    def test_exact_cell_inside_one_pixel(self):
+        exact = self.calculate(rectangle(-1, 1, 0, 2), [[7, 9], [11, 13]])
+        self.assertEqual(exact["status"], "available")
+        self.assertEqual(exact["statistics"]["weighted_mean"], 7.0)
+        self.assertEqual(exact["quality"]["valid_cell_count"], 1)
+        self.assertEqual(exact["representativeness"]["state"], "single_cell")
+        self.assertAlmostEqual(exact["coverage"]["valid_surface_percent"], 100.0)
+
+    def test_subpixel_polygon_uses_its_intersection_area(self):
+        subcell = self.calculate(rectangle(-0.5, 1.5, 0, 2), [[7, 9], [11, 13]])
+        self.assertEqual(subcell["statistics"]["weighted_mean"], 7.0)
+        self.assertEqual(subcell["quality"]["valid_cell_count"], 1)
+        self.assertAlmostEqual(
+            subcell["coverage"]["valid_surface_area_m2"], expected_rectangle_area(-0.5, 1.5, 0, 2), delta=0.1
+        )
+
+    def test_equal_intersection_weights(self):
+        equal = self.calculate(rectangle(-1, 1, 1, 2), [[2, 6], [0, 0]])
+        self.assertAlmostEqual(equal["statistics"]["weighted_mean"], 4.0, places=10)
+        self.assertEqual(equal["quality"]["valid_cell_count"], 2)
+
+    def test_unequal_intersection_weights(self):
+        unequal = self.calculate(rectangle(-0.5, 1, 0.75, 2), [[2, 6], [0, 0]])
+        self.assertAlmostEqual(unequal["statistics"]["weighted_mean"], 4.4, places=9)
+        self.assertEqual(unequal["quality"]["valid_cell_count"], 2)
+
+    def test_cell_surface_changes_with_latitude(self):
+        spec = polygon_spec(width=1, height=2, resolution=1.0, origin=(0.0, 2.0))
+        values = [[10], [20]]
+        result = self.calculate(rectangle(0, 0, 1, 2), values, spec=spec)
+        north_area = expected_rectangle_area(0, 1, 1, 2)
+        south_area = expected_rectangle_area(0, 0, 1, 1)
+        self.assertAlmostEqual(result["statistics"]["weighted_mean"], (10 * north_area + 20 * south_area) / (north_area + south_area), places=8)
+        self.assertNotEqual(north_area, south_area)
+
+    def test_hole_is_excluded_from_area_and_samples(self):
+        spec = polygon_spec(width=1, height=1, resolution=1.0, origin=(0.0, 1.0))
+        result = self.calculate(polygon_with_hole(), [[5]], spec=spec)
+        expected = expected_rectangle_area(0, 0, 1, 1) - expected_rectangle_area(0.25, 0.25, 0.75, 0.75)
+        self.assertAlmostEqual(result["coverage"]["valid_surface_area_m2"], expected, delta=0.2)
+        self.assertEqual(result["quality"]["valid_cell_count"], 1)
+
+    def test_multipolygon_disconnected_components(self):
+        separated = {
+            "type": "MultiPolygon",
+            "coordinates": [
+                rectangle(-0.9, 1.1, -0.6, 1.9)["coordinates"],
+                rectangle(0.6, 0.1, 0.9, 0.9)["coordinates"],
+            ],
+        }
+        result = self.calculate(separated, [[2, 4], [6, 8]])
+        self.assertEqual(result["quality"]["valid_cell_count"], 2)
+        first_area = expected_rectangle_area(-0.9, 1.1, -0.6, 1.9)
+        second_area = expected_rectangle_area(0.6, 0.1, 0.9, 0.9)
+        self.assertAlmostEqual(result["statistics"]["weighted_mean"], (2 * first_area + 8 * second_area) / (first_area + second_area), places=8)
+
+    def test_multiple_multipolygon_components_in_one_cell_count_once(self):
+        same_cell = {
+            "type": "MultiPolygon",
+            "coordinates": [
+                rectangle(-0.9, 1.1, -0.7, 1.8)["coordinates"],
+                rectangle(-0.4, 1.1, -0.2, 1.8)["coordinates"],
+            ],
+        }
+        unique = self.calculate(same_cell, [[2, 4], [6, 8]])
+        self.assertEqual(unique["quality"]["valid_cell_count"], 1)
+        self.assertEqual(unique["quality"]["intersected_unique_cell_count"], 1)
+        self.assertEqual(unique["statistics"]["weighted_mean"], 2.0)
+
+    def test_shared_edge_has_zero_area_in_neighbor(self):
+        result = self.calculate(rectangle(0, 0, 0.5, 0.5), [[1, 2], [3, 4]])
+        self.assertEqual(result["quality"]["intersected_unique_cell_count"], 1)
+        self.assertEqual(result["statistics"]["weighted_mean"], 4.0)
+
+    def test_rounding_sliver_below_cell_area_floor_is_not_counted(self):
+        spec = polygon_spec(width=1, height=3, resolution=1.0, origin=(0.0, 2.0))
+        result = self.calculate(rectangle(0, -3e-15, 1, 2), [[1], [2], [3]], spec=spec)
+        self.assertEqual(result["quality"]["candidate_cell_count"], 3)
+        self.assertEqual(result["quality"]["intersected_unique_cell_count"], 2)
+        self.assertEqual(result["quality"]["valid_cell_count"], 2)
+        self.assertEqual(result["quality"]["nodata_cell_count"], 0)
+
+    def test_partial_nodata_keeps_valid_statistics(self):
+        values = [[NODATA, 20], [0, 40]]
+        partial = self.calculate(rectangle(-1, 1, 1, 2), values)
+        self.assertEqual(partial["status"], "partial_data")
+        self.assertEqual(partial["statistics"]["weighted_mean"], 20.0)
+        self.assertAlmostEqual(partial["coverage"]["valid_within_extent_percent"], 50.0)
+        self.assertAlmostEqual(partial["coverage"]["valid_surface_area_m2"] + partial["coverage"]["nodata_area_m2"], partial["coverage"]["within_raster_area_m2"], delta=0.1)
+
+    def test_complete_nodata_returns_null_statistics(self):
+        complete = self.calculate(rectangle(-1, 1, 0, 2), [[NODATA, 20], [0, 40]])
+        self.assertEqual(complete["status"], "no_data")
+        self.assertIsNone(complete["statistics"]["weighted_mean"])
+
+    def test_zero_is_a_valid_raster_value(self):
+        zero = self.calculate(rectangle(-1, 1, 0, 2), [[0, 20], [30, 40]])
+        self.assertEqual(zero["statistics"]["weighted_mean"], 0.0)
+        self.assertEqual(zero["quality"]["valid_cell_count"], 1)
+
+    def test_raster_mask_can_exclude_a_non_nodata_value(self):
+        masked = self.calculate(rectangle(-1, 1, 0, 2), [[5, 20], [30, 40]], mask=[[0, 255], [255, 255]])
+        self.assertEqual(masked["status"], "no_data")
+
+    def test_nan_and_infinite_values_are_invalid(self):
+        invalid_values = np.asarray([[np.nan, np.inf], [30, 40]], dtype=np.float32)
+        invalid = self.calculate(rectangle(-1, 1, 1, 2), invalid_values)
+        self.assertEqual(invalid["quality"]["valid_cell_count"], 0)
+        self.assertIsNone(invalid["statistics"]["minimum"])
+
+    def test_geometry_partly_outside_product_extent(self):
+        partial = self.calculate(rectangle(-2.0, 1.0, -0.5, 2.0), [[10, 20], [30, 40]])
+        self.assertEqual(partial["status"], "partial_data")
+        self.assertAlmostEqual(partial["coverage"]["raster_extent_percent"], 100.0 / 3.0, places=6)
+        self.assertAlmostEqual(partial["coverage"]["outside_raster_area_m2"], 2.0 * partial["coverage"]["within_raster_area_m2"], delta=0.2)
+
+    def test_geometry_fully_outside_product_extent(self):
+        outside = self.calculate(rectangle(-3.0, 1.0, -2.0, 2.0), [[10, 20], [30, 40]])
+        self.assertEqual(outside["status"], "no_data")
+        self.assertEqual(outside["quality"]["intersected_unique_cell_count"], 0)
+        self.assertAlmostEqual(outside["coverage"]["outside_raster_area_m2"], outside["coverage"]["total_geometry_area_m2"], delta=0.1)
+
+    def test_topologically_invalid_polygon_is_rejected(self):
+        bowtie = {"type": "Polygon", "coordinates": [[[-1, 1], [0, 2], [0, 1], [-1, 2], [-1, 1]]]}
+        with self.assertRaises(SolarZonalStatisticsError) as invalid:
+            calculate_solar_zonal_statistics(bowtie, "unknown")
+        self.assertEqual(invalid.exception.code, "invalid_input")
+
+    def test_non_polygon_geometry_is_rejected(self):
+        with self.assertRaises(SolarZonalStatisticsError) as unsupported:
+            calculate_solar_zonal_statistics({"type": "LineString", "coordinates": [[0, 0], [1, 1]]}, "unknown")
+        self.assertEqual(unsupported.exception.code, "invalid_input")
+
+    def test_unknown_product_is_rejected(self):
+        with self.assertRaises(SolarZonalStatisticsError) as unknown:
+            calculate_solar_zonal_statistics(rectangle(0, 0, 1, 1), "unknown")
+        self.assertEqual(unknown.exception.code, "unsupported_product")
+
+    def test_photovoltaic_yield_product_is_not_authorized(self):
+        with self.assertRaises(SolarZonalStatisticsError) as yield_product:
+            calculate_solar_zonal_statistics(rectangle(0, 0, 1, 1), "pvgis6.pv_energy_yield.era5.horizontal.2014-2024")
+        self.assertEqual(yield_product.exception.code, "unsupported_product")
+
+    def test_unavailable_product_failure_is_sanitized(self):
+        with patch("app.solar_zonal_statistics.resolve_solar_raster", side_effect=ValueError("private path details")):
+            with self.assertRaises(SolarZonalStatisticsError) as unavailable:
+                calculate_solar_zonal_statistics(rectangle(0, 0, 1, 1), "pvgis6.annual_irradiation.era5.horizontal.2014-2024")
+        self.assertEqual(unavailable.exception.code, "product_unavailable")
+        self.assertNotIn("private path", str(unavailable.exception))
+
+    def test_candidate_budget_rejects_without_partial_result(self):
+        dataset = self.write_raster([[1, 2], [3, 4]])
+        try:
+            geometry = _make_wgs84_geometry(rectangle(-1, 1, 1, 2))
+            with patch("app.solar_zonal_statistics.MAX_CANDIDATE_CELLS", 1):
+                with self.assertRaises(SolarZonalStatisticsError) as exceeded:
+                    _calculate_dataset(geometry, dataset, self.spec, SOURCE_IDENTITY)
+            self.assertEqual(exceeded.exception.code, "budget_exceeded")
+        finally:
+            dataset = None
+
+    def test_coverage_surfaces_reconcile(self):
+        result = self.calculate(rectangle(-1, 1, 1, 2), [[1_000_000.0, 1_000_000.125], [0, 0]])
+        coverage = result["coverage"]
+        self.assertAlmostEqual(
+            coverage["valid_surface_area_m2"] + coverage["nodata_area_m2"] + coverage["outside_raster_area_m2"],
+            coverage["total_geometry_area_m2"], delta=0.1,
+        )
+        self.assertNotIn("path", result["source_file_identity"])
+        self.assertEqual(result["method"]["raster_read"], "original GeoTIFF at native resolution; no overviews or resampling")
+
+    def test_centered_float64_accumulation_is_stable(self):
+        result = self.calculate(rectangle(-1, 1, 1, 2), [[1_000_000.0, 1_000_000.125], [0, 0]])
+        self.assertEqual(result["statistics"]["weighted_mean"], 1_000_000.0625)
+        self.assertEqual(result["statistics"]["population_weighted_variance"], 0.00390625)
+        self.assertEqual(result["statistics"]["population_weighted_standard_deviation"], 0.0625)
+
+    def test_antimeridian_is_explicitly_unsupported(self):
+        crosses = {"type": "Polygon", "coordinates": [[[179, 1], [-179, 1], [-179, 2], [179, 2], [179, 1]]]}
+        with self.assertRaises(SolarZonalStatisticsError) as error:
+            calculate_solar_zonal_statistics(crosses, "unknown")
+        self.assertEqual(error.exception.code, "invalid_input")
+
+    def test_equal_area_projection_handles_polar_latitudes(self):
+        polar = self.calculate(rectangle(0, 84, 1, 85), [[1, 2], [3, 4]])
+        self.assertTrue(math.isfinite(polar["coverage"]["total_geometry_area_m2"]))
+        self.assertGreater(polar["coverage"]["total_geometry_area_m2"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

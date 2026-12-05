@@ -1313,3 +1313,56 @@ Tras las pruebas se reconstruyó y recreó únicamente `cretevalleygis-backend-1
 La compilación advierte que algunos chunks minificados exceden 500 kB; no bloquea la build ni impidió cargar la aplicación. La prueba visual usó modelos y áreas sintéticas ya existentes. No se hicieron operaciones de edición/persistencia para crear superficies de prueba, análisis zonales ni criterios DSS, que están fuera del hito. No se cambió código DSS.
 
 La implementación de 04C.2B queda preparada para revisión externa. No iniciar 04C.3 ni fusionar con `main` hasta recibir revisión.
+
+## 04C.3A — Motor interno de estadísticas zonales de irradiación
+
+### Alcance y fuentes
+
+El módulo [solar_zonal_statistics.py](../Backend/app/solar_zonal_statistics.py) ofrece `calculate_solar_zonal_statistics(geometry_geojson, product_id)` como función interna, sin router ni endpoint. Acepta únicamente Polygon y MultiPolygon válidos en WGS84, en 2D; aplica el límite existente de 6 MiB y 50.000 posiciones y mantiene sin soporte los segmentos que cruzan el antimeridiano. No repara geometrías.
+
+La función resuelve exclusivamente los cuatro IDs aprobados de irradiación PVGIS 6 2014–2024 en el catálogo, exige que el bundle local esté verificado y abre `original/` en solo lectura. Los activos de rendimiento fotovoltaico, las rutas aportadas por cliente, los COG, los overviews, WMS, RGB, remuestreo y otras fuentes quedan fuera del cálculo. Cada resultado identifica el archivo con nombre, tamaño, SHA-256 aprobado en el manifiesto y SHA-256 del manifiesto; no contiene una ruta de almacenamiento.
+
+### Ponderación y área física
+
+El motor transforma la geometría y cada celda a una proyección cilíndrica equivalente sobre el elipsoide WGS84, `+proj=cea +lat_ts=0`. Se eligió una CEA global para medir también la parte de una geometría que queda fuera de la cobertura del producto, incluidas latitudes para las que EPSG:6933 no ofrece el mismo dominio. Sus coordenadas se calculan con `x = a·λ` y la ordenada CEA elipsoidal; los límites de longitud y latitud de cada celda PVGIS se convierten en un rectángulo. La altura CEA de la celda varía con la latitud, por lo que su superficie física no se supone constante.
+
+Las aristas rectas de GeoJSON en longitud/latitud se densifican adaptativamente antes de proyectarse. Cada tramo se subdivide hasta que las desviaciones observadas en los puntos ¼, ½ y ¾ son ≤0,10 m respecto a la cuerda proyectada. Es una tolerancia de muestreo numérico, no una cota matemática certificada para todo punto del tramo. OGR/GEOS calcula la intersección real de la geometría proyectada con cada celda candidata. Los huecos se respetan y cada celda se cuenta una sola vez para MultiPolygon. Los bordes compartidos no suman superficie; una intersección inferior a `max(10⁻⁶ m², 10⁻¹² × superficie de celda)` se considera cero para eliminar slivers de redondeo.
+
+Las áreas se reconcilian con tolerancia `max(0,000001 m² (1 mm²), 5×10⁻⁹ × superficie de referencia)`. La diferencia válida + NoData + fuera de extensión debe reconstruir el área total dentro de esa tolerancia; cualquier inconsistencia mayor es un error de procesamiento. Las estadísticas ponderadas y áreas se acumulan en Float64 con `math.fsum`; la media usa una referencia centrada y la varianza es poblacional. El mínimo y máximo solo consideran valores con superficie positiva válida. Cero raster es un valor válido; NoData, máscara inválida, NaN e infinito quedan excluidos.
+
+### Contrato interno, cobertura y representatividad
+
+El contrato `schema_version=1.0`, `algorithm_version=1.0.0` devuelve identidad de producto y fuente, CRS y resolución nativa, métodos, media/mínimo/máximo/varianza/desviación ponderadas, cobertura, recuentos, estado, calidad, representatividad y advertencias. Registra por separado la unidad analítica aprobada por el catálogo, la unidad esperada de catálogo y la etiqueta que GDAL observa en la banda original; en la instalación comprobada, esa etiqueta observada está vacía. La interpretación analítica se basa en los metadatos JRC aprobados del producto, no se infiere de una etiqueta ausente ni se convierte el valor. Los cinco valores estadísticos son `null` si no existe superficie válida.
+
+La cobertura separa área total de geometría, área dentro de extensión, superficie válida, superficie NoData y superficie exterior, con porcentajes respecto al total y al área dentro de extensión. Los estados son `available` cuando toda el área está cubierta por valores válidos dentro de la tolerancia, `partial_data` si hay superficie válida y quedan huecos o zona exterior, y `no_data` cuando no queda ninguna celda válida. No se convierte NoData en irradiación cero ni se completa SARAH3 con ERA5.
+
+La representatividad es independiente de cobertura: se informa `none`, `single_cell` o `multiple_cells`, número de celdas, resolución angular y dimensiones físicas aproximadas de la celda en el centroide de la intersección. Una sola celda puede cubrir el 100 % del área y producir desviación descriptiva cero; se advierte expresamente que no mide variación dentro de esa celda.
+
+### Presupuestos
+
+| Recurso | Límite y control |
+| --- | --- |
+| Entrada | Validación común: 6 MiB, 50.000 posiciones, solo Polygon/MultiPolygon 2D válidos. |
+| Ventana raster | 100.000 celdas candidatas. Se estima desde el envelope antes de proyectar o ejecutar overlays. |
+| Geometría proyectada | 250.000 vértices densificados. Rechazo explícito si no alcanza la tolerancia dentro del límite. |
+| Memoria | Tope estimado interno de 256 MiB; el preflight reserva 96 MiB de runtime y cuenta hasta 160 bytes/vértice densificado, 128 bytes/celda candidata y 128 bytes/vértice de entrada (≈151 MiB en los máximos configurados). No es un medidor de RSS del kernel. |
+| Tiempo | 15 s cooperativos durante densificación y recorrido de celdas; se comprueba entre tramos/operaciones. GDAL u OGR/GEOS no permiten interrumpir una única llamada nativa, por lo que no se promete un timeout absoluto. |
+| Backend | Una CPU y límite de 768 MiB; no se crea worker, cola ni servicio adicional. Una solicitud que supera el presupuesto falla sin resultado parcial. |
+
+### Validación y mediciones
+
+La suite sintética [`test_solar_zonal_statistics.py`](../Backend/tests/test_solar_zonal_statistics.py) contiene **27 casos**: celda completa y subcelda, pesos iguales y distintos, cambio de área por latitud, huecos, componentes MultiPolygon y conteos únicos, contacto de borde y sliver numérico, NoData parcial/completo, cero, máscara, NaN/infinito, geometrías parciales o externas, entrada/producto inválido, producto de rendimiento no autorizado, fuente no disponible, presupuesto, invariantes, estabilidad numérica, antimeridiano y latitudes polares. Las áreas esperadas de los rectángulos se calculan con una fórmula analítica WGS84 CEA independiente del motor.
+
+Las comprobaciones de datos reales se ejecutaron en un contenedor desechable sin red, con 1 CPU/768 MiB y el volumen instalado montado en solo lectura. Se analizaron los cuatro originales (ERA5/SARAH3 × horizontal/óptimo) en Jaén, Creta, Marrakech, Santiago, Sídney, Atlántico y el entorno de la frontera España–Francia: **28 combinaciones**. Una referencia independiente lee valores nativos con GDAL y calcula el área rectangular de cada celda mediante la fórmula CEA, sin usar el motor de intersección; coincidieron recuentos, mínimo, máximo, media, varianza y superficies dentro de tolerancia. SARAH3 en Santiago y Sídney dio `no_data` por estar fuera de extensión, sin fallback. El punto marítimo dio `no_data`. Un polígono que atraviesa el borde occidental de SARAH3 obtuvo 75 % de cobertura de extensión y `partial_data`, contrastado con las áreas analíticas.
+
+Una intersección sintética generada mediante `create_overlay("intersection", ...)` se pasó directamente al motor SARAH3: devolvió `available`, dos celdas válidas y coincidencia con el cálculo independiente; no se persistió la geometría.
+
+Mediciones acotadas (segundos de pared; máximo RSS del proceso 113,1 MiB): parcela 1 candidata, 0,0054 s; región de 100 celdas, 0,0082 s; polígono con hueco, 64 candidatas, 0,0081 s; anillo de 1.000 posiciones, 36 candidatas, 0,0174 s; región extensa de 6.400 candidatas, 0,3432 s; ventana de 160.000 celdas rechazada por presupuesto, 0,0035 s. Son mediciones de una pasada bajo el límite local, no una prueba de carga.
+
+### Regresiones y entorno
+
+La suite solar sintética aprobó 27/27. La pasada combinada de zonales solares y topográficas, catálogo solar, operaciones geométricas y validación GeoJSON aprobó **146/146** (`test_solar_zonal_statistics`, `test_zonal_statistics`, `test_zonal_statistics_validation`, `test_geometry_operations`, `test_geometry_operation_errors`, `test_geojson_validation`, `test_solar_catalog`). No se cambió `zonal_statistics.py`, no se añadió dependencia, ruta HTTP, frontend, migración, persistencia, criterio DSS ni Decision Plugin. No se alteró ningún GeoTIFF, volumen, base de datos, secreto, publicación o dato de trabajo. `DrawingToolbar.tsx` se conservó intacto y excluido.
+
+### Propuesta para 04C.3B (no implementada)
+
+Propuesta de `POST /api/solar/zonal-statistics`, autenticado con la sesión GIS existente. El cuerpo contiene solo `{ "geometry": <Polygon|MultiPolygon>, "product_id": <ID fijo> }`; el cliente no envía ruta raster. La respuesta envuelve el contrato interno anterior y admite `available`, `partial_data` y `no_data`, sin guardar resultados. El adaptador HTTP debería mapear entrada inválida a 422, ID desconocido a 404, producto no disponible/no autorizado a 409, presupuesto a 413 y fallo de procesamiento a error 500 sanitizado; los detalles internos de rutas nunca se exponen. Persistencia solar, criterios DSS y decisiones de elegibilidad quedan para revisión y diseño posteriores.
