@@ -13,7 +13,7 @@ import {
 } from "@/lib/solar-zonal-analysis";
 import type { SolarCatalogState, SolarProduct } from "@/lib/solar-products";
 import type { useSolarAnalysisPersistence } from "@/hooks/useSolarAnalysisPersistence";
-import type { SolarAnalysisSummary } from "@/lib/solar-analysis-persistence";
+import { solarProductSelectionFallback, type SolarAnalysisSummary } from "@/lib/solar-analysis-persistence";
 
 type SolarCatalog = SolarCatalogState & { refresh: () => void };
 type SolarAnalysisController = ReturnType<typeof useSolarAnalysis>;
@@ -189,6 +189,15 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
   const [historyScope, setHistoryScope] = useState<"all" | "current">("all");
   const [historyProductFilter, setHistoryProductFilter] = useState("");
   const [historyRevisionFilter, setHistoryRevisionFilter] = useState("");
+  const persistenceVersion = persistence.controller.getSnapshot();
+  useEffect(() => {
+    if (selectedProductId) return;
+    const recoveredProductIds = identity
+      ? persistence.controller.currentProductsFor(identity).map((item) => item.product_id)
+      : [];
+    const fallback = solarProductSelectionFallback(initialProductId, recoveredProductIds);
+    if (fallback) setSelectedProductId(fallback);
+  }, [identity, initialProductId, persistence.controller, persistenceVersion, selectedProductId]);
   useEffect(() => {
     if (identity && persistence.stateFor(identity, selectedProductId).selectedHistoryId) return;
     const savedProducts = identity ? persistence.controller.currentProductsFor(identity) : [];
@@ -197,7 +206,7 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
       || savedProducts.some((item) => item.product_id === selectedProductId)
       || historyProducts.some((item) => item.product_id === selectedProductId);
     if (!known && initialProductId) setSelectedProductId(initialProductId);
-  }, [initialProductId, irradiationProducts, identity, persistence.controller, selectedProductId]);
+  }, [initialProductId, irradiationProducts, identity, persistence.controller, persistenceVersion, selectedProductId]);
 
   useEffect(() => {
     if (!identity?.persistentIdentity || !persistenceEligible || !editable) return;
@@ -211,6 +220,9 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
   const storedProducts = identity ? persistence.controller.currentProductsFor(identity) : [];
   const savedForProduct = storedProducts.find((item) => item.product_id === selectedProductId) ?? null;
   const historical = persistenceState?.historicalDetail.status === "loaded" ? persistenceState.historicalDetail.detail ?? null : null;
+  useEffect(() => {
+    if (historical && selectedProductId !== historical.product_id) setSelectedProductId(historical.product_id);
+  }, [historical, selectedProductId]);
   const displayResult = historical?.result
     ?? (state.status === "completed" ? state.result : savedForProduct?.result ?? null);
   const activeRequest = analysis.activeRequest;
@@ -236,8 +248,8 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
   }, [identity, historyScope, historyProductFilter, historyRevisionFilter, persistence.controller, isIdentityCurrent]);
 
   useEffect(() => {
-    if (historyOpen) loadHistory(0);
-  }, [historyOpen, historyScope, historyProductFilter, historyRevisionFilter, identity?.key, persistenceState?.save.analysisId]);
+    if (historyOpen && persistenceState?.save.status !== "saving") loadHistory(0);
+  }, [historyOpen, historyScope, historyProductFilter, historyRevisionFilter, identity?.key, persistenceState?.save.analysisId, persistenceState?.save.status]);
 
   const analyze = () => {
     if (!identity || !geometryValid || !geometry || !product || !productAvailable) return;

@@ -34,8 +34,8 @@ from solar_products import (
 
 
 SCHEMA_VERSION = "1.0"
-ALGORITHM_VERSION = "1.0.1"
-AREA_METHOD = "WGS84 ellipsoidal cylindrical equal-area projection (CEA, lat_ts=0)"
+ALGORITHM_VERSION = "1.0.2"
+AREA_METHOD = "WGS84 ellipsoidal cylindrical equal-area projection (CEA, lat_ts=0), locally translated to the geometry envelope center for overlays"
 WEIGHT_METHOD = "native-cell polygon intersection area in square metres"
 RASTER_READ_METHOD = "original GeoTIFF at native resolution; no overviews or resampling"
 
@@ -236,6 +236,32 @@ def _projection_y(transform: osr.CoordinateTransformation, latitude: float) -> f
     return float(transform.TransformPoint(0.0, latitude)[1])
 
 
+def _translate_geometry_coordinates(geometry: ogr.Geometry, offset_x: float, offset_y: float) -> None:
+    if geometry.GetGeometryCount():
+        for index in range(geometry.GetGeometryCount()):
+            _translate_geometry_coordinates(geometry.GetGeometryRef(index), offset_x, offset_y)
+        return
+    for index in range(geometry.GetPointCount()):
+        point = geometry.GetPoint(index)
+        geometry.SetPoint_2D(index, float(point[0]) + offset_x, float(point[1]) + offset_y)
+
+
+def _localize_projected_geometry(geometry: ogr.Geometry) -> tuple[float, float]:
+    """Translate projected coordinates near zero before GEOS area overlays.
+
+    CEA coordinates can be millions of metres from the origin. GEOS area
+    calculations on those large ordinates lose small amounts to cancellation,
+    especially when a clipped polygon is reconstructed from several cells.
+    Translation preserves geometry and area while keeping overlay operands
+    numerically local. The offset restores geographic centroids later.
+    """
+    min_x, max_x, min_y, max_y = geometry.GetEnvelope()
+    origin_x = min_x + (max_x - min_x) / 2.0
+    origin_y = min_y + (max_y - min_y) / 2.0
+    _translate_geometry_coordinates(geometry, -origin_x, -origin_y)
+    return origin_x, origin_y
+
+
 def _validate_dataset(dataset: gdal.Dataset, raster_spec) -> None:
     if dataset.RasterCount != 1:
         raise SolarZonalStatisticsError("processing_error", "Solar raster has an unexpected band count.")
@@ -402,6 +428,7 @@ def _calculate_dataset(
     wgs_to_cea = osr.CoordinateTransformation(_wgs84_reference(), cea)
     cea_to_wgs = osr.CoordinateTransformation(cea, _wgs84_reference())
     geometry_cea = _project_polygonal_geometry(geometry_wgs84, cea, deadline)
+    local_origin = _localize_projected_geometry(geometry_cea)
     total_area = float(geometry_cea.GetArea())
     _check_deadline(deadline)
     if not math.isfinite(total_area) or total_area <= 0.0:
@@ -409,7 +436,13 @@ def _calculate_dataset(
 
     west_x, east_x = _projection_x(wgs_to_cea, west), _projection_x(wgs_to_cea, east)
     south_y, north_y = _projection_y(wgs_to_cea, south), _projection_y(wgs_to_cea, north)
-    footprint_cea = _rectangle(west_x, south_y, east_x, north_y, cea)
+    footprint_cea = _rectangle(
+        west_x - local_origin[0],
+        south_y - local_origin[1],
+        east_x - local_origin[0],
+        north_y - local_origin[1],
+        cea,
+    )
     _check_deadline(deadline)
     try:
         clipped = geometry_cea.Intersection(footprint_cea)
@@ -464,13 +497,17 @@ def _calculate_dataset(
     for offset in range(window_width + 1):
         if offset % TIME_CHECK_INTERVAL == 0:
             _check_deadline(deadline)
-        x_edges.append(_projection_x(x_projection, raster_transform[0] + (xoff + offset) * pixel_size))
+        x_edges.append(
+            _projection_x(x_projection, raster_transform[0] + (xoff + offset) * pixel_size) - local_origin[0]
+        )
     y_projection = osr.CoordinateTransformation(_wgs84_reference(), cea)
     y_edges = []
     for offset in range(window_height + 1):
         if offset % TIME_CHECK_INTERVAL == 0:
             _check_deadline(deadline)
-        y_edges.append(_projection_y(y_projection, raster_transform[3] - (yoff + offset) * pixel_size))
+        y_edges.append(
+            _projection_y(y_projection, raster_transform[3] - (yoff + offset) * pixel_size) - local_origin[1]
+        )
     _check_deadline(deadline)
 
     weights: list[float] = []
@@ -553,6 +590,7 @@ def _calculate_dataset(
         statistics=statistics,
         clipped=clipped,
         cea_to_wgs=cea_to_wgs,
+        coordinate_offset=local_origin,
     )
     _check_deadline(deadline)
     return result
@@ -588,7 +626,7 @@ def _base_product_metadata(raster_spec) -> dict[str, Any]:
 def _assemble_result(
     *, raster_spec, source_identity, total_area, inside_area, valid_area, nodata_area, outside_area,
     intersected_cells, valid_cells, no_data_cells, statistics, clipped, cea_to_wgs,
-    source_raster_metadata, candidate_cell_count=0,
+    source_raster_metadata, candidate_cell_count=0, coordinate_offset=(0.0, 0.0),
 ) -> dict[str, Any]:
     if valid_cells == 0:
         status = "no_data"
@@ -601,6 +639,7 @@ def _assemble_result(
         warnings = []
         centroid = clipped.Centroid()
         try:
+            _translate_geometry_coordinates(centroid, float(coordinate_offset[0]), float(coordinate_offset[1]))
             centroid.Transform(cea_to_wgs)
             cell_dimensions = _geographic_cell_size(float(centroid.GetY()), float(raster_spec.pixel_size_degrees))
         except (RuntimeError, ValueError):

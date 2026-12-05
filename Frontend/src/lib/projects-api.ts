@@ -399,7 +399,9 @@ export async function createGeometry(projectId: string, payload: NewGeometry): P
   const response = await sendWrite(`/api/projects/${encodeURIComponent(projectId)}/geometries`, "POST", { name, geometry });
   try {
     const stored = parseStoredGeometry(response, projectId);
-    if (stored.name !== name || !geometriesExactlyEqual(stored.geometry, geometry)) {
+    // PostGIS may serialize a drawn EPSG:3857 -> WGS84 round trip with tiny
+    // binary64 differences. The server geometry becomes canonical after save.
+    if (stored.name !== name || !geometriesEquivalent(stored.geometry, geometry)) {
       throw new PersistenceApiError("La respuesta no corresponde a la geometría solicitada.", { code: "invalid-response" });
     }
     return stored;

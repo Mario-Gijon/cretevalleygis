@@ -64,6 +64,12 @@ export type SolarHistoryFilters = {
   offset?: number;
 };
 
+/** Use only an active catalog ID or a product ID from a recovered snapshot. */
+export function solarProductSelectionFallback(catalogProductId: string, recoveredProductIds: readonly string[]): string {
+  if (catalogProductId) return catalogProductId;
+  return recoveredProductIds.find((productId) => nonEmpty(productId, 128)) ?? "";
+}
+
 export class SolarPersistenceContractError extends Error {
   constructor() {
     super("La respuesta de persistencia solar no coincide con el contrato admitido.");
@@ -146,7 +152,10 @@ export function parseSolarAnalysisSummary(value: unknown, projectId: string, geo
     throw new SolarPersistenceContractError();
   }
   const coverage = parseCoverage(value.coverage);
-  if (value.is_current_revision !== (value.geometry_revision === value.current_geometry_revision)) throw new SolarPersistenceContractError();
+  if (value.geometry_revision > value.current_geometry_revision
+    || value.is_current_revision !== (value.geometry_revision === value.current_geometry_revision)) {
+    throw new SolarPersistenceContractError();
+  }
   return { ...value, coverage } as SolarAnalysisSummary;
 }
 

@@ -9,6 +9,7 @@ import {
   listProjectGeometries,
   patchGeometry,
   PersistenceApiError,
+  geometriesEquivalent,
   geometriesExactlyEqual,
   type StoredGeometry,
 } from "@/lib/projects-api";
@@ -334,7 +335,7 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
     try {
       if (issue.kind === "uncertain-create" && issue.snapshot) {
         const candidates = (await listProjectGeometries(projectId, controller.signal)).filter((item) =>
-          item.name === issue.snapshot!.name && geometriesExactlyEqual(item.geometry, issue.snapshot!.geometry)
+          item.name === issue.snapshot!.name && geometriesEquivalent(item.geometry, issue.snapshot!.geometry)
           && canAssociateCandidate(bindingsRef.current, element.id, projectId, item));
         if (gate.isCurrent(operation) && elementsRef.current.some((item) => item.id === element.id)
           && issuesRef.current[element.id] === issue) {

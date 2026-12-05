@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { fromLonLat, toLonLat } from "ol/proj.js";
 import {
   SolarAnalysisController,
@@ -293,6 +294,43 @@ await new Promise((resolve) => setImmediate(resolve));
 assert.equal(malformedFingerprintController.stateFor(identity, era5.id).status, "completed");
 assert.equal(malformedFingerprintController.stateFor(identity, era5.id).executionFingerprint, null,
   "a malformed execution fingerprint does not invalidate the visible calculation but disables saving");
+
+const partialFixture = JSON.parse(readFileSync(new URL("./fixtures/solar-partial-west-edge.json", import.meta.url), "utf8"));
+const actualSarahCatalogProduct = {
+  ...sarah,
+  title: partialFixture.product.title,
+  attribution: partialFixture.product.attribution,
+  provenance_url: partialFixture.product.provenance_url,
+};
+const acceptedPartial = parseSolarZonalStatistics(partialFixture, actualSarahCatalogProduct);
+assert.equal(acceptedPartial.status, "partial_data", "the real installed-raster west-edge response remains partial");
+assert.equal(acceptedPartial.product.id, actualSarahCatalogProduct.id);
+assert.equal(acceptedPartial.quality.valid_cell_count, 1);
+assert.ok(Math.abs(acceptedPartial.coverage.valid_surface_percent - 50) < 1e-8);
+
+const openLayersPartialFixture = JSON.parse(readFileSync(
+  new URL("./fixtures/solar-partial-openlayers-west-edge.json", import.meta.url), "utf8",
+));
+const acceptedOpenLayersPartial = parseSolarZonalStatistics(openLayersPartialFixture, actualSarahCatalogProduct);
+assert.equal(acceptedOpenLayersPartial.algorithm_version, "1.0.2");
+assert.equal(acceptedOpenLayersPartial.status, "partial_data");
+assert.equal(acceptedOpenLayersPartial.quality.valid_cell_count, 6);
+assert.ok(Math.abs(acceptedOpenLayersPartial.coverage.valid_surface_percent - 49.545454545440414) < 1e-8);
+assert.ok(acceptedOpenLayersPartial.coverage.outside_raster_area_m2 > 0);
+
+for (const mutate of [
+  (payload) => { payload.method.area_reconciliation_tolerance.absolute_cap_m2 = 1e9; },
+  (payload) => { payload.method.area_reconciliation_tolerance.relative = 0.1; },
+  (payload) => { payload.method.area_reconciliation_tolerance.ulp_multiplier = 1e9; },
+  (payload) => { payload.method.sampled_projected_edge_deviation_tolerance_m = 1000; },
+  (payload) => { payload.method.minimum_cell_intersection_area_m2.absolute = 1; },
+  (payload) => { payload.method.minimum_cell_intersection_area_m2.relative_to_cell = 0.1; },
+]) {
+  const incompatibleTolerance = structuredClone(partialFixture);
+  mutate(incompatibleTolerance);
+  assert.throws(() => parseSolarZonalStatistics(incompatibleTolerance, actualSarahCatalogProduct), SolarAnalysisContractError,
+    "unbounded numeric tolerances cannot relax validation of a partial result");
+}
 
 const transientIdentity = createSolarAnalysisIdentity(context, "surface-transient", "Polygon", 1);
 const persistentIdentity = createSolarAnalysisIdentity(context, "surface-transient", "Polygon", 1, {

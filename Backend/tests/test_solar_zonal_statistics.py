@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import tempfile
 import unittest
@@ -445,7 +446,7 @@ class SolarZonalStatisticsTests(unittest.TestCase):
                 result = self.calculate(geometry, values, spec=spec)
                 coverage = result["coverage"]
                 self.assertEqual(result["status"], "available")
-                self.assertEqual(result["algorithm_version"], "1.0.1")
+                self.assertEqual(result["algorithm_version"], "1.0.2")
                 self.assertEqual(
                     result["method"]["area_reconciliation_tolerance"]["formula"],
                     "max(64 × ulp(área), min(1e-6 m², 5e-9 × área))",
@@ -477,6 +478,129 @@ class SolarZonalStatisticsTests(unittest.TestCase):
         self.assertAlmostEqual(coverage["total_geometry_area_m2"], expected_total, delta=0.02)
         self.assertAlmostEqual(coverage["within_raster_area_m2"], expected_inside, delta=0.02)
         self.assertAlmostEqual(coverage["valid_surface_percent"], 50.0, delta=1e-8)
+
+    def test_partial_oblique_hole_multipolygon_pixel_edges_and_nodata_reconcile(self):
+        spec = polygon_spec(width=20, height=20, resolution=0.1, origin=(0.0, 2.0))
+        values = np.ones((20, 20), dtype=np.float32)
+        values[11, 1] = NODATA
+        geometry = {
+            "type": "MultiPolygon",
+            "coordinates": [
+                [
+                    [[-0.20, 0.22], [0.42, 0.31], [0.36, 1.34], [-0.16, 1.24], [-0.20, 0.22]],
+                    [[-0.045, 0.52], [0.105, 0.535], [0.095, 0.705], [-0.035, 0.69], [-0.045, 0.52]],
+                ],
+                [
+                    [[1.14, 0.35], [1.71, 0.405], [1.66, 0.96], [1.185, 0.91], [1.14, 0.35]],
+                ],
+            ],
+        }
+        result = self.calculate(geometry, values, spec=spec)
+        coverage = result["coverage"]
+        quality = result["quality"]
+        self.assertEqual(result["status"], "partial_data")
+        self.assertEqual(result["algorithm_version"], "1.0.2")
+        self.assertGreater(coverage["outside_raster_area_m2"], 0)
+        self.assertGreater(coverage["nodata_area_m2"], 0)
+        self.assertGreater(coverage["valid_surface_area_m2"], 0)
+        self.assertAlmostEqual(
+            coverage["valid_surface_area_m2"] + coverage["nodata_area_m2"] + coverage["outside_raster_area_m2"],
+            coverage["total_geometry_area_m2"],
+            delta=_area_tolerance(coverage["total_geometry_area_m2"]),
+        )
+        self.assertAlmostEqual(
+            coverage["valid_surface_area_m2"] + coverage["nodata_area_m2"],
+            coverage["within_raster_area_m2"],
+            delta=_area_tolerance(coverage["within_raster_area_m2"]),
+        )
+        self.assertAlmostEqual(
+            coverage["valid_surface_percent"],
+            100 * coverage["valid_surface_area_m2"] / coverage["total_geometry_area_m2"],
+            places=10,
+        )
+        self.assertEqual(quality["intersected_unique_cell_count"], quality["valid_cell_count"] + quality["nodata_cell_count"])
+        self.assertGreater(quality["candidate_cell_count"], quality["intersected_unique_cell_count"])
+        self.assertGreater(quality["valid_cell_count"], 0)
+        self.assertGreater(quality["nodata_cell_count"], 0)
+
+    def test_sarah3_west_edge_drawn_geometry_reconciles_in_local_cea_coordinates(self):
+        # Equivalent to the OpenLayers → WGS84 → PostGIS geometry that returned
+        # HTTP 500 in the synthetic browser project. Its CEA x coordinates are
+        # about 7.2 million metres from zero, where global-coordinate GEOS area
+        # sums previously differed by 7.99e-6 m² across only six cells.
+        spec = polygon_spec(width=2, height=3, resolution=0.05, origin=(-65.0, 0.1))
+        values = np.ones((3, 2), dtype=np.float32)
+        geometry = rectangle(
+            -65.05389401812786,
+            -0.0021897741175394,
+            -64.94707704526185,
+            0.05121870549326957,
+        )
+        result = self.calculate(geometry, values, spec=spec)
+        coverage = result["coverage"]
+        expected_total = expected_rectangle_area(
+            -65.05389401812786,
+            -0.0021897741175394,
+            -64.94707704526185,
+            0.05121870549326957,
+        )
+        expected_inside = expected_rectangle_area(
+            -65.0,
+            -0.0021897741175394,
+            -64.94707704526185,
+            0.05121870549326957,
+        )
+        self.assertEqual(result["status"], "partial_data")
+        self.assertEqual(result["algorithm_version"], "1.0.2")
+        self.assertAlmostEqual(
+            coverage["raster_extent_percent"],
+            100.0 * expected_inside / expected_total,
+            delta=1e-8,
+        )
+        self.assertAlmostEqual(coverage["total_geometry_area_m2"], expected_total, delta=1e-4)
+        self.assertAlmostEqual(coverage["within_raster_area_m2"], expected_inside, delta=1e-4)
+        self.assertGreater(coverage["outside_raster_area_m2"], 0.0)
+        self.assertEqual(result["quality"]["valid_cell_count"], 6)
+        self.assertLessEqual(
+            abs(coverage["within_raster_area_m2"] - coverage["valid_surface_area_m2"]),
+            _area_tolerance(coverage["within_raster_area_m2"]),
+        )
+        self.assertLessEqual(
+            abs(coverage["total_geometry_area_m2"] - coverage["valid_surface_area_m2"] - coverage["outside_raster_area_m2"]),
+            _area_tolerance(coverage["total_geometry_area_m2"]),
+        )
+
+    def test_web_mercator_draw_round_trip_keeps_wgs84_analysis_area(self):
+        geometry_json = {
+            "type": "Polygon",
+            "coordinates": [[[24.72, 35.18], [24.735, 35.181], [24.734, 35.195], [24.721, 35.194], [24.72, 35.18]]],
+        }
+        geometry = ogr.CreateGeometryFromJson(json.dumps(geometry_json))
+        wgs84 = osr.SpatialReference()
+        wgs84.ImportFromEPSG(4326)
+        wgs84.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        web_mercator = osr.SpatialReference()
+        web_mercator.ImportFromEPSG(3857)
+        web_mercator.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        geometry.AssignSpatialReference(wgs84)
+        original = geometry.Clone()
+        geometry.Transform(osr.CoordinateTransformation(wgs84, web_mercator))
+        geometry.Transform(osr.CoordinateTransformation(web_mercator, wgs84))
+        round_trip = json.loads(geometry.ExportToJson())
+        for before, after in zip(geometry_json["coordinates"][0], round_trip["coordinates"][0]):
+            self.assertAlmostEqual(before[0], after[0], delta=1e-10)
+            self.assertAlmostEqual(before[1], after[1], delta=1e-10)
+
+        spec = polygon_spec(width=100, height=100, resolution=0.01, origin=(24.6, 35.35))
+        result = self.calculate(round_trip, np.ones((100, 100), dtype=np.float32), spec=spec)
+        self.assertEqual(result["algorithm_version"], "1.0.2")
+        self.assertEqual(result["status"], "available")
+        self.assertAlmostEqual(
+            result["coverage"]["valid_surface_area_m2"],
+            result["coverage"]["total_geometry_area_m2"],
+            delta=_area_tolerance(result["coverage"]["total_geometry_area_m2"]),
+        )
+        self.assertGreater(result["quality"]["valid_cell_count"], 1)
 
     def test_coverage_surfaces_reconcile(self):
         result = self.calculate(rectangle(-1, 1, 1, 2), [[1_000_000.0, 1_000_000.125], [0, 0]])

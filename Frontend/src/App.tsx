@@ -91,7 +91,7 @@ import { useNasaGibsDates } from "@/hooks/useNasaGibsDates";
 import { useSolarProducts } from "@/hooks/useSolarProducts";
 import { useSolarAnalysis } from "@/hooks/useSolarAnalysis";
 import { useSolarAnalysisPersistence } from "@/hooks/useSolarAnalysisPersistence";
-import { createSolarAnalysisIdentity, solarRequestGeometry } from "@/lib/solar-zonal-analysis";
+import { createSolarAnalysisIdentity, solarRequestGeometry, type SolarAnalysisIdentity } from "@/lib/solar-zonal-analysis";
 import { readSolarMapPreferences, SOLAR_PREFERENCE_KEYS, type SolarMapPreferences } from "@/lib/solar-map-preferences";
 import { selectSolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
 import { isNasaGibsProductId, NASA_GIBS_PRODUCT_IDS, type NasaGibsDateSelection, type NasaGibsProductId } from "@/lib/nasa-gibs";
@@ -1114,33 +1114,18 @@ export default function App() {
   const selectedPersistentIdentity = selectedElement
     ? geometryPersistence.analysisIdentityFor(selectedElement.id, projectCatalog.activeProjectId)
     : null;
-  const selectedSolarContextRef = useRef<{
-    surfaceId: string;
-    identity: typeof selectedSolarIdentity;
-    persistent: typeof selectedPersistentIdentity;
-    activeProjectId: string | null;
-  } | null>(null);
-  selectedSolarContextRef.current = selectedElement && selectedSolarIdentity
-    ? {
-      surfaceId: selectedElement.id,
-      identity: selectedSolarIdentity,
-      persistent: selectedPersistentIdentity,
-      activeProjectId: projectCatalog.activeProjectId,
-    }
-    : null;
-  const isSolarIdentityCurrent = useCallback((identity: NonNullable<typeof selectedSolarIdentity>, requireEligible = false) => {
-    const current = selectedSolarContextRef.current;
-    if (!current || current.surfaceId !== identity.surfaceId || current.identity?.key !== identity.key
-      || !current.persistent || !current.activeProjectId) return false;
-    const live = geometryPersistence.analysisIdentityFor(current.surfaceId, current.activeProjectId);
+  const isSolarIdentityCurrent = useCallback((identity: SolarAnalysisIdentity, requireEligible = false) => {
+    const persistent = identity.persistentIdentity;
+    if (!persistent || identity.contextKey !== geometryOperationContextKey) return false;
+    const live = geometryPersistence.analysisIdentityFor(identity.surfaceId, persistent.projectId);
     if (!live || live.projectId !== identity.persistentIdentity?.projectId
       || live.geometryId !== identity.persistentIdentity?.geometryId
       || live.geometryRevision !== identity.persistentIdentity?.geometryRevision
       || !geometryPersistence.isWorkspaceCurrent(live.workspace)) return false;
     if (!requireEligible) return true;
     return Boolean(live.eligible && !live.geometryChangesPending
-      && geometryPersistence.isAnalysisIdentityCurrent(current.surfaceId, current.activeProjectId, live));
-  }, [geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, geometryPersistence.isWorkspaceCurrent]);
+      && geometryPersistence.isAnalysisIdentityCurrent(identity.surfaceId, persistent.projectId, live));
+  }, [geometryOperationContextKey, geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, geometryPersistence.isWorkspaceCurrent]);
   const selectedSolarGeometry = selectedElement?.geometry.kind === "Area"
     ? solarRequestGeometry(selectedElement.geoJsonGeometry, selectedPersistentIdentity)
     : undefined;

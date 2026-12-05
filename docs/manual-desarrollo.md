@@ -1520,3 +1520,45 @@ No se leyó `.env`, ni se copiaron cookies, tokens o cabeceras. No se descargaro
 ### Estado de revisión
 
 La persistencia solar frontend queda preparada para revisión externa en `feat/gis-dss-integration`. DSS no recibe criterios solares, rendimiento fotovoltaico ni publicaciones. La preparación de 04C.5 se limita a que el backend exponga snapshots completos, versionados y recuperables; cualquier elegibilidad DSS requiere un hito posterior y aprobación externa. La cobertura parcial desde navegador y las dos pruebas de reinicio omitidas deben quedar explícitas en la revisión.
+
+
+## 04C.4B.1 — Estabilización de persistencia solar antes de DSS
+
+### Checkpoint y alcance
+
+Microhito en `feat/gis-dss-integration`, con GIS en `ba05da00773d48cf9d38b7e001f10c40a76208fd` y DSS en `0640244f45df55831a3f9d67cc61ba51165b5fc9` al comenzar. Se mantuvo aparte y sin cambios el ajuste local previo de `Frontend/src/components/DrawingToolbar.tsx`. DSS solo recibe este seguimiento; no se inició 04C.5 ni se tocó una migración.
+
+### Ciclo de vida y geometrías
+
+El controlador solar ahora deja terminar lecturas que pertenecen a una identidad de geometría aún válida aunque se seleccione otra superficie; las respuestas tardías siguen sujetas a contexto, sesión, revisión y geometría. Las escrituras confirmadas sobre otra superficie completan su estado; una respuesta perdida queda incierta y se resuelve al consultar historial. Edición, borrado y cambio de contexto invalidan las operaciones afectadas. Hidratación e historial ya no borran snapshots recibidos por guardados más recientes: generaciones por producto y orden `(calculated_at, saved_at, id)` reconcilian ambos órdenes de llegada. Cada detalle recuperado verifica proyecto, geometría, revisión local y del servidor, producto, identidad y condición de último snapshot. Los históricos pueden leerse sin marcarlos actuales.
+
+Sin catálogo activo, los productos de snapshots recuperados se pueden seleccionar para leerlos; esa recuperación no autoriza nuevos cálculos. La creación de geometría dibujada compara la respuesta con una equivalencia espacial acotada (`1e-7°`) y concilia una creación incierta con el registro confirmado, en vez de comparar de forma binaria cifras alteradas por la serialización Web Mercator/WGS84/PostGIS. PATCH conserva la comparación más estricta.
+
+### Diagnóstico reproducible de `partial_data`
+
+La geometría de QA se recuperó del proyecto sintético, no de coordenadas privadas. El producto era `pvgis6.annual_irradiation.sarah3.horizontal.2014-2024`; el anillo WGS84 guardado fue `(-65.05389401812786,-0.0021897741175394)`, `(-64.94707704526185,-0.0021897741175394)`, `(-64.94707704526185,0.05121870549326957)`, `(-65.05389401812786,0.05121870549326957)`, cierre al primer punto. El POST de navegador `POST /api/solar/zonal-statistics` devolvió inicialmente HTTP 500 y la ficha mostró el error genérico. El error interno fue `processing_error: Raster cell areas do not reconcile with the geometry inside the product extent.`
+
+El área ya recortada era `34,792,013.1740036 m²`; seis intersecciones de celdas reconstruían `34,792,013.17401159 m²`, una diferencia de `7.9870224 × 10⁻⁶ m²`. La tolerancia vigente es `1 × 10⁻⁶ m²` para esa escala. No era una ventana raster incompleta, NoData ni respuesta HTTP 200 rechazada por el cliente: la pérdida de precisión venía de operaciones GEOS con coordenadas CEA globales a millones de metros del origen.
+
+El motor traduce geometría, extensión y celdas a coordenadas locales centradas en el sobre CEA de la geometría antes del overlay; restaura el desplazamiento del centroide antes de convertirlo a WGS84. La reconciliación, el área mínima, el estado `partial_data` y los porcentajes no se relajaron. Como cambió el cálculo numérico, el algoritmo pasa de `1.0.1` a `1.0.2`; el esquema permanece `1.0`. Snapshots `1.0.1` siguen visibles en el historial y no se migraron ni recalcularon.
+
+La reproducción corregida devuelve `partial_data`, seis celdas válidas y `49.545454545440414 %`: total `70,222,411.91086274 m²`, dentro de extensión y válido `34,792,013.17400844 m²`, NoData `0 m²` y exterior `35,430,398.73685431 m²`. El contrato frontend mantiene límites de tolerancia (absoluto `1e-6 m²`, relativo `5e-9`, 64 ULP, desviación de borde `0.1 m`, límites de superficie celular), pero no exige coincidencia literal del texto descriptivo de la fórmula. El fixture nuevo contiene esta respuesta real y sintética de algoritmo `1.0.2`; se conserva el fixture real `1.0.1` para compatibilidad histórica.
+
+### Validación final
+
+| Área | Evidencia |
+| --- | --- |
+| Backend zonal/API/fingerprints/carreras | 56 pruebas unitarias aprobadas en el backend actualizado; incluye la reproducción oeste exacta y conserva `partial_data`. |
+| Persistencia HTTP/PostGIS | Clase de integración: 4 aprobadas y 1 omitida, la comprobación de reinicio ya validada en 04C.4A. Incluye lectura/escritura reales, concurrencia de revisión, `no_data`, parcial y coexistencia con snapshot topográfico para una geometría. Raster de solo lectura, manifiestos temporales y PostGIS en tmpfs independiente. |
+| Comparación objetiva | `ObjectiveComparisonApiIntegrationTests`: 2/2 aprobadas en el mismo stack aislado, con datos topográficos locales en solo lectura y sin añadir criterios solares. |
+| Frontend | `test:solar-analysis`, `test:solar-persistence`, `test:solar-map`, `test:projects-api`, `test:persistent-analyses`, `test:shared-session`, `test:objective-criteria`, `test:geometry-operations` (10/10), `test:geometry-buffer` (4/4), `typecheck` y `build` aprobados. Vite mantiene el aviso de chunks >500 kB. |
+| Navegador GIS autenticado | Tras corregir y recrear solo el backend GIS, `POST /api/solar/zonal-statistics` respondió HTTP 200; el parcial se mostró, `POST .../solar-analyses` respondió 201 y tras recargar se recuperó desde `GET .../solar-analyses` y su detalle. La interfaz mostró 49.5 %, seis celdas, 34.79 km² válidos, 35.43 km² fuera de extensión y 0 m² NoData. Un `GET` posterior abrió como histórico una revisión 1 `1.0.1` mientras la actual era la 2. |
+| Otros estados en navegador | ERA5 analizado explícitamente sobre la geometría parcial resultó `available`, 100 % y cuatro celdas. Un polígono sintético dibujado en la zona sin cobertura SARAH3 devolvió `no_data`, 0 celdas, 0 % y 74.28 km² fuera de extensión; elegir ERA5 de forma explícita devolvió `available`, 100 % y cuatro celdas. Una segunda geometría dibujada se guardó con respuesta de creación confirmada. La selección de producto no activa fallback automático. |
+
+El proyecto de QA preexistente se conservó y ahora contiene tres geometrías sintéticas; Area 5 conserva el snapshot parcial, Area 4 conserva las revisiones anteriores y la geometría de la prueba sin cobertura no tiene snapshot solar. No se borraron snapshots, fuentes raster, publicaciones, proyectos ni volúmenes. PostGIS habitual y QGIS Server, DSS backend/frontend y servicios de modelos permanecieron activos; se recreó solo el backend GIS y el frontend de desarrollo ya montaba el código local. WMS y capas base no se modificaron.
+
+Limitación: no se lanzó un análisis topográfico real desde el navegador habitual porque escribiría derivados/manifiestos en el volumen GIS persistente. Sí pasaron comparación objetiva y coexistencia solar/topográfica sobre infraestructura efímera. No se hizo la prueba del fixture de reinicio de nuevo por no cambiar el almacenamiento backend.
+
+### Propuesta 04C.5A (sin implementación)
+
+Identificar cada criterio solar por ID estable del producto PVGIS y plano (`horizontal` u `optimal_surface_tilt`), no por etiqueta visible. Mantener unidad `kWh/m²/year` y maximizar el valor. Exigir política de cobertura explícita y umbral acordado; marcar representatividad `single_cell` como advertencia/posible inelegibilidad según política aprobada. Solo comparar alternativas de igual producto, plano, unidad, esquema y versión de algoritmo, usando snapshots del último cálculo de la revisión actual. `no_data` y superficies ausentes son “no comparable” por defecto, sin imputación ni fallback. Preservar proveedor/edición, periodo, hashes del archivo y manifiesto, método, cobertura y revisión como procedencia; congelar el snapshot seleccionado y su identidad al publicar. Esperar revisión externa antes de iniciar este trabajo.

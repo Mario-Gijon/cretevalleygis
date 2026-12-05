@@ -97,6 +97,19 @@ assert.equal(created.id, geometryId);
 assert.equal(requests.length, 1);
 assert.equal(requests[0].method, "POST");
 
+const roundTripPolygon = structuredClone(polygon);
+roundTripPolygon.coordinates[0][1][0] += 1e-9;
+mockFetch(() => json(storedGeometry({ geometry: roundTripPolygon }), 201));
+const roundTripCreated = await createGeometry(projectId, { name: "Área", geometry: polygon });
+assert.equal(roundTripCreated.geometry.coordinates[0][1][0], roundTripPolygon.coordinates[0][1][0],
+  "a confirmed create accepts sub-centimetre CRS serialization noise and uses the server geometry as canonical");
+
+const mismatchedPolygon = structuredClone(polygon);
+mismatchedPolygon.coordinates[0][1][0] += 2e-7;
+mockFetch(() => json(storedGeometry({ geometry: mismatchedPolygon }), 201));
+await assert.rejects(createGeometry(projectId, { name: "Área", geometry: polygon }), (error) => error.outcomeUncertain === true,
+  "a materially different geometry remains an uncertain create");
+
 // Project metadata PATCH sends only explicitly editable values and requires If-Match.
 mockFetch((url, init) => {
   assert.equal(url, `/api/projects/${projectId}`);

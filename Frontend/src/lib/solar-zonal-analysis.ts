@@ -1,6 +1,13 @@
 import type { GeoJSONDrawingGeometry, GeoJSONSurfaceGeometry, SurfaceGeometryType } from "@/lib/geometry-types";
 import type { SolarProduct } from "@/lib/solar-products";
 
+const MAX_EDGE_DEVIATION_TOLERANCE_M = 0.1;
+const MAX_CELL_AREA_ABSOLUTE_TOLERANCE_M2 = 1e-6;
+const MAX_CELL_AREA_RELATIVE_TOLERANCE = 1e-12;
+const MAX_AREA_RECONCILIATION_ABSOLUTE_CAP_M2 = 1e-6;
+const MAX_AREA_RECONCILIATION_RELATIVE_TOLERANCE = 5e-9;
+const MAX_AREA_RECONCILIATION_ULP_MULTIPLIER = 64;
+
 export type SolarAnalysisIdentity = {
   contextKey: string;
   key: string;
@@ -233,15 +240,21 @@ export function parseSolarZonalStatistics(value: unknown, product?: SolarProduct
     "weighting", "area", "raster_read", "boundary_semantics", "accumulation", "edge_densification",
     "sampled_projected_edge_deviation_tolerance_m", "minimum_cell_intersection_area_m2", "area_reconciliation_tolerance",
   ]) || ![method.weighting, method.area, method.raster_read, method.boundary_semantics, method.accumulation, method.edge_densification].every(nonEmpty)
-    || !finite(method.sampled_projected_edge_deviation_tolerance_m, 0)) throw new SolarAnalysisContractError();
+    || !finite(method.sampled_projected_edge_deviation_tolerance_m, 0)
+    || method.sampled_projected_edge_deviation_tolerance_m > MAX_EDGE_DEVIATION_TOLERANCE_M) throw new SolarAnalysisContractError();
   const minIntersection = method.minimum_cell_intersection_area_m2;
   if (!isRecord(minIntersection) || !exactKeys(minIntersection, ["absolute", "relative_to_cell", "relative_to_total_geometry"])
-    || !finite(minIntersection.absolute, 0) || !finite(minIntersection.relative_to_cell, 0)
-    || !finite(minIntersection.relative_to_total_geometry, 0)) throw new SolarAnalysisContractError();
+    || !finite(minIntersection.absolute, 0) || minIntersection.absolute > MAX_CELL_AREA_ABSOLUTE_TOLERANCE_M2
+    || !finite(minIntersection.relative_to_cell, 0) || minIntersection.relative_to_cell > MAX_CELL_AREA_RELATIVE_TOLERANCE
+    || !finite(minIntersection.relative_to_total_geometry, 0) || minIntersection.relative_to_total_geometry > MAX_CELL_AREA_RELATIVE_TOLERANCE) {
+    throw new SolarAnalysisContractError();
+  }
   const tolerance = method.area_reconciliation_tolerance;
   if (!isRecord(tolerance) || !exactKeys(tolerance, ["absolute_cap_m2", "relative", "ulp_multiplier", "formula"])
-    || !finite(tolerance.absolute_cap_m2, 0) || !finite(tolerance.relative, 0)
-    || !finite(tolerance.ulp_multiplier, 1) || !nonEmpty(tolerance.formula) || tolerance.formula.length > 256) throw new SolarAnalysisContractError();
+    || !finite(tolerance.absolute_cap_m2, 0) || tolerance.absolute_cap_m2 > MAX_AREA_RECONCILIATION_ABSOLUTE_CAP_M2
+    || !finite(tolerance.relative, 0) || tolerance.relative > MAX_AREA_RECONCILIATION_RELATIVE_TOLERANCE
+    || !finite(tolerance.ulp_multiplier, 1) || tolerance.ulp_multiplier > MAX_AREA_RECONCILIATION_ULP_MULTIPLIER
+    || !nonEmpty(tolerance.formula) || tolerance.formula.length > 256) throw new SolarAnalysisContractError();
 
   const statistics = validStats(value.statistics, status);
   if (!statistics) throw new SolarAnalysisContractError();

@@ -7,7 +7,9 @@ import {
   SolarPersistenceContractError,
   listSolarAnalysisSnapshots,
   parseSolarAnalysisDetail,
+  parseSolarAnalysisSummary,
   saveSolarAnalysisSnapshot,
+  solarProductSelectionFallback,
 } from "../src/lib/solar-analysis-persistence.ts";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -75,6 +77,8 @@ function deferred() {
 }
 
 assert.equal(parseSolarAnalysisDetail(detail, projectId, geometryId).result.statistics.weighted_mean, 1200);
+assert.throws(() => parseSolarAnalysisSummary({ ...summary, geometry_revision: 4, current_geometry_revision: 3, is_current_revision: false }, projectId, geometryId), SolarPersistenceContractError,
+  "a snapshot cannot be from a geometry revision newer than the server's current revision");
 assert.throws(() => parseSolarAnalysisDetail({ ...detail, project_id: "44444444-4444-4444-8444-444444444444" }, projectId, geometryId), SolarPersistenceContractError);
 assert.throws(() => parseSolarAnalysisDetail({ ...detail, persistence_schema_version: "2.0" }, projectId, geometryId), SolarPersistenceCompatibilityError);
 const retiredProductId = "pvgis-retired-product-2020";
@@ -86,6 +90,10 @@ const retiredDetail = {
 };
 assert.equal(parseSolarAnalysisDetail(retiredDetail, projectId, geometryId).result.product.id, retiredProductId,
   "a stored product snapshot remains structurally readable after its catalog entry is retired");
+assert.equal(solarProductSelectionFallback("", [retiredProductId]), retiredProductId,
+  "a recovered product remains selectable when no active catalog product exists");
+assert.equal(solarProductSelectionFallback(productId, [retiredProductId]), productId,
+  "the active catalog selection takes precedence over historical products");
 
 const paths = [];
 const listRequester = async (input) => {
@@ -167,8 +175,8 @@ await controller.save(identity, productId, solarResult, fingerprint, () => isCur
 assert.equal(controller.stateFor(identity, productId).save.status, "uncertain");
 assert.match(controller.stateFor(identity, productId).save.message, /podría haberse guardado/);
 assert.doesNotMatch(controller.stateFor(identity, productId).save.message, /internal network detail/);
-assert.equal(controller.stateFor(identity, productId).savedForProduct.id, analysisId,
-  "an uncertain write does not clear a previously recovered snapshot");
+assert.equal(controller.stateFor(identity, productId).savedForProduct, null,
+  "an uncertain write is removed from the current cache until history confirms the latest snapshot");
 
 responseMode = "conflict";
 await controller.save(identity, productId, solarResult, fingerprint, () => isCurrent(identity, true));
@@ -200,4 +208,194 @@ assert.equal(controller.stateFor(identity, productId).save.status, "saved",
   "a controller reused after effect cleanup is reactivated by its next snapshot");
 controller.dispose();
 
-console.log("Solar persistence contracts, real async save/hydration/history flow, uncertainty, idempotency, and stale-context protection passed.");
+const identityB = createSolarAnalysisIdentity(context, "surface-two", "Polygon", 1, {
+  projectId,
+  geometryId: "66666666-6666-4666-8666-666666666666",
+  geometryRevision: 1,
+});
+const changedProjectIdentity = createSolarAnalysisIdentity("project:two|session:user", "surface-one", "Polygon", 1, {
+  projectId: "44444444-4444-4444-8444-444444444444",
+  geometryId: "55555555-5555-4555-8555-555555555555",
+  geometryRevision: 1,
+});
+const pagePayload = (items, limit = 100) => ({ items, limit, offset: 0, has_more: false, next_offset: null });
+const detailTwo = {
+  ...detail,
+  id: "77777777-7777-4777-8777-777777777777",
+  calculated_at: "2026-12-05T13:00:00Z",
+  saved_at: "2026-12-05T13:01:00Z",
+};
+
+// A -> B -> A while hydration is pending must settle against A's still-live identity.
+const hydrationResponse = deferred();
+const hydrationLifecycle = new SolarAnalysisPersistenceController(async (input) => {
+  const url = String(input);
+  if (url.includes("current_only=true")) return hydrationResponse.promise;
+  if (url.endsWith(`/${analysisId}`)) return response(detail);
+  throw new Error(`unexpected hydration request: ${url}`);
+});
+hydrationLifecycle.updateSnapshot(context, [identity, identityB]);
+let visibleIdentity = identity;
+const visibleCheck = (expected) => expected.key === visibleIdentity.key;
+const pendingHydration = hydrationLifecycle.hydrate(identity, () => visibleCheck(identity));
+await new Promise((resolve) => setImmediate(resolve));
+visibleIdentity = identityB;
+hydrationResponse.resolve(response(pagePayload([summary])));
+await pendingHydration;
+assert.equal(hydrationLifecycle.stateFor(identity, productId).hydration.status, "loaded",
+  "A's recovery completes even while B is selected, so returning to A cannot leave it stuck loading");
+assert.equal(hydrationLifecycle.stateFor(identity, productId).savedForProduct.id, analysisId);
+visibleIdentity = identity;
+hydrationLifecycle.dispose();
+
+// A confirmed save and an explicit conflict both settle while another surface is visible.
+for (const mode of ["confirmed", "failed"]) {
+  const postResponse = deferred();
+  const saveWhileAway = new SolarAnalysisPersistenceController(async (_input, init = {}) => {
+    if (init.method === "POST") return postResponse.promise;
+    return response(detail);
+  });
+  saveWhileAway.updateSnapshot(context, [identity, identityB]);
+  visibleIdentity = identity;
+  const pending = saveWhileAway.save(identity, productId, solarResult, fingerprint, () => visibleCheck(identity));
+  await new Promise((resolve) => setImmediate(resolve));
+  visibleIdentity = identityB;
+  postResponse.resolve(mode === "confirmed" ? response(detail, 201) : response({ detail: "safe conflict" }, 412));
+  await pending;
+  assert.equal(saveWhileAway.hasActiveSave(), false, `${mode} save releases its global saving lock`);
+  assert.notEqual(saveWhileAway.stateFor(identity, productId).save.status, "saving",
+    `${mode} save does not remain blocked when A is no longer selected`);
+  assert.equal(saveWhileAway.stateFor(identity, productId).save.status, mode === "confirmed" ? "saved" : "conflict");
+  if (mode === "confirmed") assert.equal(saveWhileAway.stateFor(identity, productId).savedForProduct.id, analysisId);
+  saveWhileAway.dispose();
+}
+
+// A lost POST confirmation is uncertain, and an explicit history read can reconcile it.
+const uncertainSave = new SolarAnalysisPersistenceController(async (input, init = {}) => {
+  const url = String(input);
+  if (init.method === "POST") throw new Error("connection dropped after request dispatch");
+  if (url.includes("/solar-analyses/") && !url.includes("?")) return response(detail);
+  return response(pagePayload([summary], url.includes("current_only=true") ? 100 : 20));
+});
+uncertainSave.updateSnapshot(context, [identity, identityB]);
+visibleIdentity = identity;
+await uncertainSave.save(identity, productId, solarResult, fingerprint, () => visibleCheck(identity));
+visibleIdentity = identityB;
+assert.equal(uncertainSave.stateFor(identity, productId).save.status, "uncertain");
+await uncertainSave.loadHistory(identity, { productId, limit: 20 }, () => visibleCheck(identity));
+visibleIdentity = identity;
+const pendingRecoveryDetail = uncertainSave.selectHistory(identity, analysisId, () => visibleCheck(identity));
+await new Promise((resolve) => setImmediate(resolve));
+visibleIdentity = identityB;
+await pendingRecoveryDetail;
+assert.equal(uncertainSave.stateFor(identity, productId).historicalDetail.status, "loaded");
+assert.equal(uncertainSave.stateFor(identity, productId).savedForProduct.id, analysisId,
+  "history can reconcile a write whose response was lost without claiming cancellation rolled it back");
+uncertainSave.dispose();
+
+// Both orderings of a list/detail recovery racing a new save preserve the newer snapshot.
+const pendingList = deferred();
+const hydrateFirst = new SolarAnalysisPersistenceController(async (input, init = {}) => {
+  const url = String(input);
+  if (init.method === "POST") return response(detailTwo, 201);
+  if (url.includes("current_only=true")) return pendingList.promise;
+  return response(detail);
+});
+hydrateFirst.updateSnapshot(context, [identity]);
+const staleHydration = hydrateFirst.hydrate(identity, () => true);
+await new Promise((resolve) => setImmediate(resolve));
+await hydrateFirst.save(identity, productId, solarResult, fingerprint, () => true);
+pendingList.resolve(response(pagePayload([summary])));
+await staleHydration;
+assert.equal(hydrateFirst.stateFor(identity, productId).savedForProduct.id, detailTwo.id,
+  "a hydration started before save cannot replace a more recently confirmed snapshot");
+hydrateFirst.dispose();
+
+const pendingPost = deferred();
+const saveFirst = new SolarAnalysisPersistenceController(async (input, init = {}) => {
+  const url = String(input);
+  if (init.method === "POST") return pendingPost.promise;
+  if (url.includes("current_only=true")) return response(pagePayload([summary]));
+  return response(detail);
+});
+saveFirst.updateSnapshot(context, [identity]);
+const pendingNewSave = saveFirst.save(identity, productId, solarResult, fingerprint, () => true);
+await new Promise((resolve) => setImmediate(resolve));
+await saveFirst.hydrate(identity, () => true);
+assert.equal(saveFirst.stateFor(identity, productId).hydration.status, "error",
+  "a recovery that finishes during a save requests explicit reconciliation instead of publishing stale data");
+pendingPost.resolve(response(detailTwo, 201));
+await pendingNewSave;
+assert.equal(saveFirst.stateFor(identity, productId).savedForProduct.id, detailTwo.id);
+assert.equal(saveFirst.stateFor(identity, productId).hydration.status, "loaded");
+saveFirst.dispose();
+
+// The list/detail boundary rejects a changed server revision; old history remains readable only as history.
+const changedRevisionDetail = {
+  ...detail,
+  current_geometry_revision: 4,
+  is_current_revision: false,
+};
+const revisionRace = new SolarAnalysisPersistenceController(async (input) => {
+  const url = String(input);
+  if (url.includes("current_only=true")) return response(pagePayload([summary]));
+  return response(changedRevisionDetail);
+});
+revisionRace.updateSnapshot(context, [identity]);
+await revisionRace.hydrate(identity, () => true);
+assert.equal(revisionRace.stateFor(identity, productId).hydration.status, "error");
+assert.equal(revisionRace.stateFor(identity, productId).savedForProduct, null,
+  "a detail whose server revision advanced after listing never enters the current cache");
+revisionRace.dispose();
+
+const historicalDetail = {
+  ...detail,
+  geometry_revision: 2,
+  current_geometry_revision: 3,
+  is_current_revision: false,
+  is_latest_for_revision_and_product: false,
+};
+const pendingHistoryPage = deferred();
+const pendingHistoricalDetail = deferred();
+const historyLifecycle = new SolarAnalysisPersistenceController(async (input) => {
+  const url = String(input);
+  if (url.includes("/solar-analyses/") && !url.includes("?")) return pendingHistoricalDetail.promise;
+  return pendingHistoryPage.promise;
+});
+historyLifecycle.updateSnapshot(context, [identity, identityB]);
+visibleIdentity = identity;
+const pendingHistory = historyLifecycle.loadHistory(identity, { limit: 20 }, () => visibleCheck(identity));
+await new Promise((resolve) => setImmediate(resolve));
+visibleIdentity = identityB;
+pendingHistoryPage.resolve(response(pagePayload([{ ...summary, geometry_revision: 2, is_current_revision: false }], 20)));
+await pendingHistory;
+assert.ok(historyLifecycle.stateFor(identity, productId).history.page);
+visibleIdentity = identity;
+const pendingHistoricalRead = historyLifecycle.selectHistory(identity, analysisId, () => visibleCheck(identity));
+await new Promise((resolve) => setImmediate(resolve));
+visibleIdentity = identityB;
+pendingHistoricalDetail.resolve(response(historicalDetail));
+await pendingHistoricalRead;
+assert.equal(historyLifecycle.stateFor(identity, productId).historicalDetail.status, "loaded",
+  "a selected historical detail finishes even if the viewer changes surfaces");
+assert.equal(historyLifecycle.stateFor(identity, productId).savedForProduct, null,
+  "an older revision remains readable but cannot become the current result");
+historyLifecycle.dispose();
+
+// A project/session switch invalidates delayed reads even if their transport ignores abort.
+const delayedProjectRead = deferred();
+const projectSwitch = new SolarAnalysisPersistenceController(async (input) => {
+  if (String(input).includes("current_only=true")) return delayedProjectRead.promise;
+  return response(detail);
+});
+projectSwitch.updateSnapshot(context, [identity]);
+const oldProjectHydration = projectSwitch.hydrate(identity, () => true);
+await new Promise((resolve) => setImmediate(resolve));
+projectSwitch.updateSnapshot(changedProjectIdentity.contextKey, [changedProjectIdentity]);
+delayedProjectRead.resolve(response(pagePayload([summary])));
+await oldProjectHydration;
+assert.equal(projectSwitch.stateFor(changedProjectIdentity, productId).savedForProduct, null);
+assert.equal(projectSwitch.stateFor(identity, productId).hydration.status, "idle");
+projectSwitch.dispose();
+
+console.log("Solar persistence contracts, async lifecycle and race regressions, history recovery, idempotency, and stale-context protection passed.");

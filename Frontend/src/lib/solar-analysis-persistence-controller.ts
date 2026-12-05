@@ -8,6 +8,7 @@ import {
   SolarPersistenceContractError,
   type SolarAnalysisDetail,
   type SolarAnalysisPage,
+  type SolarAnalysisSummary,
   type SolarHistoryFilters,
 } from "./solar-analysis-persistence.ts";
 
@@ -21,6 +22,8 @@ export type SolarHistoricalDetailState = { status: "idle" | "loading" | "loaded"
 type IdentityRecord = {
   hydration: SolarHydrationState;
   currentByProduct: Map<string, SolarAnalysisDetail>;
+  currentProductGeneration: Map<string, number>;
+  snapshotGeneration: number;
   saves: Map<string, SolarSaveState>;
   history: SolarHistoryState;
   historyRequestKey: string | null;
@@ -47,6 +50,8 @@ function identityRecord(): IdentityRecord {
   return {
     hydration: { status: "idle" },
     currentByProduct: new Map(),
+    currentProductGeneration: new Map(),
+    snapshotGeneration: 0,
     saves: new Map(),
     history: { status: "idle" },
     historyRequestKey: null,
@@ -57,6 +62,51 @@ function identityRecord(): IdentityRecord {
 
 function keyFor(identity: SolarAnalysisIdentity): string {
   return identity.key;
+}
+
+function compareSnapshotRecency(left: SolarAnalysisDetail, right: SolarAnalysisDetail): number {
+  const calculated = Date.parse(left.calculated_at) - Date.parse(right.calculated_at);
+  if (calculated !== 0) return calculated;
+  const saved = Date.parse(left.saved_at) - Date.parse(right.saved_at);
+  if (saved !== 0) return saved;
+  const leftId = left.id.toLowerCase();
+  const rightId = right.id.toLowerCase();
+  return leftId === rightId ? 0 : leftId > rightId ? 1 : -1;
+}
+
+function compareSummaryRecency(left: SolarAnalysisSummary, right: SolarAnalysisSummary): number {
+  const calculated = Date.parse(left.calculated_at) - Date.parse(right.calculated_at);
+  if (calculated !== 0) return calculated;
+  const saved = Date.parse(left.saved_at) - Date.parse(right.saved_at);
+  if (saved !== 0) return saved;
+  const leftId = left.id.toLowerCase();
+  const rightId = right.id.toLowerCase();
+  return leftId === rightId ? 0 : leftId > rightId ? 1 : -1;
+}
+
+function isCurrentDetailForIdentity(
+  identity: SolarAnalysisIdentity,
+  detail: SolarAnalysisDetail,
+  productId: string,
+  summary?: SolarAnalysisSummary,
+): boolean {
+  const persistent = identity.persistentIdentity;
+  return Boolean(persistent
+    && detail.project_id === persistent.projectId
+    && detail.geometry_id === persistent.geometryId
+    && detail.geometry_revision === persistent.geometryRevision
+    && detail.current_geometry_revision === persistent.geometryRevision
+    && detail.is_current_revision
+    && detail.is_latest_for_revision_and_product
+    && detail.product_id === productId
+    && (!summary || (detail.id === summary.id
+      && detail.calculated_at === summary.calculated_at
+      && detail.saved_at === summary.saved_at
+      && detail.geometry_revision === summary.geometry_revision
+      && detail.current_geometry_revision === summary.current_geometry_revision
+      && detail.product_id === summary.product_id
+      && detail.is_current_revision === summary.is_current_revision
+      && detail.is_latest_for_revision_and_product === summary.is_latest_for_revision_and_product)));
 }
 
 function safeError(error: unknown, fallback: string): { status: "error" | "uncertain" | "conflict"; message: string; httpStatus?: number } {
@@ -77,7 +127,7 @@ export class SolarAnalysisPersistenceController {
   private identityKeys = new Map<string, string>();
   private records = new Map<string, IdentityRecord>();
   private reads = new Map<string, ActiveRead>();
-  private activeSave: { requestKey: string; identityKey: string; id: number; controller: AbortController } | null = null;
+  private activeSave: { requestKey: string; identityKey: string; productId: string; id: number; controller: AbortController } | null = null;
   private requestId = 0;
   private version = 0;
   private listeners = new Set<() => void>();
@@ -118,7 +168,8 @@ export class SolarAnalysisPersistenceController {
     this.identityKeys = next;
     // Active writes are deliberately allowed to settle; they may already have committed.
     // Abort the browser wait and use operation tokens so late responses cannot be published elsewhere.
-    if (this.activeSave && this.activeSave.identityKey !== [...next.values()].find((key) => key === this.activeSave?.identityKey)) {
+    const nextIdentityKeys = new Set(next.values());
+    if (this.activeSave && !nextIdentityKeys.has(this.activeSave.identityKey)) {
       this.activeSave.controller.abort();
     }
     this.notify();
@@ -152,6 +203,8 @@ export class SolarAnalysisPersistenceController {
     if (!persistent || !this.isCurrent(identity) || !isCurrent(false)) return;
     const record = this.record(identity);
     if (record.hydration.status === "loading" || record.hydration.status === "loaded") return;
+    const generationAtStart = record.snapshotGeneration;
+    const saveStatesAtStart = new Map(record.saves);
     const controller = new AbortController();
     const readKey = `${identity.key}|hydrate`;
     const op = this.beginRead(readKey, identity.key, controller);
@@ -161,9 +214,19 @@ export class SolarAnalysisPersistenceController {
       const currentSummaries = [];
       let offset = 0;
       for (let pageIndex = 0; pageIndex < 5; pageIndex += 1) {
-        if (!this.isReadCurrent(identity, readKey, op, isCurrent)) return;
+        if (!this.isReadCurrent(identity, readKey, op)) return;
         const page = await listSolarAnalysisSnapshots(identity, { currentOnly: true, limit: 100, offset }, this.request, controller.signal);
-        if (!this.isReadCurrent(identity, readKey, op, isCurrent)) return;
+        if (!this.isReadCurrent(identity, readKey, op)) return;
+        for (const item of page.items) {
+          if (item.geometry_revision !== persistent.geometryRevision
+            || item.current_geometry_revision !== persistent.geometryRevision
+            || !item.is_current_revision) {
+            throw new SolarPersistenceApiError(
+              "La revisión de la geometría cambió durante la recuperación. Actualiza la superficie e inténtalo de nuevo.",
+              412,
+            );
+          }
+        }
         currentSummaries.push(...page.items.filter((item) => item.is_latest_for_revision_and_product));
         if (!page.has_more || page.next_offset === null) break;
         offset = page.next_offset;
@@ -171,21 +234,42 @@ export class SolarAnalysisPersistenceController {
       const latestByProduct = new Map<string, (typeof currentSummaries)[number]>();
       currentSummaries.forEach((item) => {
         const previous = latestByProduct.get(item.product_id);
-        if (!previous || Date.parse(item.calculated_at) > Date.parse(previous.calculated_at)
-          || (item.calculated_at === previous.calculated_at && Date.parse(item.saved_at) > Date.parse(previous.saved_at))) {
+        if (!previous || compareSummaryRecency(item, previous) > 0) {
           latestByProduct.set(item.product_id, item);
         }
       });
-      const details = await Promise.all([...latestByProduct.values()].map((item) =>
+      const expectedSummaries = [...latestByProduct.values()];
+      const details = await Promise.all(expectedSummaries.map((item) =>
         getSolarAnalysisSnapshot(identity, item.id, this.request, controller.signal)));
-      if (!this.isReadCurrent(identity, readKey, op, isCurrent)) return;
-      record.currentByProduct.clear();
+      if (!this.isReadCurrent(identity, readKey, op)) return;
+      if (details.some((detail, index) => !isCurrentDetailForIdentity(
+        identity, detail, expectedSummaries[index].product_id, expectedSummaries[index],
+      ))) {
+        throw new SolarPersistenceApiError(
+          "La revisión o el último análisis cambiaron entre el listado y el detalle. Recupera la geometría antes de volver a intentarlo.",
+          412,
+        );
+      }
+      let refreshRequired = false;
       details.slice(0, MAX_CURRENT_PRODUCTS_PER_SURFACE).forEach((detail) => {
-        if (detail.is_current_revision && detail.is_latest_for_revision_and_product) record.currentByProduct.set(detail.product_id, detail);
+        const saveStateAtStart = saveStatesAtStart.get(detail.product_id)?.status;
+        const saveStateNow = record.saves.get(detail.product_id)?.status;
+        const productGeneration = record.currentProductGeneration.get(detail.product_id) ?? 0;
+        const mutationDuringRead = productGeneration > generationAtStart;
+        const unsettledSave = saveStateNow === "saving"
+          || (saveStateNow === "uncertain" && (mutationDuringRead || saveStateAtStart === "saving"));
+        if (unsettledSave) {
+          if (saveStateNow === "uncertain") record.currentByProduct.delete(detail.product_id);
+          refreshRequired = true;
+          return;
+        }
+        this.rememberCurrentSnapshot(record, detail);
       });
-      record.hydration = { status: "loaded" };
+      record.hydration = refreshRequired
+        ? { status: "error", message: "La recuperación coincidió con un guardado. Vuelve a consultar los análisis guardados." }
+        : { status: "loaded" };
     } catch (error) {
-      if (!this.isReadCurrent(identity, readKey, op, isCurrent)) return;
+      if (!this.isReadCurrent(identity, readKey, op)) return;
       if (error instanceof DOMException && error.name === "AbortError") return;
       record.hydration = { status: "error", message: safeError(error, "No se pudo recuperar el análisis guardado.").message };
     } finally {
@@ -206,34 +290,44 @@ export class SolarAnalysisPersistenceController {
       || result.product.id !== productId || !this.isCurrent(identity) || !isCurrent(true) || this.activeSave) return;
     const record = this.record(identity);
     const requestKey = `${identity.key}|${productId}|${++this.requestId}`;
-    const activeSave = { requestKey, identityKey: identity.key, id: ++this.requestId, controller: new AbortController() };
+    const activeSave = { requestKey, identityKey: identity.key, productId, id: ++this.requestId, controller: new AbortController() };
     const operationId = activeSave.id;
+    record.snapshotGeneration += 1;
+    record.currentProductGeneration.set(productId, record.snapshotGeneration);
     record.saves.set(productId, { status: "saving" });
+    this.abortRead(`${identity.key}|history`);
+    record.history = { status: "idle" };
+    record.historyRequestKey = null;
+    this.abortRead(`${identity.key}|detail`);
+    record.selectedHistoryId = null;
+    record.historicalDetail = { status: "idle" };
     this.activeSave = activeSave;
     this.notify();
     try {
       const saved = await saveSolarAnalysisSnapshot(identity, productId, executionFingerprint, this.request, activeSave.controller.signal);
-      if (!this.isCurrent(identity) || !isCurrent(true) || this.activeSave !== activeSave || operationId !== activeSave.id) return;
+      if (!this.isCurrent(identity) || this.activeSave !== activeSave || operationId !== activeSave.id) return;
       const detail = saved.detail;
-      if (detail.project_id !== persistent.projectId || detail.geometry_id !== persistent.geometryId
-        || detail.geometry_revision !== persistent.geometryRevision || detail.product_id !== productId
+      if (!isCurrentDetailForIdentity(identity, detail, productId)
         || detail.execution_fingerprint !== executionFingerprint) {
         record.saves.set(productId, { status: "conflict", message: "El servidor devolvió un snapshot distinto del análisis solicitado." });
+        record.currentByProduct.delete(productId);
+        record.hydration = { status: "error", message: "La revisión guardada en el servidor ya no coincide. Actualiza la geometría antes de analizar." };
         return;
       }
-      if (detail.is_current_revision && detail.is_latest_for_revision_and_product) {
-        record.currentByProduct.set(productId, detail);
-        record.saves.set(productId, { status: "saved", analysisId: detail.id, httpStatus: saved.status });
-        this.abortRead(`${identity.key}|history`);
-        record.history = { status: "idle" };
-        record.historyRequestKey = null;
-      } else {
-        record.saves.set(productId, { status: "conflict", message: "La geometría cambió durante el guardado. Recupera la revisión actual y vuelve a analizar." });
+      this.rememberCurrentSnapshot(record, detail);
+      record.saves.set(productId, { status: "saved", analysisId: detail.id, httpStatus: saved.status });
+      if (record.hydration.status === "error"
+        && record.hydration.message === "La recuperación coincidió con un guardado. Vuelve a consultar los análisis guardados.") {
+        record.hydration = { status: "loaded" };
       }
     } catch (error) {
-      if (!this.isCurrent(identity) || !isCurrent(true) || this.activeSave !== activeSave || operationId !== activeSave.id) return;
+      if (!this.isCurrent(identity) || this.activeSave !== activeSave || operationId !== activeSave.id) return;
       const failure = safeError(error, "No se pudo guardar el análisis solar.");
       record.saves.set(productId, { ...failure, ...(failure.httpStatus ? { httpStatus: failure.httpStatus } : {}) });
+      if (failure.status === "uncertain") {
+        record.currentByProduct.delete(productId);
+        record.hydration = { status: "error", message: "El guardado quedó sin confirmación. Consulta el historial para reconciliar el snapshot." };
+      }
     } finally {
       if (this.activeSave === activeSave) this.activeSave = null;
       if (!this.disposed) this.notify();
@@ -259,7 +353,7 @@ export class SolarAnalysisPersistenceController {
 
   async loadHistory(identity: SolarAnalysisIdentity, filters: SolarHistoryFilters, isCurrent: SolarIdentityCurrentCheck): Promise<void> {
     if (!identity.persistentIdentity || !this.isCurrent(identity) || !isCurrent(false)) return;
-    const requestKey = JSON.stringify([filters.productId ?? null, filters.geometryRevision ?? null, filters.currentOnly ?? null, filters.offset ?? 0]);
+    const requestKey = JSON.stringify([filters.productId ?? null, filters.geometryRevision ?? null, filters.currentOnly ?? null, filters.limit ?? null, filters.offset ?? 0]);
     const record = this.record(identity);
     if (record.history.status === "loading" && record.historyRequestKey === requestKey) return;
     const controller = new AbortController();
@@ -272,10 +366,10 @@ export class SolarAnalysisPersistenceController {
     this.notify();
     try {
       const page = await listSolarAnalysisSnapshots(identity, filters, this.request, controller.signal);
-      if (!this.isReadCurrent(identity, readKey, op, isCurrent)) return;
+      if (!this.isReadCurrent(identity, readKey, op)) return;
       record.history = { status: "loaded", page };
     } catch (error) {
-      if (!this.isReadCurrent(identity, readKey, op, isCurrent)) return;
+      if (!this.isReadCurrent(identity, readKey, op)) return;
       if (error instanceof DOMException && error.name === "AbortError") return;
       record.history = { status: "error", message: safeError(error, "No se pudo consultar el historial solar.").message };
     } finally {
@@ -295,13 +389,13 @@ export class SolarAnalysisPersistenceController {
     this.notify();
     try {
       const detail = await getSolarAnalysisSnapshot(identity, analysisId, this.request, controller.signal);
-      if (!this.isReadCurrent(identity, readKey, op, isCurrent) || record.selectedHistoryId !== analysisId) return;
+      if (!this.isReadCurrent(identity, readKey, op) || record.selectedHistoryId !== analysisId) return;
       record.historicalDetail = { status: "loaded", detail };
-      if (detail.is_current_revision && detail.is_latest_for_revision_and_product) {
-        record.currentByProduct.set(detail.product_id, detail);
+      if (isCurrentDetailForIdentity(identity, detail, detail.product_id)) {
+        this.rememberCurrentSnapshot(record, detail);
       }
     } catch (error) {
-      if (!this.isReadCurrent(identity, readKey, op, isCurrent) || record.selectedHistoryId !== analysisId) return;
+      if (!this.isReadCurrent(identity, readKey, op) || record.selectedHistoryId !== analysisId) return;
       if (error instanceof DOMException && error.name === "AbortError") return;
       record.historicalDetail = { status: "error", message: safeError(error, "No se pudo recuperar el snapshot histórico.").message };
     } finally {
@@ -323,7 +417,27 @@ export class SolarAnalysisPersistenceController {
     this.disposed = true;
     this.reads.forEach((operation) => operation.controller.abort());
     this.reads.clear();
-    this.activeSave?.controller.abort();
+    this.records.forEach((record) => {
+      if (record.hydration.status === "loading") record.hydration = { status: "idle" };
+      if (record.history.status === "loading") record.history = { status: "idle" };
+      if (record.historicalDetail.status === "loading") {
+        record.historicalDetail = { status: "idle" };
+        record.selectedHistoryId = null;
+      }
+    });
+    if (this.activeSave) {
+      const save = this.activeSave;
+      const record = this.records.get(save.identityKey);
+      if (record) {
+        record.saves.set(save.productId, {
+          status: "uncertain",
+          message: "Se interrumpió la espera de confirmación. El guardado podría haberse completado; consulta el historial.",
+        });
+        record.currentByProduct.delete(save.productId);
+        record.hydration = { status: "error", message: "El guardado quedó sin confirmación. Consulta el historial para reconciliar el snapshot." };
+      }
+      save.controller.abort();
+    }
     this.activeSave = null;
     this.listeners.clear();
   }
@@ -367,9 +481,17 @@ export class SolarAnalysisPersistenceController {
     return id;
   }
 
-  private isReadCurrent(identity: SolarAnalysisIdentity, readKey: string, op: number, isCurrent: SolarIdentityCurrentCheck): boolean {
+  private isReadCurrent(identity: SolarAnalysisIdentity, readKey: string, op: number): boolean {
     const active = this.reads.get(readKey);
-    return active?.id === op && !active.controller.signal.aborted && this.isCurrent(identity) && isCurrent(false);
+    return active?.id === op && !active.controller.signal.aborted && this.isCurrent(identity);
+  }
+
+  private rememberCurrentSnapshot(record: IdentityRecord, detail: SolarAnalysisDetail): void {
+    const previous = record.currentByProduct.get(detail.product_id);
+    if (previous && compareSnapshotRecency(detail, previous) <= 0) return;
+    record.snapshotGeneration += 1;
+    record.currentProductGeneration.set(detail.product_id, record.snapshotGeneration);
+    record.currentByProduct.set(detail.product_id, detail);
   }
 
   private finishRead(readKey: string, op: number): void {
