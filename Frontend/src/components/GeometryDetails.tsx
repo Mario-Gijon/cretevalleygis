@@ -11,6 +11,8 @@ import { SolarAnalysisPanel } from "@/components/SolarAnalysisPanel";
 import type { useSolarAnalysis } from "@/hooks/useSolarAnalysis";
 import type { useSolarProducts } from "@/hooks/useSolarProducts";
 import type { SolarAnalysisIdentity } from "@/lib/solar-zonal-analysis";
+import type { GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
+import type { useSolarAnalysisPersistence } from "@/hooks/useSolarAnalysisPersistence";
 import type { AreaAnalysisHydration, AreaAnalysisState } from "@/lib/terrain-analysis";
 import { formatArea, formatCoordinate, formatDistance } from "@/lib/geometry-metrics";
 import type { ReactNode } from "react";
@@ -23,7 +25,12 @@ type GeometryDetailsProps = {
   analysisPersistenceHint?: string;
   solarCatalog: ReturnType<typeof useSolarProducts>;
   solarIdentity?: SolarAnalysisIdentity | null;
+  solarGeometry?: GeoJSONSurfaceGeometry;
   solarAnalysis: ReturnType<typeof useSolarAnalysis>;
+  solarPersistence: ReturnType<typeof useSolarAnalysisPersistence>;
+  solarPersistenceEligible: boolean;
+  solarPersistenceReason?: string;
+  isSolarIdentityCurrent: (identity: SolarAnalysisIdentity, requireEligible?: boolean) => boolean;
   solarEditable?: boolean;
   batchBusy?: boolean;
   elevationProfile?: ElevationProfileState;
@@ -46,7 +53,7 @@ type GeometryDetailsProps = {
   persistenceActions?: ReactNode;
 };
 
-export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, solarCatalog, solarIdentity, solarAnalysis, solarEditable = true, batchBusy = false, elevationProfile, bufferState, bufferGeometry, sourceAreaSquareMeters, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
+export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, solarCatalog, solarIdentity, solarGeometry, solarAnalysis, solarPersistence, solarPersistenceEligible, solarPersistenceReason, isSolarIdentityCurrent, solarEditable = true, batchBusy = false, elevationProfile, bufferState, bufferGeometry, sourceAreaSquareMeters, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
   const [name, setName] = useState(element?.name ?? "");
 
   useEffect(() => setName(element?.name ?? ""), [element?.id, element?.name]);
@@ -176,8 +183,12 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
         <SolarAnalysisPanel
           catalog={solarCatalog}
           identity={solarIdentity ?? null}
-          geometry={element.geoJsonGeometry}
+          geometry={solarGeometry ?? element.geoJsonGeometry}
           analysis={solarAnalysis}
+          persistence={solarPersistence}
+          persistenceEligible={solarPersistenceEligible}
+          persistenceReason={solarPersistenceReason}
+          isIdentityCurrent={isSolarIdentityCurrent}
           editable={solarEditable}
         />
       )}

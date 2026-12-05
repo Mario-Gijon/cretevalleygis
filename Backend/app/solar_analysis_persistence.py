@@ -473,8 +473,9 @@ async def list_solar_analyses(
     connection: AsyncConnection = Depends(get_database),
     principal: Principal = Depends(current_principal),
 ) -> SolarAnalysisPage:
-    if product_id is not None and product_id not in PRODUCTS:
-        raise HTTPException(status_code=404, detail="Unknown solar product ID.")
+    # Historical snapshots remain addressable by their stored product ID even
+    # after that product has been retired from the live catalog. The query is
+    # still bounded and authorization is checked against the owning geometry.
     try:
         async with connection.transaction():
             geometry_row = await _geometry_row(connection, project_id, geometry_id)

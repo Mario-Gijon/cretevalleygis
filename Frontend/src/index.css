@@ -1541,6 +1541,101 @@ button {
   text-underline-offset: 2px;
 }
 
+.solar-analysis-save-row {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.solar-analysis-history {
+  min-width: 0;
+}
+
+.solar-analysis-history__controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 9px;
+}
+
+.solar-analysis-history__controls label {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.solar-analysis-history__controls select,
+.solar-analysis-history__controls input {
+  width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--surface-raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 9px;
+}
+
+.solar-analysis-history__list {
+  display: grid;
+  gap: 5px;
+  max-height: 280px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.solar-analysis-history__item {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 3px;
+  padding: 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.solar-analysis-history__item[aria-current="true"] {
+  border-color: var(--cv-teal);
+  box-shadow: 0 0 0 1px var(--cv-teal);
+}
+
+.solar-analysis-history__item strong {
+  overflow-wrap: anywhere;
+  font-size: 9px;
+}
+
+.solar-analysis-history__item span {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 8px;
+  line-height: 1.4;
+}
+
+.solar-analysis-history__pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 7px;
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.solar-analysis-history__pagination > span {
+  margin-right: auto;
+}
+
 .app-shell[data-theme="dark"] .solar-analysis-data-list a {
   color: #91dedb;
 }

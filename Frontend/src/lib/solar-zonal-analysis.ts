@@ -1,4 +1,4 @@
-import type { GeoJSONSurfaceGeometry, SurfaceGeometryType } from "@/lib/geometry-types";
+import type { GeoJSONDrawingGeometry, GeoJSONSurfaceGeometry, SurfaceGeometryType } from "@/lib/geometry-types";
 import type { SolarProduct } from "@/lib/solar-products";
 
 export type SolarAnalysisIdentity = {
@@ -13,6 +13,18 @@ export type SolarAnalysisIdentity = {
     geometryRevision: number;
   };
 };
+
+export function solarRequestGeometry(
+  localGeometry: GeoJSONSurfaceGeometry | undefined,
+  persisted?: { canonicalGeometry: GeoJSONDrawingGeometry; eligible: boolean; geometryChangesPending: boolean } | null,
+): GeoJSONSurfaceGeometry | undefined {
+  const canonical = persisted?.canonicalGeometry;
+  if (persisted?.eligible && !persisted.geometryChangesPending
+    && canonical && (canonical.type === "Polygon" || canonical.type === "MultiPolygon")) {
+    return canonical;
+  }
+  return localGeometry;
+}
 
 export type SolarZonalStatistics = {
   schema_version: "1.0";
@@ -83,7 +95,7 @@ export type SolarZonalStatistics = {
 export type SolarAnalysisState =
   | { status: "idle" }
   | { status: "calculating" }
-  | { status: "completed"; result: SolarZonalStatistics }
+  | { status: "completed"; result: SolarZonalStatistics; executionFingerprint: string | null }
   | { status: "error" | "cancelled"; message: string };
 
 export type SolarActiveRequest = {
@@ -99,6 +111,13 @@ export class SolarAnalysisContractError extends Error {
   constructor() {
     super("The solar response does not match the supported contract.");
     this.name = "SolarAnalysisContractError";
+  }
+}
+
+class SolarAnalysisRequestError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "SolarAnalysisRequestError";
   }
 }
 
@@ -158,21 +177,24 @@ function validStats(value: unknown, status: SolarZonalStatistics["status"]): Sol
   return value as SolarZonalStatistics["statistics"];
 }
 
-function validateProductIdentity(value: unknown, product: SolarProduct): SolarZonalStatistics["product"] | null {
+function validateProductIdentity(value: unknown, product?: SolarProduct): SolarZonalStatistics["product"] | null {
   const keys = [
     "id", "title", "provider", "provider_version", "dataset_release", "source", "variable", "plane", "period", "unit",
     "catalog_unit", "catalog_expected_geotiff_unit_tag", "nodata_value", "pixel_interpretation", "crs", "resolution_degrees",
     "license", "attribution", "provenance_url", "assumptions",
   ];
   if (!isRecord(value) || !exactKeys(value, keys) || !stringList(value.assumptions)) return null;
-  if (value.id !== product.id || value.title !== product.title || value.provider !== product.provider
+  if (value.variable !== "global_solar_irradiation"
+    || (value.source !== "ERA5" && value.source !== "SARAH3")
+    || (value.plane !== "horizontal" && value.plane !== "optimal_surface_tilt")) return null;
+  if (product && (value.id !== product.id || value.title !== product.title || value.provider !== product.provider
     || value.provider_version !== product.provider_version || value.dataset_release !== product.dataset_release
-    || value.source !== product.source || value.variable !== "global_solar_irradiation" || value.plane !== product.plane
+    || value.source !== product.source || value.plane !== product.plane
     || value.period !== product.period || value.unit !== product.analytical_unit || value.catalog_unit !== product.catalog_unit
     || value.catalog_expected_geotiff_unit_tag !== product.geotiff_unit || value.nodata_value !== product.nodata
     || value.pixel_interpretation !== product.pixel_interpretation || value.crs !== product.crs
     || value.resolution_degrees !== product.grid_resolution_degrees || value.license !== product.license
-    || value.attribution !== product.attribution || value.provenance_url !== product.provenance_url) return null;
+    || value.attribution !== product.attribution || value.provenance_url !== product.provenance_url)) return null;
   if (!nonEmpty(value.title) || !nonEmpty(value.provider) || !nonEmpty(value.provider_version) || !nonEmpty(value.dataset_release)
     || !nonEmpty(value.unit) || !nonEmpty(value.catalog_unit) || !nonEmpty(value.catalog_expected_geotiff_unit_tag)
     || !finite(value.nodata_value) || !nonEmpty(value.pixel_interpretation) || !nonEmpty(value.crs)
@@ -182,7 +204,7 @@ function validateProductIdentity(value: unknown, product: SolarProduct): SolarZo
 }
 
 /** Runtime validation for the exact public solar response; it does not recalculate raster statistics. */
-export function parseSolarZonalStatistics(value: unknown, product: SolarProduct): SolarZonalStatistics {
+export function parseSolarZonalStatistics(value: unknown, product?: SolarProduct): SolarZonalStatistics {
   const rootKeys = ["schema_version", "algorithm_version", "status", "product", "source_raster_metadata", "source_file_identity", "method", "statistics", "coverage", "quality", "representativeness", "warnings"];
   if (!isRecord(value) || !exactKeys(value, rootKeys) || value.schema_version !== "1.0"
     || !nonEmpty(value.algorithm_version) || value.algorithm_version.length > 64
@@ -195,7 +217,8 @@ export function parseSolarZonalStatistics(value: unknown, product: SolarProduct)
   const raster = value.source_raster_metadata;
   if (!isRecord(raster) || !exactKeys(raster, ["observed_unit_tag", "pixel_interpretation", "data_type"])
     || !(raster.observed_unit_tag === null || typeof raster.observed_unit_tag === "string")
-    || raster.pixel_interpretation !== product.pixel_interpretation || raster.data_type !== product.data_type) {
+    || raster.pixel_interpretation !== productIdentity.pixel_interpretation || !nonEmpty(raster.data_type)
+    || (product && raster.data_type !== product.data_type)) {
     throw new SolarAnalysisContractError();
   }
   const source = value.source_file_identity;
@@ -206,7 +229,6 @@ export function parseSolarZonalStatistics(value: unknown, product: SolarProduct)
     || !nonEmpty(source.verification)) throw new SolarAnalysisContractError();
 
   const method = value.method;
-  const toleranceFormula = "max(64 × ulp(área), min(1e-6 m², 5e-9 × área))";
   if (!isRecord(method) || !exactKeys(method, [
     "weighting", "area", "raster_read", "boundary_semantics", "accumulation", "edge_densification",
     "sampled_projected_edge_deviation_tolerance_m", "minimum_cell_intersection_area_m2", "area_reconciliation_tolerance",
@@ -219,7 +241,7 @@ export function parseSolarZonalStatistics(value: unknown, product: SolarProduct)
   const tolerance = method.area_reconciliation_tolerance;
   if (!isRecord(tolerance) || !exactKeys(tolerance, ["absolute_cap_m2", "relative", "ulp_multiplier", "formula"])
     || !finite(tolerance.absolute_cap_m2, 0) || !finite(tolerance.relative, 0)
-    || !finite(tolerance.ulp_multiplier, 1) || tolerance.formula !== toleranceFormula) throw new SolarAnalysisContractError();
+    || !finite(tolerance.ulp_multiplier, 1) || !nonEmpty(tolerance.formula) || tolerance.formula.length > 256) throw new SolarAnalysisContractError();
 
   const statistics = validStats(value.statistics, status);
   if (!statistics) throw new SolarAnalysisContractError();
@@ -260,7 +282,7 @@ export function parseSolarZonalStatistics(value: unknown, product: SolarProduct)
   if (!isRecord(representative) || !exactKeys(representative, [
     "state", "native_grid_resolution_degrees", "approximate_cell_dimensions_at_intersection_centroid_m", "warnings",
   ]) || !["none", "single_cell", "multiple_cells"].includes(String(representative.state))
-    || representative.native_grid_resolution_degrees !== product.grid_resolution_degrees || !stringList(representative.warnings)) {
+    || representative.native_grid_resolution_degrees !== productIdentity.resolution_degrees || !stringList(representative.warnings)) {
     throw new SolarAnalysisContractError();
   }
   const expectedRepresentativeness = validCells === 0 ? "none" : validCells === 1 ? "single_cell" : "multiple_cells";
@@ -284,6 +306,13 @@ export function isSolarProductAnalyticallyAvailable(product: SolarProduct): bool
     && product.availability.installed
     && product.availability.verified
     && product.analytical_unit === "kWh/m²/year";
+}
+
+/** Validate an immutable result snapshot without depending on the live product catalog. */
+export function parseStoredSolarZonalStatistics(value: unknown, expectedProductId: string): SolarZonalStatistics {
+  if (!isRecord(value) || value.schema_version !== "1.0" || !isRecord(value.product)
+    || value.product.id !== expectedProductId) throw new SolarAnalysisContractError();
+  return parseSolarZonalStatistics(value);
 }
 
 export function createSolarAnalysisIdentity(
@@ -339,7 +368,7 @@ type ActiveEntry = {
   key: string;
 };
 
-type StoredResult = { surfaceId: string; identityKey: string; result: SolarZonalStatistics };
+type StoredResult = { surfaceId: string; identityKey: string; result: SolarZonalStatistics; executionFingerprint: string | null };
 type StoredMessage = { surfaceId: string; identityKey: string; status: "error" | "cancelled"; message: string };
 
 /** In-memory, single-flight cache scoped to one editable GIS context. */
@@ -402,7 +431,11 @@ export class SolarAnalysisController {
     const message = this.messages.get(key);
     if (message) return { status: message.status, message: message.message };
     const result = this.results.get(key);
-    return result ? { status: "completed", result: result.result } : { status: "idle" };
+    return result ? {
+      status: "completed",
+      result: result.result,
+      executionFingerprint: result.executionFingerprint,
+    } : { status: "idle" };
   }
 
   analyze(identity: SolarAnalysisIdentity, geometry: GeoJSONSurfaceGeometry, product: SolarProduct, force = false): boolean {
@@ -449,15 +482,18 @@ export class SolarAnalysisController {
         signal: entry.controller.signal,
       });
       if (!this.isEntryCurrent(entry)) return;
-      if (!response.ok) throw new Error(errorMessage(response.status, response.headers.get("Retry-After")));
+      if (!response.ok) throw new SolarAnalysisRequestError(errorMessage(response.status, response.headers.get("Retry-After")));
       const payload: unknown = await response.json();
       if (!this.isEntryCurrent(entry)) return;
       const result = parseSolarZonalStatistics(payload, entry.product);
+      const fingerprint = response.headers.get("X-Solar-Execution-Fingerprint");
+      const executionFingerprint = fingerprint && /^[a-f\d]{64}$/.test(fingerprint) ? fingerprint : null;
       if (!this.isEntryCurrent(entry)) return;
       this.results.set(entry.key, {
         surfaceId: entry.identity.surfaceId,
         identityKey: entry.identity.key,
         result,
+        executionFingerprint,
       });
       this.messages.delete(entry.key);
       while (this.results.size > 128) this.results.delete(this.results.keys().next().value as string);
@@ -469,7 +505,7 @@ export class SolarAnalysisController {
         status: "error",
         message: error instanceof SolarAnalysisContractError
           ? "La respuesta del backend no coincide con el contrato solar esperado. Actualiza el catálogo o informa del problema."
-          : error instanceof Error && error.message !== "Failed to fetch"
+          : error instanceof SolarAnalysisRequestError
             ? error.message
             : "No se pudo conectar con el servicio de análisis solar. Comprueba la conexión e inténtalo de nuevo.",
       });
