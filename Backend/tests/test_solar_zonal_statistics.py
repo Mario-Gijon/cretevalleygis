@@ -12,8 +12,11 @@ from osgeo import gdal, ogr, osr
 
 from app.solar_zonal_statistics import (
     SolarZonalStatisticsError,
+    _cell_intersection_area,
     _calculate_dataset,
     _make_wgs84_geometry,
+    _area_tolerance,
+    MAX_CHORD_DEVIATION_M,
     calculate_solar_zonal_statistics,
 )
 
@@ -72,6 +75,45 @@ def expected_rectangle_area(x0, y0, x1, y1):
     return 6_378_137.0 * math.radians(x1 - x0) * (expected_cea_y(y1) - expected_cea_y(y0))
 
 
+def independent_cea_ring_area(coordinates, subdivisions=4096):
+    """Independent dense shoelace oracle using the analytic ellipsoidal CEA equations."""
+    points = []
+    for first, second in zip(coordinates, coordinates[1:]):
+        for index in range(subdivisions):
+            fraction = index / subdivisions
+            longitude = first[0] + (second[0] - first[0]) * fraction
+            latitude = first[1] + (second[1] - first[1]) * fraction
+            points.append((6_378_137.0 * math.radians(longitude), expected_cea_y(latitude)))
+    cross_terms = (
+        points[index][0] * points[(index + 1) % len(points)][1]
+        - points[(index + 1) % len(points)][0] * points[index][1]
+        for index in range(len(points))
+    )
+    return abs(math.fsum(cross_terms) / 2.0)
+
+
+def independent_cea_ring_perimeter(coordinates, subdivisions=4096):
+    points = []
+    for first, second in zip(coordinates, coordinates[1:]):
+        for index in range(subdivisions):
+            fraction = index / subdivisions
+            longitude = first[0] + (second[0] - first[0]) * fraction
+            latitude = first[1] + (second[1] - first[1]) * fraction
+            points.append((6_378_137.0 * math.radians(longitude), expected_cea_y(latitude)))
+    return math.fsum(
+        math.hypot(points[(index + 1) % len(points)][0] - point[0], points[(index + 1) % len(points)][1] - point[1])
+        for index, point in enumerate(points)
+    )
+
+
+def independent_cea_polygon_area(rings):
+    return independent_cea_ring_area(rings[0]) - math.fsum(independent_cea_ring_area(ring) for ring in rings[1:])
+
+
+def independent_cea_polygon_perimeter(rings):
+    return math.fsum(independent_cea_ring_perimeter(ring) for ring in rings)
+
+
 class SolarZonalStatisticsTests(unittest.TestCase):
     def setUp(self) -> None:
         gdal.UseExceptions()
@@ -106,10 +148,11 @@ class SolarZonalStatisticsTests(unittest.TestCase):
         return gdal.Open(str(self.path), gdal.GA_ReadOnly)
 
     def calculate(self, geometry, values=None, **options):
+        spec = options.get("spec") or self.spec
         dataset = self.write_raster(values, **options)
         try:
             wgs84 = _make_wgs84_geometry(geometry)
-            return _calculate_dataset(wgs84, dataset, self.spec, SOURCE_IDENTITY)
+            return _calculate_dataset(wgs84, dataset, spec, SOURCE_IDENTITY)
         finally:
             dataset = None
 
@@ -304,6 +347,136 @@ class SolarZonalStatisticsTests(unittest.TestCase):
             self.assertEqual(exceeded.exception.code, "budget_exceeded")
         finally:
             dataset = None
+
+    def test_budget_expiry_after_each_cell_overlay_stage_stays_budget_exceeded(self):
+        class FakeIntersection:
+            def IsEmpty(self):
+                return False
+
+            def GetArea(self):
+                return 12.0
+
+        class FakeClipped:
+            def Intersects(self, _cell):
+                return True
+
+            def Intersection(self, _cell):
+                return FakeIntersection()
+
+        cell = object()
+        for deadline_check in (1, 2, 3):
+            calls = 0
+
+            def controlled_monotonic():
+                nonlocal calls
+                calls += 1
+                return 16.0 if calls == deadline_check else 1.0
+
+            with self.subTest(deadline_check=deadline_check), patch(
+                "app.solar_zonal_statistics.time.monotonic", side_effect=controlled_monotonic
+            ):
+                with self.assertRaises(SolarZonalStatisticsError) as exceeded:
+                    _cell_intersection_area(FakeClipped(), cell, 15.0)
+            self.assertEqual(exceeded.exception.code, "budget_exceeded")
+
+    def test_cell_overlay_native_errors_remain_processing_errors(self):
+        class NativeFailure:
+            def Intersects(self, _cell):
+                raise RuntimeError("GEOS native failure")
+
+        with self.assertRaises(SolarZonalStatisticsError) as failed:
+            _cell_intersection_area(NativeFailure(), object(), 15.0)
+        self.assertEqual(failed.exception.code, "processing_error")
+        self.assertNotIn("GEOS", str(failed.exception))
+
+    def test_regional_grid_overlay_reconciles_against_independent_cea_rectangle(self):
+        spec = polygon_spec(width=100, height=100, resolution=0.01, origin=(-5.0, 45.0))
+        values = np.ones((100, 100), dtype=np.float32)
+        geometry = rectangle(-5.0, 44.0, -4.0, 45.0)
+        result = self.calculate(geometry, values, spec=spec)
+        expected = expected_rectangle_area(-5.0, 44.0, -4.0, 45.0)
+        coverage = result["coverage"]
+        self.assertEqual(result["status"], "available")
+        self.assertEqual(result["quality"]["candidate_cell_count"], 10_000)
+        self.assertAlmostEqual(coverage["total_geometry_area_m2"], expected, delta=0.02)
+        self.assertLessEqual(
+            abs(coverage["valid_surface_area_m2"] - coverage["total_geometry_area_m2"]),
+            _area_tolerance(coverage["total_geometry_area_m2"]),
+        )
+
+    def test_area_tolerance_keeps_tiny_surface_protection_and_has_documented_scale(self):
+        tiny = 1e-12
+        regional = 1e12
+        self.assertAlmostEqual(_area_tolerance(tiny), tiny * 5e-9)
+        self.assertEqual(_area_tolerance(regional), math.ulp(regional) * 64)
+        self.assertLess(_area_tolerance(regional), regional * 1e-9)
+
+    def test_regional_oblique_hole_and_multipolygon_areas_reconcile(self):
+        spec = polygon_spec(width=100, height=100, resolution=0.01, origin=(-5.0, 45.0))
+        values = np.ones((100, 100), dtype=np.float32)
+        oblique_with_hole = {
+            "type": "Polygon",
+            "coordinates": [
+                [[-4.95, 44.05], [-4.08, 44.12], [-4.21, 44.94], [-4.70, 44.85], [-4.95, 44.05]],
+                [[-4.62, 44.31], [-4.42, 44.31], [-4.42, 44.49], [-4.62, 44.49], [-4.62, 44.31]],
+            ],
+        }
+        multipolygon = {
+            "type": "MultiPolygon",
+            "coordinates": [
+                [[[-4.92, 44.10], [-4.55, 44.15], [-4.60, 44.62], [-4.92, 44.10]]],
+                [[[-4.43, 44.34], [-4.12, 44.42], [-4.20, 44.89], [-4.43, 44.34]]],
+            ],
+        }
+        cases = [
+            (
+                oblique_with_hole,
+                independent_cea_polygon_area(oblique_with_hole["coordinates"]),
+                independent_cea_polygon_perimeter(oblique_with_hole["coordinates"]),
+            ),
+            (
+                multipolygon,
+                math.fsum(independent_cea_polygon_area(polygon) for polygon in multipolygon["coordinates"]),
+                math.fsum(independent_cea_polygon_perimeter(polygon) for polygon in multipolygon["coordinates"]),
+            ),
+        ]
+        for geometry, expected_area, projected_perimeter in cases:
+            with self.subTest(geometry=geometry["type"]):
+                result = self.calculate(geometry, values, spec=spec)
+                coverage = result["coverage"]
+                self.assertEqual(result["status"], "available")
+                self.assertEqual(result["algorithm_version"], "1.0.1")
+                self.assertEqual(
+                    result["method"]["area_reconciliation_tolerance"]["formula"],
+                    "max(64 × ulp(área), min(1e-6 m², 5e-9 × área))",
+                )
+                self.assertGreater(result["quality"]["candidate_cell_count"], 2_000)
+                # The engine approximates transformed edges with chords bounded by
+                # MAX_CHORD_DEVIATION_M; the independent dense oracle follows the
+                # analytic CEA curves. Bound their area difference by perimeter × deviation.
+                edge_approximation_bound = projected_perimeter * MAX_CHORD_DEVIATION_M * 1.1 + 0.02
+                self.assertAlmostEqual(
+                    coverage["total_geometry_area_m2"],
+                    expected_area,
+                    delta=edge_approximation_bound,
+                )
+                self.assertLessEqual(
+                    abs(coverage["valid_surface_area_m2"] - coverage["total_geometry_area_m2"]),
+                    _area_tolerance(coverage["total_geometry_area_m2"]),
+                )
+
+    def test_regional_partial_coverage_uses_independent_area_reference(self):
+        spec = polygon_spec(width=100, height=100, resolution=0.01, origin=(-5.0, 45.0))
+        values = np.ones((100, 100), dtype=np.float32)
+        geometry = rectangle(-5.1, 44.3, -4.9, 44.7)
+        result = self.calculate(geometry, values, spec=spec)
+        coverage = result["coverage"]
+        expected_total = expected_rectangle_area(-5.1, 44.3, -4.9, 44.7)
+        expected_inside = expected_rectangle_area(-5.0, 44.3, -4.9, 44.7)
+        self.assertEqual(result["status"], "partial_data")
+        self.assertAlmostEqual(coverage["total_geometry_area_m2"], expected_total, delta=0.02)
+        self.assertAlmostEqual(coverage["within_raster_area_m2"], expected_inside, delta=0.02)
+        self.assertAlmostEqual(coverage["valid_surface_percent"], 50.0, delta=1e-8)
 
     def test_coverage_surfaces_reconcile(self):
         result = self.calculate(rectangle(-1, 1, 1, 2), [[1_000_000.0, 1_000_000.125], [0, 0]])

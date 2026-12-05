@@ -47,7 +47,7 @@ def sample_result(*, no_data: bool = False) -> dict:
     }
     return {
         "schema_version": "1.0",
-        "algorithm_version": "1.0.0",
+        "algorithm_version": "1.0.1",
         "status": "no_data" if no_data else "available",
         "product": {
             "id": PRODUCT_ID,
@@ -96,7 +96,12 @@ def sample_result(*, no_data: bool = False) -> dict:
                 "relative_to_cell": 1e-12,
                 "relative_to_total_geometry": 1e-12,
             },
-            "area_reconciliation_tolerance": {"absolute_m2": 1e-6, "relative": 5e-9},
+            "area_reconciliation_tolerance": {
+                "absolute_cap_m2": 1e-6,
+                "relative": 5e-9,
+                "ulp_multiplier": 64.0,
+                "formula": "max(64 × ulp(área), min(1e-6 m², 5e-9 × área))",
+            },
         },
         "statistics": null_stats if no_data else {
             "weighted_mean": 12.5,
@@ -116,7 +121,7 @@ def sample_result(*, no_data: bool = False) -> dict:
             "valid_within_extent_percent": 0.0 if no_data else 100.0,
         },
         "quality": {
-            "intersected_unique_cell_count": 0 if no_data else 1,
+            "intersected_unique_cell_count": 1,
             "candidate_cell_count": 1,
             "valid_cell_count": 0 if no_data else 1,
             "nodata_cell_count": 1 if no_data else 0,
@@ -269,6 +274,10 @@ class SolarZonalApiTests(unittest.TestCase):
                 self.assertEqual(status_code, expected_status, raw.decode())
                 self.assertNotIn("private", raw.decode())
                 self.assertNotIn("secret.tif", raw.decode())
+                self.assertFalse(_solar_calculation_lock.locked(), "the solar lock is released after every engine outcome")
+                if error_code == "budget_exceeded":
+                    error_body = json.loads(raw)
+                    self.assertEqual(set(error_body), {"detail"}, "partial statistics are never returned")
             with patch(
                 "app.solar_zonal_api.calculate_solar_zonal_statistics", return_value=sample_result()
             ):

@@ -34,7 +34,7 @@ from solar_products import (
 
 
 SCHEMA_VERSION = "1.0"
-ALGORITHM_VERSION = "1.0.0"
+ALGORITHM_VERSION = "1.0.1"
 AREA_METHOD = "WGS84 ellipsoidal cylindrical equal-area projection (CEA, lat_ts=0)"
 WEIGHT_METHOD = "native-cell polygon intersection area in square metres"
 RASTER_READ_METHOD = "original GeoTIFF at native resolution; no overviews or resampling"
@@ -47,6 +47,7 @@ ESTIMATED_RUNTIME_ALLOWANCE_BYTES = 96 * 1024 * 1024
 MAX_CHORD_DEVIATION_M = 0.10
 AREA_RELATIVE_TOLERANCE = 5e-9
 AREA_ABSOLUTE_TOLERANCE_M2 = 1e-6
+AREA_TOLERANCE_ULP_MULTIPLIER = 64.0
 MIN_CELL_AREA_RELATIVE_TOLERANCE = 1e-12
 MIN_CELL_AREA_ABSOLUTE_TOLERANCE_M2 = 1e-6
 TIME_CHECK_INTERVAL = 256
@@ -334,10 +335,32 @@ def _clean_area(value: float, reference_area: float) -> float:
 
 
 def _area_tolerance(reference_area: float) -> float:
-    """Keep the established absolute tolerance from erasing tiny geometries."""
-    scaled = max(0.0, float(reference_area)) * AREA_RELATIVE_TOLERANCE
+    """Bound reconciliation tolerance while retaining scale for tiny surfaces.
+
+    The accepted error is max(64 ulps, min(1e-6 m², 5e-9 × area)).
+    """
+    area = max(0.0, float(reference_area))
+    scaled = area * AREA_RELATIVE_TOLERANCE
     bounded_absolute = min(AREA_ABSOLUTE_TOLERANCE_M2, scaled)
-    return max(bounded_absolute, math.ulp(max(0.0, float(reference_area))) * 8.0)
+    return max(bounded_absolute, math.ulp(area) * AREA_TOLERANCE_ULP_MULTIPLIER)
+
+
+def _cell_intersection_area(clipped: ogr.Geometry, cell: ogr.Geometry, deadline: float) -> float:
+    """Return one native-cell overlap, keeping budget errors distinct from GEOS errors."""
+    try:
+        intersects = clipped.Intersects(cell)
+        _check_deadline(deadline)
+        if not intersects:
+            return 0.0
+        intersection = clipped.Intersection(cell)
+        _check_deadline(deadline)
+        area = float(intersection.GetArea()) if intersection is not None and not intersection.IsEmpty() else 0.0
+        _check_deadline(deadline)
+        return area
+    except SolarZonalStatisticsError:
+        raise
+    except (RuntimeError, ValueError) as error:
+        raise SolarZonalStatisticsError("processing_error", "Could not calculate a raster cell intersection.") from error
 
 
 def _check_deadline(deadline: float) -> None:
@@ -465,17 +488,9 @@ def _calculate_dataset(
                 _check_deadline(deadline)
             cell = _rectangle(x_edges[column], y_bottom, x_edges[column + 1], y_top, cea)
             cell_area = (x_edges[column + 1] - x_edges[column]) * (y_top - y_bottom)
-            try:
-                intersects = clipped.Intersects(cell)
-                _check_deadline(deadline)
-                if not intersects:
-                    continue
-                intersection = clipped.Intersection(cell)
-                _check_deadline(deadline)
-                area = float(intersection.GetArea()) if intersection is not None and not intersection.IsEmpty() else 0.0
-                _check_deadline(deadline)
-            except (RuntimeError, ValueError) as error:
-                raise SolarZonalStatisticsError("processing_error", "Could not calculate a raster cell intersection.") from error
+            area = _cell_intersection_area(clipped, cell, deadline)
+            if area == 0.0:
+                continue
             if not math.isfinite(area) or area < 0:
                 raise SolarZonalStatisticsError("processing_error", "Raster cell intersection area is invalid.")
             # PROJ/IEEE rounding can turn a shared edge into a tiny sliver.
@@ -626,8 +641,10 @@ def _assemble_result(
                 "relative_to_total_geometry": MIN_CELL_AREA_RELATIVE_TOLERANCE,
             },
             "area_reconciliation_tolerance": {
-                "absolute_m2": AREA_ABSOLUTE_TOLERANCE_M2,
+                "absolute_cap_m2": AREA_ABSOLUTE_TOLERANCE_M2,
                 "relative": AREA_RELATIVE_TOLERANCE,
+                "ulp_multiplier": AREA_TOLERANCE_ULP_MULTIPLIER,
+                "formula": "max(64 × ulp(área), min(1e-6 m², 5e-9 × área))",
             },
         },
         "statistics": statistics,

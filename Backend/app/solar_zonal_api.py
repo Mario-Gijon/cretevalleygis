@@ -90,8 +90,10 @@ class SolarMinimumIntersectionArea(StrictResponse):
 
 
 class SolarAreaTolerance(StrictResponse):
-    absolute_m2: float
+    absolute_cap_m2: float
     relative: float
+    ulp_multiplier: float
+    formula: str
 
 
 class SolarMethod(StrictResponse):
