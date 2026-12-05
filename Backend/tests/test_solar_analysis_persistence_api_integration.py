@@ -104,6 +104,53 @@ class SolarAnalysisPersistenceIntegrationTests(unittest.TestCase):
             **extra,
         })
 
+    def test_solar_and_topographic_snapshots_coexist_for_one_geometry(self) -> None:
+        product_id = irradiation_product("SARAH3")
+        path, created = self.create_geometry(
+            rectangle(-3.795, 37.765, -3.785, 37.775), "Solar and terrain"
+        )
+
+        temporal_result, execution_fingerprint = self.temporal(created["geometry"], product_id)
+        solar_status, _, solar_saved = self.save(
+            path, created["geometry_revision"], product_id, execution_fingerprint
+        )
+        self.assertEqual(solar_status, 201, solar_saved)
+        self.assertEqual(solar_saved["result"], temporal_result)
+
+        start_status, _, started = http_request(
+            "POST", f"{path}/analysis/jobs", {"geometry_revision": created["geometry_revision"]}
+        )
+        self.assertIn(start_status, (200, 202), started)
+        analysis_id = started["analysis_id"]
+        deadline = time.monotonic() + 240
+        while started["status"] != "completed" and time.monotonic() < deadline:
+            time.sleep(0.25)
+            status, _, started = http_request("GET", f"/api/analysis/jobs/{analysis_id}")
+            self.assertEqual(status, 200, started)
+            if started["status"] == "failed":
+                self.fail(f"Real Copernicus analysis failed: {started.get('error')}")
+        self.assertEqual(started["status"], "completed", started)
+
+        result_status, _, terrain_result = http_request("GET", f"/api/analysis/jobs/{analysis_id}/result")
+        self.assertEqual(result_status, 200, terrain_result)
+        terrain_status, _, terrain_saved = http_request("POST", f"{path}/analyses", {
+            "analysis_id": analysis_id,
+            "geometry_revision": created["geometry_revision"],
+            "execution_fingerprint": terrain_result["execution_fingerprint"],
+        })
+        self.assertEqual(terrain_status, 201, terrain_saved)
+
+        solar_list_status, _, solar_history = http_request(
+            "GET", f"{path}/solar-analyses?current_only=true&limit=20"
+        )
+        terrain_list_status, _, terrain_history = http_request(
+            "GET", f"{path}/analyses?current_only=true&limit=20"
+        )
+        self.assertEqual(solar_list_status, 200, solar_history)
+        self.assertEqual(terrain_list_status, 200, terrain_history)
+        self.assertEqual([item["id"] for item in solar_history["items"]], [solar_saved["id"]])
+        self.assertEqual([item["id"] for item in terrain_history["items"]], [terrain_saved["id"]])
+
     def test_round_trip_products_idempotence_pagination_and_client_rejection(self) -> None:
         geometry = rectangle(-3.795, 37.765, -3.785, 37.775)
         path, created = self.create_geometry(geometry)
@@ -158,6 +205,13 @@ class SolarAnalysisPersistenceIntegrationTests(unittest.TestCase):
         self.assertEqual([item["id"] for item in filtered["items"]], [saved["id"]])
         self.assertTrue(filtered["items"][0]["is_latest_for_revision_and_product"])
 
+        # A retired product ID remains a valid bounded history filter and simply returns no rows.
+        retired_status, _, retired = http_request(
+            "GET", f"{path}/solar-analyses?product_id=pvgis-retired-product-2020&limit=10"
+        )
+        self.assertEqual(retired_status, 200, retired)
+        self.assertEqual(retired["items"], [])
+
         detail_status, _, detail = http_request("GET", f"{path}/solar-analyses/{saved['id']}")
         self.assertEqual(detail_status, 200, detail)
         self.assertEqual(detail["result"], result)
@@ -200,6 +254,20 @@ class SolarAnalysisPersistenceIntegrationTests(unittest.TestCase):
             "GET", f"{path}/solar-analyses", authenticated=False
         )
         self.assertEqual(unauthorized_status, 401)
+        second_user = os.environ.get("API_TEST_SECOND_USER_ID")
+        second_session = os.environ.get("API_TEST_SECOND_SESSION_ID")
+        if second_user and second_session:
+            from http_fixture_session import fixture_headers
+
+            second_user_status, _, _ = http_request(
+                "GET", f"{path}/solar-analyses",
+                headers=fixture_headers(
+                    subject=second_user,
+                    session_id=second_session,
+                    auth_version=int(os.environ.get("API_TEST_SECOND_AUTH_VERSION", "0")),
+                ),
+            )
+            self.assertEqual(second_user_status, 404)
 
         # Two simultaneous identical saves may serialize at the shared raster lock
         # (503) or reach the unique constraint together (one 201, one 200).
@@ -305,7 +373,6 @@ class SolarAnalysisPersistenceIntegrationTests(unittest.TestCase):
 
         def edit_request():
             barrier.wait(timeout=10)
-            time.sleep(0.03)
             changed = rectangle(24.80, 35.195, 24.81, 35.205)
             return http_request("PATCH", path, {"geometry": changed}, {
                 "If-Match": geometry_headers["ETag"],
