@@ -302,6 +302,7 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
         self.assertIsNone(quality_cells[0]["evaluation_value"])
         self.assertIsNone(quality_cells[1]["value"])
         self.assertIsNone(quality_cells[2]["value"])
+        self.assertEqual(quality_cells[2]["product_id"], irradiation_product("SARAH3", "horizontal"))
         self.assertEqual(quality_preview["compatibility"][sarah_criterion]["partial_count"], 1)
         self.assertEqual(quality_preview["compatibility"][sarah_criterion]["insufficient_data_count"], 1)
         self.assertEqual(quality_preview["compatibility"][sarah_criterion]["pending_count"], 1)

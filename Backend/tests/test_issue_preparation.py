@@ -180,7 +180,25 @@ class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
         solar = [item for item in catalog["criteria"] if item["category"] == "solar"]
         self.assertEqual(len(solar), 4)
         self.assertTrue(all(item["preview_available"] and not item["publication_available"] for item in solar))
+        self.assertTrue(all(item["dependencies"] == [] for item in solar))
         self.assertNotIn("solar", {item["id"] for item in __import__("app.objective_criteria", fromlist=["catalog_response"]).catalog_response()["categories"]})
+
+    def test_missing_solar_snapshot_keeps_catalog_product_identity(self):
+        from app.issue_preparation import _compact_solar_cell
+        from app.solar_objective_criteria import SOLAR_OBJECTIVE_CRITERIA
+
+        definition = SOLAR_OBJECTIVE_CRITERIA[0]
+        compact = _compact_solar_cell({
+            "criterion_id": definition.id, "definition_version": definition.definition_version,
+            "eligibility_policy_id": definition.eligibility_policy_id, "unit": definition.unit,
+            "status": "pending", "reference_value": None, "evaluation_eligible": False,
+            "evaluation_value": None, "evaluation_reason": "snapshot_missing",
+            "individual_eligibility": {"state": "ineligible", "reason": "snapshot_missing"},
+            "compatibility": {"state": "not_assessed", "sha256": None}, "quality": None,
+            "provenance": {"requested_geometry_revision": 2},
+        })
+        self.assertEqual(compact["product_id"], definition.product_id)
+        self.assertEqual(compact["provenance"]["geometry_revision"], 2)
 
     async def test_multiproject_solar_preview_resolves_once_and_keeps_reference_separate(self):
         from app.issue_preparation import IssuePreviewSelection

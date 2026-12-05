@@ -149,6 +149,7 @@ def _preparation_catalog() -> dict[str, Any]:
     ] + [
         {
             **criterion,
+            "dependencies": criterion.get("dependencies") or [],
             "preview_available": True,
             "publication_available": False,
             "capability_reason": "Solar values are preview-only until GIS publication freezes their snapshots and compatibility identity.",
@@ -171,11 +172,12 @@ async def get_issue_preparation_catalog() -> dict[str, Any]:
 
 def _compact_solar_cell(cell: dict[str, Any]) -> dict[str, Any]:
     provenance = cell.get("provenance") or {}
+    definition = SOLAR_OBJECTIVE_CRITERIA_BY_ID[cell["criterion_id"]]
     return {
         "criterion_id": cell["criterion_id"],
         "definition_version": cell["definition_version"],
         "eligibility_policy_id": cell["eligibility_policy_id"],
-        "product_id": provenance.get("product_id"),
+        "product_id": definition.product_id,
         "unit": cell["unit"],
         "status": cell["status"],
         "data_status": cell.get("data_status"),

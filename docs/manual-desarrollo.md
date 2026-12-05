@@ -1632,7 +1632,7 @@ La preparación utiliza un catálogo aislado en `GET /api/issue-preparation/cata
 
 `POST /api/issue-preparation/preview` conserva su forma de selección y acepta IDs tradicionales y solares. `IssuePreviewSelection` tiene una allowlist propia y aplica el presupuesto global de 20.000 celdas. La publicación continúa validándose con `IssuePublicationSelection`, que solo admite `CRITERION_BY_ID`; una petición HTTP del servicio DSS con cualquier ID solar falla con 422 antes de insertar publicaciones. La ruta general de comparación objetiva tampoco incorpora los criterios solares.
 
-El contrato `issue-preparation-preview-1.0.0` conserva el orden pedido y devuelve proyecto, geometría, revisión actual y matriz compacta. Cada celda solar separa `reference_value`/`value` de `evaluation_value`, incluye elegibilidad individual, compatibilidad del conjunto, cobertura, recuentos, representatividad, avisos y procedencia compacta. `compatibility` resume por criterio los recuentos individuales, completos, parciales, sin datos, pendientes, incompatibles y evaluables. Las geometrías, rutas privadas y detalles repetidos del raster no se devuelven.
+El contrato `issue-preparation-preview-1.0.0` conserva el orden pedido y devuelve proyecto, geometría, revisión actual y matriz compacta. Cada celda solar separa `reference_value`/`value` de `evaluation_value`, incluye elegibilidad individual, compatibilidad del conjunto, cobertura, recuentos, representatividad, avisos y procedencia compacta. `compatibility` resume por criterio los recuentos individuales, completos, parciales, sin datos, pendientes, incompatibles y evaluables. Las geometrías, rutas privadas y detalles repetidos del raster no se devuelven. La preparación normaliza `dependencies` solares ausentes a `[]` y conserva el `product_id` canónico de la definición incluso cuando falta un snapshot.
 
 ### Consistencia, autorización y costes
 
@@ -1644,14 +1644,16 @@ Los criterios solares seleccionados se conservan temporalmente en GIS y no se es
 
 ### Validación ejecutada
 
-- Backend unitario/HTTP: `test_issue_preparation.py`, **9/9**; incluye catálogo, allowlists distintas, autenticación, preview multiproyecto, orden mixto, referencia frente a evaluación, cero tradicional, transacción de lectura y rechazo HTTP de publicación.
+- Backend unitario/HTTP: `test_issue_preparation.py`, **10/10** tras el ajuste de contrato; incluye catálogo, allowlists distintas, autenticación, preview multiproyecto, orden mixto, referencia frente a evaluación, cero tradicional, identidad de producto cuando falta un snapshot, transacción de lectura y rechazo HTTP de publicación.
 - Elegibilidad del resolvedor: `test_solar_objective_criteria.py`, **19/19**, incluidos algoritmos históricos, incompatibilidad global, parcial, producto incorrecto, sin datos y single-cell.
 - PostgreSQL/API de QA: `test_solar_objective_criteria_postgres.py`, **2/2** en PostGIS 18/PostGIS 3.7 efímero. Con datos PVGIS reales se consultaron dos proyectos, cuatro criterios solares y uno tradicional; se verificaron cobertura parcial, `no_data`, snapshot ausente, `single_cell`, versión geométrica obsoleta (412) y publicación directa solar rechazada (422). El número de snapshots solares y publicaciones antes y después fue idéntico.
 - El preview multiproyecto de dos alternativas y cinco criterios tardó **95,4 ms** en esa instancia local de QA. Esta medición es puntual, no un objetivo de latencia ni una prueba de carga.
 - Suite backend completa: **326 aprobadas, 42 omitidas** por requerir servicios externos.
 - Frontend: `npm run test:issue-preparation` **4/4**, `npm run typecheck` aprobado y `npm run build` aprobado. Vite avisó de chunks ya superiores a 500 kB.
 
-El PostGIS usado por QA vivió en tmpfs dentro de una red Docker interna. El volumen local de productos raster se montó en solo lectura; el workspace también se montó en solo lectura en las ejecuciones de prueba. No se aplicaron migraciones a la base GIS habitual ni se alteraron sus snapshots. El backend GIS local actualizado respondió 200 en `/health` y `/health/database`; PostGIS, QGIS Server, QWC2, frontend GIS y los servicios DSS se mantuvieron activos. La comprobación visual intentada encontró la pestaña GIS en la pantalla de login; no había una sesión legítima activa, así que no se inspeccionaron credenciales ni se completó el login. La evidencia visual queda pendiente de una sesión iniciada por el usuario.
+El PostGIS usado por QA vivió en tmpfs dentro de una red Docker interna. El volumen local de productos raster se montó en solo lectura; el workspace también se montó en solo lectura en las ejecuciones de prueba. No se aplicaron migraciones a la base GIS habitual ni se alteraron snapshots solares. El backend GIS local actualizado respondió 200 en `/health` y `/health/database`; PostGIS, QGIS Server, QWC2, frontend GIS y los servicios DSS se mantuvieron activos.
+
+La comprobación visual autenticada se hizo el 6 de diciembre sobre el borrador sintético existente de QA. Aparecieron los cuatro criterios PVGIS y su nota de periodo/unidad/recomendación; la matriz real mostró `0 de 3` snapshots disponibles y los motivos por alternativa. En el resumen se comprobó el aviso de selección temporal y que “Generar y abrir DSS” permanecía deshabilitado. Tras recargar y recuperar el borrador, el criterio solar ya no estaba seleccionado, confirmando que no se escribió en el draft DSS. La selección tradicional y las tres alternativas originales quedaron restauradas. No se generó ni publicó ningún Issue.
 
 ### Preparación de 04C.5C
 
