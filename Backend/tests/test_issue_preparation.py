@@ -3,13 +3,21 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import UUID
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
 
 from app.auth import Principal
-from app.issue_preparation import IssuePreparationSelection, _draft_publication_result, prepare_issue_comparisons
+from app.issue_preparation import (
+    IssuePreparationSelection,
+    IssuePreviewSelection,
+    _draft_publication_result,
+    _preparation_catalog,
+    prepare_issue_comparisons,
+    preview_issue_preparation,
+    router as issue_preparation_router,
+)
 from app.routers.projects import _version
 
 
@@ -43,6 +51,44 @@ def selection(*rows: dict, criteria: list[str] | None = None) -> IssuePreparatio
 
 def cursor(rows: list) -> SimpleNamespace:
     return SimpleNamespace(fetchall=AsyncMock(return_value=rows))
+
+
+class _TestTransaction:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return False
+
+
+async def _asgi_request(app, path: str, body: dict, headers: dict[str, str] | None = None):
+    import json
+
+    encoded = json.dumps(body).encode("utf-8")
+    incoming = False
+    messages = []
+
+    async def receive():
+        nonlocal incoming
+        if not incoming:
+            incoming = True
+            return {"type": "http.request", "body": encoded, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        messages.append(message)
+
+    await app({
+        "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1", "method": "POST", "scheme": "http", "path": path,
+        "raw_path": path.encode(), "query_string": b"", "root_path": "",
+        "headers": [(key.lower().encode(), value.encode()) for key, value in (headers or {}).items()]
+            + [(b"content-type", b"application/json")],
+        "client": ("127.0.0.1", 12345), "server": ("test", 80),
+    }, receive, send)
+    start = next(message for message in messages if message["type"] == "http.response.start")
+    response_body = b"".join(message.get("body", b"") for message in messages if message["type"] == "http.response.body")
+    return start["status"], json.loads(response_body or b"{}")
 
 
 class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
@@ -112,6 +158,224 @@ class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(publication_identity(owner, request), publication_identity(owner, request))
         self.assertNotEqual(publication_identity(owner, request), publication_identity(Principal("other", "service"), request))
         self.assertNotEqual(publication_identity(owner, request), publication_identity(owner, request.model_copy(update={"draft_version": 3})))
+
+    def test_solar_criteria_are_preview_only_in_the_contracts(self):
+        from app.issue_preparation import IssuePublicationSelection
+        from app.solar_objective_criteria import SOLAR_OBJECTIVE_CRITERIA
+
+        solar_id = SOLAR_OBJECTIVE_CRITERIA[0].id
+        selection_data = {
+            "alternatives": [{"projectId": PROJECT_A, "geometryId": UUID(int=1), "version": "a" * 64}],
+            "criteria": [solar_id],
+        }
+        self.assertEqual(IssuePreviewSelection.model_validate(selection_data).criteria, [solar_id])
+        with self.assertRaises(ValueError):
+            IssuePreparationSelection.model_validate(selection_data)
+        with self.assertRaises(ValueError):
+            IssuePublicationSelection.model_validate({
+                **selection_data, "draftId": PROJECT_B, "draftVersion": 1,
+            })
+
+        catalog = _preparation_catalog()
+        solar = [item for item in catalog["criteria"] if item["category"] == "solar"]
+        self.assertEqual(len(solar), 4)
+        self.assertTrue(all(item["preview_available"] and not item["publication_available"] for item in solar))
+        self.assertNotIn("solar", {item["id"] for item in __import__("app.objective_criteria", fromlist=["catalog_response"]).catalog_response()["categories"]})
+
+    async def test_multiproject_solar_preview_resolves_once_and_keeps_reference_separate(self):
+        from app.issue_preparation import IssuePreviewSelection
+        from app.solar_objective_criteria import SOLAR_OBJECTIVE_CRITERIA
+
+        solar_id = SOLAR_OBJECTIVE_CRITERIA[0].id
+        traditional_id = "geometry-area-ha"
+        references = [
+            {"projectId": PROJECT_A, "geometryId": UUID(int=1), "version": "a" * 64},
+            {"projectId": PROJECT_A, "geometryId": UUID(int=2), "version": "b" * 64},
+            {"projectId": PROJECT_B, "geometryId": UUID(int=3), "version": "c" * 64},
+        ]
+        payload = IssuePreviewSelection.model_validate({
+            "alternatives": references, "criteria": [solar_id, traditional_id],
+        })
+        ids = [item["geometryId"] for item in references]
+        projects = [item["projectId"] for item in references]
+        revisions = [3, 5, 2]
+        comparison_result = {}
+        for geometry_id, project_id, revision in zip(ids, projects, revisions, strict=True):
+            comparison_result.setdefault(project_id, {"alternatives": []})["alternatives"].append({
+                "geometry_id": str(geometry_id), "geometry_revision": revision, "cells": [
+                    {"criterion_id": traditional_id, "unit": "ha", "status": "available", "value": 12.5},
+                ],
+            })
+
+        def solar_cell(geometry_id, revision, status, value, eligibility, state, reason):
+            return {
+                "criterion_id": solar_id,
+                "definition_version": "1.0.0",
+                "eligibility_policy_id": "solar-objective-eligibility-1.0",
+                "unit": "kWh/m²/year",
+                "status": status,
+                "reference_value": value,
+                "evaluation_value": None,
+                "evaluation_eligible": False,
+                "evaluation_reason": reason,
+                "individual_eligibility": {"state": eligibility, "reason": reason},
+                "compatibility": {"state": state, "sha256": "d" * 64, "reason": reason},
+                "quality": None,
+                "provenance": {
+                    "product_id": SOLAR_OBJECTIVE_CRITERIA[0].product_id,
+                    "geometry_revision": revision,
+                    "solar_snapshot_id": str(geometry_id),
+                    "solar_execution_fingerprint": "e" * 64,
+                    "solar_content_fingerprint": "f" * 64,
+                    "algorithm_version": "1.0.1", "source": "SARAH3", "plane": "horizontal",
+                    "period": "2014-2024", "calculated_at": None, "saved_at": None,
+                },
+            }
+
+        solar_result = {
+            "alternatives": [
+                {"geometry_id": str(ids[0]), "geometry_revision": revisions[0], "cells": [
+                    solar_cell(ids[0], revisions[0], "available", 1892.6124267578125, "eligible", "incompatible", "compatibility_identity_mismatch"),
+                ]},
+                {"geometry_id": str(ids[1]), "geometry_revision": revisions[1], "cells": [
+                    solar_cell(ids[1], revisions[1], "partial_data", 1767.864013671875, "ineligible", "incompatible", "compatibility_identity_mismatch"),
+                ]},
+                {"geometry_id": str(ids[2]), "geometry_revision": revisions[2], "cells": [
+                    solar_cell(ids[2], revisions[2], "pending", None, "ineligible", "incompatible", "snapshot_missing"),
+                ]},
+            ],
+            "compatibility": {solar_id: {
+                "state": "incompatible", "reason": "compatibility_identity_mismatch", "evaluation_eligible": False,
+                "compatibility_sha256": None, "alternative_count": 3, "snapshot_count": 2,
+            }},
+        }
+
+        class Transaction:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_args): return False
+
+        connection = SimpleNamespace(transaction=lambda: Transaction(), execute=AsyncMock())
+        request = SimpleNamespace(state=SimpleNamespace(principal=Principal("owner", "user")))
+        response = SimpleNamespace(headers={})
+        async def comparisons(_connection, _principal, selection_payload, *, lock):
+            self.assertFalse(lock)
+            self.assertEqual(selection_payload.criteria, [traditional_id])
+            return comparison_result
+
+        with patch("app.issue_preparation.prepare_issue_comparisons", new=AsyncMock(side_effect=comparisons)) as prepare, \
+             patch("app.issue_preparation.resolve_solar_objective_criteria", new=AsyncMock(return_value=solar_result)) as resolve:
+            result = await preview_issue_preparation(payload, request, response, connection)
+
+        prepare.assert_awaited_once()
+        resolve.assert_awaited_once()
+        resolved_args = resolve.await_args.args
+        self.assertEqual([item.geometry_id for item in resolved_args[2]], ids)
+        self.assertEqual([item.project_id for item in resolved_args[2]], projects)
+        self.assertEqual(resolved_args[3], [solar_id])
+        self.assertEqual(connection.execute.await_args.args[0], "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        self.assertEqual([(item["projectId"], item["geometryId"]) for item in result["alternatives"]], [
+            (str(project), str(geometry_id)) for project, geometry_id in zip(projects, ids, strict=True)
+        ])
+        self.assertEqual([cell["criterion_id"] for cell in result["alternatives"][0]["cells"]], [solar_id, traditional_id])
+        first = result["alternatives"][0]["cells"][0]
+        self.assertEqual(first["status"], "available")
+        self.assertEqual(first["reference_value"], 1892.6124267578125)
+        self.assertFalse(first["evaluation_eligible"])
+        self.assertIsNone(first["evaluation_value"])
+        partial = result["alternatives"][1]["cells"][0]
+        self.assertEqual(partial["value"], 1767.864013671875)
+        self.assertFalse(partial["evaluation_eligible"])
+        self.assertEqual(result["compatibility"][solar_id]["individual_available_count"], 1)
+        self.assertEqual(result["compatibility"][solar_id]["evaluation_eligible_count"], 0)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    async def test_traditional_preview_does_not_call_solar_resolver(self):
+        from app.issue_preparation import IssuePreviewSelection
+
+        point = geometry(PROJECT_A, 1, POINT)
+        payload = IssuePreviewSelection.model_validate({
+            "alternatives": [{"projectId": PROJECT_A, "geometryId": point["id"], "version": _version(point)}],
+            "criteria": ["geometry-area-ha"],
+        })
+        alternative = {"geometry_id": str(point["id"]), "geometry_revision": 1, "cells": [
+            {"criterion_id": "geometry-area-ha", "unit": "ha", "status": "available", "value": 0.0},
+        ]}
+        class Transaction:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_args): return False
+        connection = SimpleNamespace(transaction=lambda: Transaction(), execute=AsyncMock())
+        request = SimpleNamespace(state=SimpleNamespace(principal=Principal("owner", "user")))
+        async def comparisons(*_args, **_kwargs): return {PROJECT_A: {"alternatives": [alternative]}}
+        with patch("app.issue_preparation.prepare_issue_comparisons", new=AsyncMock(side_effect=comparisons)), \
+             patch("app.issue_preparation.resolve_solar_objective_criteria", new=AsyncMock()) as resolve:
+            result = await preview_issue_preparation(payload, request, SimpleNamespace(headers={}), connection)
+        resolve.assert_not_awaited()
+        self.assertEqual(result["alternatives"][0]["cells"][0]["value"], 0.0)
+
+    async def test_http_preview_authentication_and_publication_rejects_solar(self):
+        from app.solar_objective_criteria import SOLAR_OBJECTIVE_CRITERIA
+
+        solar_id = SOLAR_OBJECTIVE_CRITERIA[0].id
+        geometry_id = UUID(int=1)
+        connection = SimpleNamespace(transaction=lambda: _TestTransaction(), execute=AsyncMock())
+        test_app = FastAPI()
+
+        @test_app.middleware("http")
+        async def test_principal(request, call_next):
+            role = request.headers.get("x-test-principal")
+            if role == "user":
+                request.state.principal = Principal("owner", "user")
+            elif role == "dss_service":
+                request.state.principal = Principal("owner", "service", "dss_service")
+            return await call_next(request)
+
+        async def get_test_database():
+            yield connection
+
+        test_app.include_router(issue_preparation_router)
+        test_app.dependency_overrides[__import__("app.issue_preparation", fromlist=["get_database"]).get_database] = get_test_database
+        body = {
+            "alternatives": [{"projectId": str(PROJECT_A), "geometryId": str(geometry_id), "version": "a" * 64}],
+            "criteria": [solar_id],
+        }
+        solar_cell = {
+            "criterion_id": solar_id, "definition_version": "1.0.0",
+            "eligibility_policy_id": "solar-objective-eligibility-1.0", "unit": "kWh/m²/year",
+            "status": "available", "reference_value": 1892.6124267578125,
+            "evaluation_value": None, "evaluation_eligible": False, "evaluation_reason": "compatibility_identity_mismatch",
+            "individual_eligibility": {"state": "eligible", "reason": None},
+            "compatibility": {"state": "incompatible", "sha256": "d" * 64, "reason": "compatibility_identity_mismatch"},
+            "quality": None,
+            "provenance": {"product_id": SOLAR_OBJECTIVE_CRITERIA[0].product_id, "geometry_revision": 1,
+                "solar_snapshot_id": str(geometry_id), "solar_execution_fingerprint": "e" * 64,
+                "solar_content_fingerprint": "f" * 64, "algorithm_version": "1.0.1", "source": "SARAH3",
+                "plane": "horizontal", "period": "2014-2024", "calculated_at": None, "saved_at": None},
+        }
+
+        async def fake_comparisons(_connection, _principal, _selection, *, lock):
+            return {PROJECT_A: {"alternatives": [{"geometry_id": str(geometry_id), "geometry_revision": 1, "cells": []}]}}
+
+        async def fake_resolve(_connection, _principal, alternatives, criteria):
+            self.assertEqual([item.geometry_id for item in alternatives], [geometry_id])
+            self.assertEqual(criteria, [solar_id])
+            return {"alternatives": [{"geometry_id": str(geometry_id), "geometry_revision": 1, "cells": [solar_cell]}],
+                "compatibility": {solar_id: {"state": "incompatible", "reason": "compatibility_identity_mismatch",
+                    "evaluation_eligible": False, "compatibility_sha256": None, "alternative_count": 1, "snapshot_count": 1}}}
+
+        with patch("app.issue_preparation.prepare_issue_comparisons", new=AsyncMock(side_effect=fake_comparisons)), \
+             patch("app.issue_preparation.resolve_solar_objective_criteria", new=AsyncMock(side_effect=fake_resolve)):
+            denied_status, _denied = await _asgi_request(test_app, "/api/issue-preparation/preview", body)
+            self.assertEqual(denied_status, 401)
+            preview_status, preview = await _asgi_request(
+                test_app, "/api/issue-preparation/preview", body, {"x-test-principal": "user"}
+            )
+            self.assertEqual(preview_status, 200, preview)
+            self.assertEqual(preview["alternatives"][0]["cells"][0]["evaluation_eligible"], False)
+            publication_status, publication = await _asgi_request(test_app, "/api/issue-preparation/publications", {
+                **body, "draftId": str(PROJECT_B), "draftVersion": 1,
+            }, {"x-test-principal": "dss_service"})
+            self.assertEqual(publication_status, 422, publication)
+        self.assertFalse(any("INSERT INTO gis.objective_comparison_publications" in str(call.args) for call in connection.execute.await_args_list))
 
     async def test_only_dss_may_publish_the_draft(self):
         from app.issue_preparation import IssuePublicationSelection, publish_issue_preparation

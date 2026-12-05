@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ChevronRight, Folder, MapPin, Pentagon, Route, X } from "lucide-react";
 import { IssueCriteriaStep, IssueCriteriaSummary, supportsSelection } from "@/components/IssueCriteriaStep";
-import { getObjectiveCriteria, type ObjectiveCriteriaCatalog } from "@/lib/objective-comparisons-api";
-import { previewIssuePreparation, type IssueCoverage } from "@/lib/issue-preparation-api";
+import {
+  getIssuePreparationCatalog, isSolarIssueCriterion, previewIssuePreparation,
+  type IssueCoverage, type IssuePreparationCatalog,
+} from "@/lib/issue-preparation-api";
 import { Button } from "@/components/ui/button";
 import {
   discardSharedIssueDraft, generateSharedIssueDraft, getActiveIssueDraft, getSharedIssueDraft, IssueDraftApiError, saveSharedIssueSelection,
@@ -115,15 +117,19 @@ export function IssueDraftSelector({
   const [query, setQuery] = useState("");
   const [confirmReplacement, setConfirmReplacement] = useState(false);
   const [generateMode, setGenerateMode] = useState<"append" | "replace">("append");
-  const [catalog, setCatalog] = useState<ObjectiveCriteriaCatalog | null>(null);
+  const [catalog, setCatalog] = useState<IssuePreparationCatalog | null>(null);
+  const [ephemeralSolarCriteria, setEphemeralSolarCriteria] = useState<string[]>([]);
   const [coverage, setCoverage] = useState<IssueCoverage | null>(null);
   const [coverageError, setCoverageError] = useState("");
   const [coverageRetry, setCoverageRetry] = useState(0);
   const alternatives = selection.alternatives ?? [];
   const alternativesKey = JSON.stringify(alternatives);
-  const selectedCriteria = selection.criteria ?? [];
+  const selectedCriteria = [...new Set([...(selection.criteria ?? []), ...ephemeralSolarCriteria])];
   const usableCriteria = new Set(catalog?.criteria.filter((criterion) => supportsSelection(criterion, alternatives)).map((item) => item.id));
   const incompatibleCriteria = selectedCriteria.filter((id) => !usableCriteria.has(id));
+  const solarSelected = selectedCriteria.some((id) => isSolarIssueCriterion(catalog?.criteria.find((criterion) => criterion.id === id)));
+  const solarCriterionIds = new Set(catalog?.criteria.filter(isSolarIssueCriterion).map(({ id }) => id) ?? []);
+  const persistedSolarSelected = (draft?.gis.criteria ?? []).some((id) => solarCriterionIds.has(id));
   const selected = new Set(alternatives.map(draftGeometryKey));
   const projectNames = new Map(projects.map((project) => [project.id, project.name]));
   const step = selection.step ?? 0;
@@ -140,6 +146,7 @@ export function IssueDraftSelector({
       pending.current = null;
       remote.current = current;
       setDraft(current);
+      setEphemeralSolarCriteria([]);
       setSelection(current?.gis ?? { step: 0, alternatives: [], criteria: [] });
       setProblems(await inspectSelection(current?.gis.alternatives ?? [], signal));
     } catch (reason) {
@@ -165,26 +172,35 @@ export function IssueDraftSelector({
     setCoverageError("");
     void (async () => {
       try {
-        const data = await getObjectiveCriteria(controller.signal);
+        const data = await getIssuePreparationCatalog(controller.signal);
         if (!controller.signal.aborted) setCatalog(data);
         if (!references.length) return;
-        const matrix = await previewIssuePreparation(references, data.criteria.map(({ id }) => id), controller.signal);
+        const matrix = await previewIssuePreparation(references, data.criteria.map(({ id }) => id), data, controller.signal);
         if (!controller.signal.aborted) setCoverage(matrix);
       } catch (reason) {
         if (!controller.signal.aborted) setCoverageError(reason instanceof Error ? reason.message : "No se pudieron consultar los criterios.");
       }
     })();
     return () => controller.abort();
-  }, [alternativesKey, showCoverage, problems.length, coverageRetry]);
+  }, [alternativesKey, showCoverage, problems.length, coverageRetry, draftId]);
 
-  const save = async (next: DraftSelection) => {
+  const save = async (next: DraftSelection, solarCriteriaOverride?: string[], criteriaSelectionChanged = false) => {
     if (writing.current || conflict || !abort.current) return false;
     const { signal } = abort.current;
+    const solarForLocalState = solarCriteriaOverride ?? ephemeralSolarCriteria;
+    const solarIds = new Set(catalog?.criteria.filter(isSolarIssueCriterion).map(({ id }) => id) ?? []);
+    const persistedSelection = {
+      ...next,
+      criteria: [
+        ...(next.criteria ?? []).filter((id) => !solarIds.has(id)),
+        ...(!criteriaSelectionChanged ? (remote.current?.gis.criteria ?? []).filter((id) => solarIds.has(id)) : []),
+      ],
+    };
     writing.current = true;
     setBusy(true);
     setError("");
     try {
-      const operation = pending.current ?? { selection: next, operationId: crypto.randomUUID() };
+      const operation = pending.current ?? { selection: persistedSelection, operationId: crypto.randomUUID() };
       pending.current = operation;
       if (!remote.current) {
         const started = await startSharedIssueDraft(signal);
@@ -198,7 +214,8 @@ export function IssueDraftSelector({
       remote.current = updated;
       if (!signal.aborted) {
         setDraft(updated);
-        setSelection(updated.gis);
+        setEphemeralSolarCriteria(solarForLocalState);
+        setSelection({ ...updated.gis, criteria: [...(updated.gis.criteria ?? []), ...solarForLocalState] });
       }
       return true;
     } catch (reason) {
@@ -259,6 +276,7 @@ export function IssueDraftSelector({
       if (signal.aborted) return;
       remote.current = null;
       setDraft(null);
+      setEphemeralSolarCriteria([]);
       setSelection({ step: 0, alternatives: [], criteria: [] });
       setProblems([]);
       setConfirmReplacement(false);
@@ -276,6 +294,10 @@ export function IssueDraftSelector({
 
   const generate = async () => {
     if (!draft || writing.current || !abort.current) return;
+    if (solarSelected) {
+      setError("Retira los criterios solares para generar el borrador en DSS; la publicación solar se habilitará en una fase posterior.");
+      return;
+    }
     if (draft.generatedSelectionCurrent) {
       onReturnToDss(draft.id);
       return;
@@ -352,21 +374,31 @@ export function IssueDraftSelector({
         {step > 0 && catalog && incompatibleCriteria.length > 0 && <div className="project-manager-message project-manager-message--error" role="alert">
           <AlertTriangle size={16} /> Criterios incompatibles con la selección actual.
           <Button size="small" variant="ghost" disabled={editBlocked} onClick={() => {
-            void save({ ...selection, criteria: selectedCriteria.filter((id) => usableCriteria.has(id)) });
+            const remaining = selectedCriteria.filter((id) => usableCriteria.has(id));
+            void save({ ...selection, criteria: remaining.filter((id) => !solarCriterionIds.has(id)) },
+              remaining.filter((id) => solarCriterionIds.has(id)), true);
           }}>Quitar incompatibles</Button>
         </div>}
         {loading || projectStatus.loading ? <p role="status">Cargando…</p> : step === 2 ? <>
+          {catalog && <Button variant="ghost" size="small" disabled={editBlocked || !alternatives.length}
+            onClick={() => setCoverageRetry((value) => value + 1)}>Actualizar preview guardado</Button>}
           <ol className="issue-selector-summary">
             {alternatives.map((item) => <li key={draftGeometryKey(item)}>{item.name} <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"}</small></li>)}
           </ol>
-          {catalog && <IssueCriteriaSummary catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria} projectNames={projectNames} />}
+          {catalog && <IssueCriteriaSummary catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria}
+            projectNames={projectNames} persistedSolarSelected={persistedSolarSelected} />}
           {draft?.hasGeneratedSelection && !draft.generatedSelectionCurrent && <fieldset className="issue-merge-mode">
             <legend>Selección GIS existente</legend>
             <label><input type="radio" name="issue-merge" checked={generateMode === "append"} onChange={() => setGenerateMode("append")} disabled={editBlocked} /> Añadir a la selección</label>
             <label><input type="radio" name="issue-merge" checked={generateMode === "replace"} onChange={() => setGenerateMode("replace")} disabled={editBlocked} /> Reemplazar selección GIS</label>
           </fieldset>}
         </> : step === 1 ? (catalog ? <IssueCriteriaStep catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria} disabled={editBlocked}
-          onSelect={(criteria) => { void save({ ...selection, criteria }); }} /> : !coverageError && <p role="status">Cargando criterios…</p>) : <>
+          onSelect={(criteria) => {
+            const solarIds = new Set(catalog.criteria.filter(isSolarIssueCriterion).map(({ id }) => id));
+            const solar = criteria.filter((id) => solarIds.has(id));
+            const traditional = criteria.filter((id) => !solarIds.has(id));
+            void save({ ...selection, criteria: traditional }, solar, true);
+          }} /> : !coverageError && <p role="status">Cargando criterios…</p>) : <>
           <input type="search" aria-label="Buscar proyectos o geometrías" placeholder="Buscar proyectos o geometrías…" value={query} onChange={(event) => setQuery(event.target.value)} />
           {projects.length === 0 && !projectStatus.error && <p>No hay proyectos disponibles.</p>}
           <div className="issue-selector-tree">
@@ -385,8 +417,9 @@ export function IssueDraftSelector({
         {step === 2 ? <>
           <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 1 }); }}>Atrás</Button>
           <Button size="small" disabled={editBlocked || conflict || problems.length > 0 || !alternatives.length
-            || incompatibleCriteria.length > 0 || (selectedCriteria.length > 0 && !coverage) || !draft}
+            || incompatibleCriteria.length > 0 || solarSelected || (selectedCriteria.length > 0 && !coverage) || !draft}
             onClick={() => { void generate(); }}>{busy ? "Generando…" : draft?.generatedSelectionCurrent ? "Abrir borrador en DSS" : "Generar y abrir DSS"}</Button>
+          {solarSelected && <small className="issue-solar-blocked">Retira los criterios solares en el paso anterior para continuar con DSS.</small>}
         </> : step === 1 ? <>
           <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 0 }); }}>Atrás</Button>
           <Button size="small" disabled={editBlocked || !catalog || problems.length > 0 || incompatibleCriteria.length > 0}

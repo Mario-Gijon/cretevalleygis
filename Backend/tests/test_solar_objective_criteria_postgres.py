@@ -13,6 +13,7 @@ import asyncio
 import copy
 import json
 import os
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
@@ -234,6 +235,101 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(single_result["alternatives"][0]["cells"][0]["quality"]["representativeness"]["state"], "single_cell")
         self.assertTrue(single_result["alternatives"][0]["cells"][0]["evaluation_eligible"])
         self.assertEqual(derived_result["alternatives"][0]["cells"][0]["evaluation_value"], saved_derived["result"]["statistics"]["weighted_mean"])
+
+        # The GIS Issue preparation route composes the global resolver with
+        # traditional criteria in one authenticated, read-only preview.
+        catalog_status, _, preparation_catalog = http_request("GET", "/api/issue-preparation/catalog")
+        self.assertEqual(catalog_status, 200, preparation_catalog)
+        solar_definition = next(item for item in preparation_catalog["criteria"] if item["id"] == sarah_criterion)
+        self.assertTrue(solar_definition["preview_available"])
+        self.assertFalse(solar_definition["publication_available"])
+        preview_request = {
+            "alternatives": [
+                {"projectId": self.project_a["id"], "geometryId": a["id"], "version": a["version"]},
+                {"projectId": self.project_b["id"], "geometryId": b["id"], "version": b["version"]},
+            ],
+            "criteria": [
+                sarah_criterion, era_criterion,
+                criterion_id(irradiation_product("SARAH3", "optimal_surface_tilt")),
+                criterion_id(irradiation_product("ERA5", "optimal_surface_tilt")),
+                "geometry-area-ha",
+            ],
+        }
+
+        async def current_write_counts() -> tuple[int, int]:
+            async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as connection:
+                solar_cursor = await connection.execute("SELECT count(*) AS count FROM gis.geometry_solar_analyses")
+                publication_cursor = await connection.execute("SELECT count(*) AS count FROM gis.objective_comparison_publications")
+                return (await solar_cursor.fetchone())["count"], (await publication_cursor.fetchone())["count"]
+
+        counts_before = asyncio.run(current_write_counts())
+        preview_started = time.perf_counter()
+        preview_status, preview_headers, issue_preview = http_request("POST", "/api/issue-preparation/preview", preview_request)
+        preview_elapsed_ms = (time.perf_counter() - preview_started) * 1000
+        self.assertLess(preview_elapsed_ms, 5000, f"small multiproject preview took {preview_elapsed_ms:.1f} ms")
+        print(f"Issue preparation preview: 2 alternatives, 4 solar + 1 traditional criteria, {preview_elapsed_ms:.1f} ms")
+        self.assertEqual(preview_status, 200, issue_preview)
+        self.assertEqual(preview_headers.get("Cache-Control"), "no-store")
+        self.assertEqual(issue_preview["criteria"], preview_request["criteria"])
+        self.assertEqual(set(issue_preview["compatibility"]), set(preview_request["criteria"][:4]))
+        self.assertEqual(issue_preview["compatibility"][sarah_criterion]["state"], "compatible")
+        self.assertTrue(issue_preview["compatibility"][sarah_criterion]["evaluation_eligible"])
+        issue_by_id = {item["geometryId"]: item for item in issue_preview["alternatives"]}
+        first_solar = issue_by_id[a["id"]]["cells"][0]
+        second_solar = issue_by_id[b["id"]]["cells"][0]
+        self.assertEqual(first_solar["reference_value"], saved_a["result"]["statistics"]["weighted_mean"])
+        self.assertEqual(second_solar["reference_value"], saved_b["result"]["statistics"]["weighted_mean"])
+        self.assertTrue(first_solar["evaluation_eligible"])
+        self.assertEqual(first_solar["evaluation_value"], first_solar["reference_value"])
+        self.assertEqual([cell["criterion_id"] for cell in issue_by_id[a["id"]]["cells"]], preview_request["criteria"])
+
+        unanalysed = self.create_geometry(
+            self.project_a, rectangle(24.63, 35.13, 24.64, 35.14), "No saved solar snapshot",
+        )
+        quality_preview_status, _, quality_preview = http_request("POST", "/api/issue-preparation/preview", {
+            "alternatives": [
+                {"projectId": self.project_a["id"], "geometryId": partial["id"], "version": partial["version"]},
+                {"projectId": self.project_a["id"], "geometryId": no_data["id"], "version": no_data["version"]},
+                {"projectId": self.project_a["id"], "geometryId": unanalysed["id"], "version": unanalysed["version"]},
+            ],
+            "criteria": [sarah_criterion],
+        })
+        self.assertEqual(quality_preview_status, 200, quality_preview)
+        self.assertEqual(quality_preview["compatibility"][sarah_criterion]["state"], "incomplete")
+        quality_cells = [item["cells"][0] for item in quality_preview["alternatives"]]
+        self.assertEqual([item["status"] for item in quality_cells], ["partial_data", "insufficient_data", "pending"])
+        self.assertEqual(quality_cells[0]["reference_value"], saved_partial["result"]["statistics"]["weighted_mean"])
+        self.assertIsNone(quality_cells[0]["evaluation_value"])
+        self.assertIsNone(quality_cells[1]["value"])
+        self.assertIsNone(quality_cells[2]["value"])
+        self.assertEqual(quality_preview["compatibility"][sarah_criterion]["partial_count"], 1)
+        self.assertEqual(quality_preview["compatibility"][sarah_criterion]["insufficient_data_count"], 1)
+        self.assertEqual(quality_preview["compatibility"][sarah_criterion]["pending_count"], 1)
+
+        single_preview_status, _, single_preview = http_request("POST", "/api/issue-preparation/preview", {
+            "alternatives": [{"projectId": self.project_a["id"], "geometryId": single["id"], "version": single["version"]}],
+            "criteria": [sarah_criterion],
+        })
+        self.assertEqual(single_preview_status, 200, single_preview)
+        single_preview_cell = single_preview["alternatives"][0]["cells"][0]
+        self.assertEqual(single_preview_cell["quality"]["representativeness"]["state"], "single_cell")
+        self.assertTrue(any("One native raster cell" in warning for warning in single_preview_cell["quality"]["representativeness"]["warnings"]))
+        stale_status, _, stale_response = http_request("POST", "/api/issue-preparation/preview", {
+            **preview_request,
+            "alternatives": [{**preview_request["alternatives"][0], "version": "z" * 64}, preview_request["alternatives"][1]],
+        })
+        self.assertEqual(stale_status, 412, stale_response)
+
+        service_token = os.environ.get("GIS_SERVICE_TOKEN", "")
+        self.assertGreaterEqual(len(service_token), 24)
+        publication_status, _, publication_response = http_request("POST", "/api/issue-preparation/publications", {
+            **preview_request,
+            "draftId": str(uuid4()),
+            "draftVersion": 1,
+            "criteria": [sarah_criterion],
+        }, headers={"X-GIS-Service-Token": service_token, "X-GIS-Actor-User": OWNER_ID})
+        self.assertEqual(publication_status, 422, publication_response)
+        self.assertEqual(asyncio.run(current_write_counts()), counts_before, "preview and rejected solar publication must not write snapshots or publications")
 
         # Current availability is not consulted. The resolver can still read a
         # saved snapshot when source resolution and calculation are forbidden.

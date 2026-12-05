@@ -29,9 +29,17 @@ from app.objective_comparisons import (
     canonical_json_bytes,
     get_database,
     geometry_sha256,
+    MAX_MATRIX_CELLS,
 )
-from app.objective_criteria import CRITERION_BY_ID, OBJECTIVE_CRITERIA_CATALOG_VERSION
+from app.objective_criteria import CRITERION_BY_ID, OBJECTIVE_CRITERIA_CATALOG_VERSION, catalog_response
 from app.routers.projects import _version
+from app.solar_objective_criteria import (
+    SOLAR_OBJECTIVE_CRITERIA_BY_ID,
+    SOLAR_OBJECTIVE_CATALOG_VERSION,
+    SolarObjectiveAlternative,
+    resolve_solar_objective_criteria,
+    solar_objective_criteria_catalog,
+)
 
 
 router = APIRouter(prefix="/api/issue-preparation", tags=["Issue preparation"])
@@ -44,22 +52,39 @@ class GeometryReference(BaseModel):
     version: str = Field(pattern=r"^[A-Za-z0-9_-]{64}$")
 
 
-class IssuePreparationSelection(BaseModel):
+class _IssueSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
     alternatives: list[GeometryReference] = Field(min_length=1, max_length=200)
     criteria: list[str] = Field(max_length=100)
 
     @model_validator(mode="after")
-    def check_uniqueness(self) -> IssuePreparationSelection:
+    def check_alternatives_unique(self) -> _IssueSelection:
         if len({item.geometry_id for item in self.alternatives}) != len(self.alternatives):
             raise ValueError("Alternative geometry identifiers must be unique.")
+        return self
+
+
+class IssuePreparationSelection(_IssueSelection):
+    @model_validator(mode="after")
+    def check_traditional_criteria(self) -> IssuePreparationSelection:
         if len(set(self.criteria)) != len(self.criteria) or set(self.criteria) - CRITERION_BY_ID.keys():
             raise ValueError("Criterion identifiers must be unique and currently supported.")
         return self
 
 
+class IssuePreviewSelection(_IssueSelection):
+    @model_validator(mode="after")
+    def check_preview_criteria(self) -> IssuePreviewSelection:
+        supported = CRITERION_BY_ID.keys() | SOLAR_OBJECTIVE_CRITERIA_BY_ID.keys()
+        if len(set(self.criteria)) != len(self.criteria) or set(self.criteria) - supported:
+            raise ValueError("Criterion identifiers must be unique and currently supported for preview.")
+        if len(self.alternatives) * len(self.criteria) > MAX_MATRIX_CELLS:
+            raise ValueError(f"The preview exceeds the technical matrix limit of {MAX_MATRIX_CELLS} cells.")
+        return self
+
+
 async def prepare_issue_comparisons(
-    connection: AsyncConnection, principal: Principal, selection: IssuePreparationSelection, *, lock: bool,
+    connection: AsyncConnection, principal: Principal, selection: _IssueSelection, *, lock: bool,
 ) -> dict[UUID, dict[str, Any]]:
     project_ids = sorted({item.project_id for item in selection.alternatives})
     projects = await connection.execute(
@@ -115,33 +140,158 @@ async def prepare_issue_comparisons(
     return result
 
 
+def _preparation_catalog() -> dict[str, Any]:
+    traditional = catalog_response()
+    solar = solar_objective_criteria_catalog()
+    criteria = [
+        {**criterion, "preview_available": True, "publication_available": True}
+        for criterion in traditional["criteria"]
+    ] + [
+        {
+            **criterion,
+            "preview_available": True,
+            "publication_available": False,
+            "capability_reason": "Solar values are preview-only until GIS publication freezes their snapshots and compatibility identity.",
+        }
+        for criterion in solar["criteria"]
+    ]
+    return {
+        "schema_version": "issue-preparation-catalog-1.0.0",
+        "catalog_version": traditional["catalog_version"],
+        "solar_catalog_version": solar["catalog_version"],
+        "categories": [*traditional["categories"], {"id": "solar", "name": "Energía solar"}],
+        "criteria": criteria,
+    }
+
+
+@router.get("/catalog")
+async def get_issue_preparation_catalog() -> dict[str, Any]:
+    return _preparation_catalog()
+
+
+def _compact_solar_cell(cell: dict[str, Any]) -> dict[str, Any]:
+    provenance = cell.get("provenance") or {}
+    return {
+        "criterion_id": cell["criterion_id"],
+        "definition_version": cell["definition_version"],
+        "eligibility_policy_id": cell["eligibility_policy_id"],
+        "product_id": provenance.get("product_id"),
+        "unit": cell["unit"],
+        "status": cell["status"],
+        "data_status": cell.get("data_status"),
+        "value": cell["reference_value"],
+        "reference_value": cell["reference_value"],
+        "evaluation_eligible": cell["evaluation_eligible"],
+        "evaluation_value": cell["evaluation_value"],
+        "evaluation_reason": cell["evaluation_reason"],
+        "individual_eligibility": cell["individual_eligibility"],
+        "compatibility": cell["compatibility"],
+        "quality": cell["quality"],
+        "provenance": {
+            **{
+                key: provenance.get(key) for key in (
+                    "solar_snapshot_id", "solar_execution_fingerprint",
+                    "solar_content_fingerprint", "algorithm_version", "source", "plane", "period",
+                    "calculated_at", "saved_at",
+                )
+            },
+            "geometry_revision": provenance.get("geometry_revision", provenance.get("requested_geometry_revision")),
+        },
+    }
+
+
+def _solar_compatibility_summary(resolved: dict[str, Any]) -> dict[str, Any]:
+    summaries = {}
+    for criterion_id, global_state in resolved["compatibility"].items():
+        cells = [
+            cell for alternative in resolved["alternatives"] for cell in alternative["cells"]
+            if cell["criterion_id"] == criterion_id
+        ]
+        summaries[criterion_id] = {
+            **global_state,
+            "individual_available_count": sum(cell["status"] == "available" for cell in cells),
+            "individual_eligible_count": sum(cell["individual_eligibility"]["state"] == "eligible" for cell in cells),
+            "evaluation_eligible_count": sum(cell["evaluation_eligible"] for cell in cells),
+            "partial_count": sum(cell["status"] == "partial_data" for cell in cells),
+            "insufficient_data_count": sum(cell["status"] == "insufficient_data" for cell in cells),
+            "pending_count": sum(cell["status"] == "pending" for cell in cells),
+            "incompatible_count": sum(cell["status"] == "incompatible" for cell in cells),
+        }
+    return summaries
+
+
 @router.post("/preview")
 async def preview_issue_preparation(
-    payload: IssuePreparationSelection,
+    payload: IssuePreviewSelection,
     request: Request,
     response: Response,
     connection: AsyncConnection = Depends(get_database),
 ) -> dict[str, Any]:
     principal = current_principal(request)
+    traditional_ids = [criterion_id for criterion_id in payload.criteria if criterion_id in CRITERION_BY_ID]
+    solar_ids = [criterion_id for criterion_id in payload.criteria if criterion_id in SOLAR_OBJECTIVE_CRITERIA_BY_ID]
+    comparison_selection = payload.model_copy(update={"criteria": traditional_ids})
+    solar_resolved = None
     try:
         async with connection.transaction():
             await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            comparisons = await prepare_issue_comparisons(connection, principal, payload, lock=False)
+            comparisons = await prepare_issue_comparisons(connection, principal, comparison_selection, lock=False)
+            if solar_ids:
+                revisions_by_geometry = {
+                    UUID(alternative["geometry_id"]): alternative["geometry_revision"]
+                    for comparison in comparisons.values()
+                    for alternative in comparison["alternatives"]
+                }
+                solar_alternatives = [
+                    SolarObjectiveAlternative(
+                        project_id=item.project_id,
+                        geometry_id=item.geometry_id,
+                        geometry_revision=revisions_by_geometry[item.geometry_id],
+                    )
+                    for item in payload.alternatives
+                ]
+                solar_resolved = await resolve_solar_objective_criteria(
+                    connection, principal, solar_alternatives, solar_ids
+                )
     except Error as error:
         raise _database_error(error) from error
+    comparison_alternatives = {
+        UUID(alternative["geometry_id"]): alternative
+        for comparison in comparisons.values()
+        for alternative in comparison["alternatives"]
+    }
+    solar_alternatives_by_geometry = {
+        UUID(alternative["geometry_id"]): alternative
+        for alternative in (solar_resolved or {}).get("alternatives", [])
+    }
     coverage = {
+        "schema_version": "issue-preparation-preview-1.0.0",
         "catalog_version": OBJECTIVE_CRITERIA_CATALOG_VERSION,
+        "solar_catalog_version": SOLAR_OBJECTIVE_CATALOG_VERSION if solar_ids else None,
+        "criteria": list(payload.criteria),
+        "compatibility": _solar_compatibility_summary(solar_resolved) if solar_resolved else {},
         "alternatives": [
             {
-                "projectId": str(project_id),
-                "geometryId": alternative["geometry_id"],
+                "projectId": str(item.project_id),
+                "geometryId": str(item.geometry_id),
+                "geometryRevision": revisions_by_geometry[item.geometry_id] if solar_ids else comparison_alternatives[item.geometry_id]["geometry_revision"],
                 "cells": [
-                    {field: cell[field] for field in ("criterion_id", "unit", "status", "value")}
-                    for cell in alternative["cells"]
+                    (
+                        _compact_solar_cell(next(
+                            cell for cell in solar_alternatives_by_geometry[item.geometry_id]["cells"]
+                            if cell["criterion_id"] == criterion_id
+                        ))
+                        if criterion_id in SOLAR_OBJECTIVE_CRITERIA_BY_ID
+                        else next(
+                            {field: cell[field] for field in ("criterion_id", "unit", "status", "value")}
+                            for cell in comparison_alternatives[item.geometry_id]["cells"]
+                            if cell["criterion_id"] == criterion_id
+                        )
+                    )
+                    for criterion_id in payload.criteria
                 ],
             }
-            for project_id, comparison in comparisons.items()
-            for alternative in comparison["alternatives"]
+            for item in payload.alternatives
         ],
     }
     _assert_response_size(coverage)

@@ -1622,4 +1622,37 @@ Ejemplos observados durante las llamadas HTTP reales y luego guardados como snap
 
 Se omitieron los escenarios de reinicio de backend y la integración topográfica real de comparación: no cambió su código y la comparación topográfica real quedó validada en 04C.4B.1. No se repitió el caso de coexistencia solar/topográfica. No se ejecutaron pruebas frontend ni DSS porque este hito no modifica sus productos. No se registra una suite completa de todos los módulos de integración.
 
-Sin migración, endpoint, índice o dependencia nueva. No se ha registrado todavía el catálogo solar en DSS ni se ha iniciado 04C.5B/04C.5C. El catálogo sigue siendo interno y cualquier uso en Issues espera revisión externa.
+04C.5A no añadió migración, endpoint, índice ni dependencia. La ampliación de preparación GIS descrita a continuación pertenece exclusivamente a 04C.5B; no se ha iniciado 04C.5C ni se han incorporado valores solares a publicaciones o matrices DSS.
+
+## 04C.5B — Preview solar en preparación GIS–DSS
+
+### Alcance y contratos
+
+La preparación utiliza un catálogo aislado en `GET /api/issue-preparation/catalog`. Combina las definiciones tradicionales sin alterar `/api/objective-criteria` con las cuatro definiciones generadas por `solar_objective_criteria.py`. El contrato `issue-preparation-catalog-1.0.0` marca todos los criterios con capacidad de preview y, para los cuatro solares, `publication_available: false`, producto, fuente, plano, periodo, método, política de elegibilidad, geometrías y dirección recomendada.
+
+`POST /api/issue-preparation/preview` conserva su forma de selección y acepta IDs tradicionales y solares. `IssuePreviewSelection` tiene una allowlist propia y aplica el presupuesto global de 20.000 celdas. La publicación continúa validándose con `IssuePublicationSelection`, que solo admite `CRITERION_BY_ID`; una petición HTTP del servicio DSS con cualquier ID solar falla con 422 antes de insertar publicaciones. La ruta general de comparación objetiva tampoco incorpora los criterios solares.
+
+El contrato `issue-preparation-preview-1.0.0` conserva el orden pedido y devuelve proyecto, geometría, revisión actual y matriz compacta. Cada celda solar separa `reference_value`/`value` de `evaluation_value`, incluye elegibilidad individual, compatibilidad del conjunto, cobertura, recuentos, representatividad, avisos y procedencia compacta. `compatibility` resume por criterio los recuentos individuales, completos, parciales, sin datos, pendientes, incompatibles y evaluables. Las geometrías, rutas privadas y detalles repetidos del raster no se devuelven.
+
+### Consistencia, autorización y costes
+
+El endpoint abre una única transacción `REPEATABLE READ READ ONLY`, valida propiedad y versión geométrica y resuelve las comparaciones tradicionales existentes. Si hay criterios solares, llama una sola vez a `resolve_solar_objective_criteria()` con todas las alternativas de todos los proyectos. El resolvedor lee el snapshot más reciente de cada producto para la revisión actual; no usa GDAL, descarga datos, calcula análisis ni crea snapshots. Una versión de geometría obsoleta mantiene el conflicto HTTP 412. El backend aplica el límite matricial global y el tamaño de respuesta existente.
+
+La interfaz valida catálogo y preview en tiempo de ejecución. Distingue la disponibilidad de una celda de la elegibilidad global, presenta valores parciales como informativos, conserva `null`, enseña cobertura efectiva, celdas válidas, representatividad y la advertencia `single_cell`. No calcula valores ni lee cachés temporales de análisis. El preview se cancela al cambiar alternativas, contexto o draft; hay actualización explícita para snapshots guardados durante la sesión.
+
+Los criterios solares seleccionados se conservan temporalmente en GIS y no se escriben en el draft DSS. La interfaz informa esa limitación y bloquea “Generar y abrir DSS” si queda algún criterio solar. Si un draft ya contiene un ID solar por otra vía, no se elimina en guardados ordinarios: la generación queda bloqueada y retirar el criterio es una acción explícita. Los criterios tradicionales y alternativas mantienen su flujo. El backend sigue siendo la barrera efectiva frente a publicación solar directa.
+
+### Validación ejecutada
+
+- Backend unitario/HTTP: `test_issue_preparation.py`, **9/9**; incluye catálogo, allowlists distintas, autenticación, preview multiproyecto, orden mixto, referencia frente a evaluación, cero tradicional, transacción de lectura y rechazo HTTP de publicación.
+- Elegibilidad del resolvedor: `test_solar_objective_criteria.py`, **19/19**, incluidos algoritmos históricos, incompatibilidad global, parcial, producto incorrecto, sin datos y single-cell.
+- PostgreSQL/API de QA: `test_solar_objective_criteria_postgres.py`, **2/2** en PostGIS 18/PostGIS 3.7 efímero. Con datos PVGIS reales se consultaron dos proyectos, cuatro criterios solares y uno tradicional; se verificaron cobertura parcial, `no_data`, snapshot ausente, `single_cell`, versión geométrica obsoleta (412) y publicación directa solar rechazada (422). El número de snapshots solares y publicaciones antes y después fue idéntico.
+- El preview multiproyecto de dos alternativas y cinco criterios tardó **95,4 ms** en esa instancia local de QA. Esta medición es puntual, no un objetivo de latencia ni una prueba de carga.
+- Suite backend completa: **326 aprobadas, 42 omitidas** por requerir servicios externos.
+- Frontend: `npm run test:issue-preparation` **4/4**, `npm run typecheck` aprobado y `npm run build` aprobado. Vite avisó de chunks ya superiores a 500 kB.
+
+El PostGIS usado por QA vivió en tmpfs dentro de una red Docker interna. El volumen local de productos raster se montó en solo lectura; el workspace también se montó en solo lectura en las ejecuciones de prueba. No se aplicaron migraciones a la base GIS habitual ni se alteraron sus snapshots. El backend GIS local actualizado respondió 200 en `/health` y `/health/database`; PostGIS, QGIS Server, QWC2, frontend GIS y los servicios DSS se mantuvieron activos. La comprobación visual intentada encontró la pestaña GIS en la pantalla de login; no había una sesión legítima activa, así que no se inspeccionaron credenciales ni se completó el login. La evidencia visual queda pendiente de una sesión iniciada por el usuario.
+
+### Preparación de 04C.5C
+
+04C.5C deberá congelar el snapshot solar y su `solar_content_fingerprint` al publicar; volver a validar la firma global de compatibilidad sin consultar el último snapshot de forma silenciosa; extender `gisPublicationClient.js` y `resolveGisIssueSources.js` para producto, algoritmo, elegibilidad y procedencia solar; y probar `issueDrafts/generate.js` frente a versiones incompatibles y ediciones/eliminaciones de geometrías. También deberá conservar publicaciones históricas y permitir la lectura de valores congelados. Hasta completar y revisar ese trabajo, no se publicarán ni finalizarán Issues solares.

@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { getIssuePreparationCatalog, previewIssuePreparation } from "../src/lib/issue-preparation-api.ts";
+
+const projectId = "a0000000-0000-0000-0000-000000000001";
+const geometryId = "b0000000-0000-0000-0000-000000000002";
+const geometryId2 = "c0000000-0000-0000-0000-000000000003";
+const solarId = "solar-test-0";
+const productId = "pvgis-test-product-0";
+
+function catalogResponse() {
+  return {
+    schema_version: "issue-preparation-catalog-1.0.0",
+    catalog_version: "objective-criteria-1.0.0",
+    solar_catalog_version: "solar-objective-criteria-1.0.0",
+    categories: [
+      { id: "geometry", name: "Geometría" }, { id: "elevation", name: "Elevación" },
+      { id: "slope", name: "Pendientes" }, { id: "aspect", name: "Orientación de laderas" },
+      { id: "solar", name: "Energía solar" },
+    ],
+    criteria: [
+      { id: "geometry-area-ha", name: "Superficie", description: "Área", category: "geometry", unit: "ha", dependencies: [], method: "geometry", definition_version: "1.0.0", geometry_types: ["Polygon", "MultiPolygon"], preview_available: true, publication_available: true },
+      ...Array.from({ length: 4 }, (_, index) => ({
+        id: `solar-test-${index}`, name: `Irradiación ${index}`, description: "Media anual", category: "solar", unit: "kWh/m²/year", dependencies: [],
+        method: "solar-method", definition_version: "1.0.0", geometry_types: ["Polygon", "MultiPolygon"], preview_available: true,
+        publication_available: false, product_id: `pvgis-test-product-${index}`, provider: "PVGIS", provider_product: "PVGIS 6",
+        provider_version: "6", dataset_release: "release", source: "SARAH3", variable: "irradiation", plane: "horizontal",
+        period: "2014-2024", extraction_method: "result.statistics.weighted_mean", recommended_optimization: "maximize",
+        eligibility_policy_id: "solar-objective-eligibility-1.0",
+      })),
+    ],
+  };
+}
+
+function solarCell({ status = "partial_data", reference = 1767.864013671875, evalEligible = false } = {}) {
+  return {
+    criterion_id: solarId, definition_version: "1.0.0", eligibility_policy_id: "solar-objective-eligibility-1.0",
+    product_id: productId, unit: "kWh/m²/year", status, data_status: "partial_data", value: reference,
+    reference_value: reference, evaluation_eligible: evalEligible, evaluation_value: evalEligible ? reference : null,
+    evaluation_reason: evalEligible ? null : "alternative_not_individually_eligible",
+    individual_eligibility: { state: evalEligible ? "eligible" : "ineligible", reason: evalEligible ? null : "partial_data" },
+    compatibility: { state: "compatible", sha256: "a".repeat(64), reason: "alternative_not_individually_eligible" },
+    quality: {
+      coverage: { raster_extent_percent: 100, valid_surface_percent: 49.9999999999944, valid_within_extent_percent: 49.9999999999944 },
+      counts: { valid_cell_count: 7, intersected_unique_cell_count: 9, candidate_cell_count: 9, nodata_cell_count: 2 },
+      representativeness: { state: "multiple_cells", warnings: [] }, warnings: ["Part of the geometry is outside the product extent."],
+    },
+    provenance: {
+      solar_snapshot_id: geometryId, geometry_revision: 3, solar_execution_fingerprint: "b".repeat(64),
+      solar_content_fingerprint: "c".repeat(64), algorithm_version: "1.0.2", source: "SARAH3", plane: "horizontal",
+      period: "2014-2024", calculated_at: "2026-12-01T10:00:00Z", saved_at: "2026-12-01T10:01:00Z",
+    },
+  };
+}
+
+function previewResponse(cell) {
+  return {
+    schema_version: "issue-preparation-preview-1.0.0", catalog_version: "objective-criteria-1.0.0",
+    solar_catalog_version: "solar-objective-criteria-1.0.0", criteria: [solarId],
+    compatibility: { [solarId]: {
+      state: "compatible", reason: "alternative_not_individually_eligible", evaluation_eligible: false,
+      compatibility_sha256: "a".repeat(64), alternative_count: 1, snapshot_count: 1, individual_available_count: 0,
+      individual_eligible_count: 0, evaluation_eligible_count: 0, partial_count: 1, pending_count: 0, incompatible_count: 0,
+      insufficient_data_count: 0,
+    } },
+    alternatives: [{ projectId, geometryId, geometryRevision: 3, cells: [cell] }],
+  };
+}
+
+const alternative = { projectId, geometryId, version: "d".repeat(64), name: "Área QA", type: "Polygon" };
+
+test("catalog and solar preview validate while preserving partial reference values", async () => {
+  const originalFetch = globalThis.fetch;
+  let requests = 0;
+  globalThis.fetch = async (input) => {
+    requests += 1;
+    return new Response(JSON.stringify(String(input).endsWith("/catalog") ? catalogResponse() : previewResponse(solarCell())), { status: 200 });
+  };
+  try {
+    const signal = new AbortController().signal;
+    const catalog = await getIssuePreparationCatalog(signal);
+    const coverage = await previewIssuePreparation([alternative], [solarId], catalog, signal);
+    const cell = coverage.alternatives[0].cells[0];
+    assert.equal(requests, 2);
+    assert.equal(catalog.criteria.filter((criterion) => criterion.category === "solar").length, 4);
+    assert.equal(catalog.criteria.find((criterion) => criterion.id === solarId).publication_available, false);
+    assert.equal(cell.reference_value, 1767.864013671875);
+    assert.equal(cell.value, 1767.864013671875);
+    assert.equal(cell.evaluation_value, null);
+    assert.equal(cell.evaluation_eligible, false);
+    assert.equal(cell.quality.coverage.valid_surface_percent, 49.9999999999944);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("mixed preview preserves traditional zero and a globally eligible solar value", async () => {
+  const originalFetch = globalThis.fetch;
+  const complete = solarCell({ status: "available", reference: 1892.6124267578125, evalEligible: true });
+  complete.data_status = "available";
+  complete.evaluation_reason = null;
+  complete.compatibility.reason = null;
+  complete.quality.coverage.valid_surface_percent = 100;
+  complete.quality.coverage.valid_within_extent_percent = 100;
+  const mixed = previewResponse(complete);
+  mixed.criteria = [solarId, "geometry-area-ha"];
+  mixed.alternatives[0].cells.push({ criterion_id: "geometry-area-ha", unit: "ha", status: "available", value: 0 });
+  mixed.compatibility[solarId] = {
+    ...mixed.compatibility[solarId], state: "compatible", reason: null, evaluation_eligible: true,
+    individual_available_count: 1, individual_eligible_count: 1, evaluation_eligible_count: 1,
+    partial_count: 0, pending_count: 0, incompatible_count: 0, insufficient_data_count: 0,
+  };
+  globalThis.fetch = async (input) => new Response(JSON.stringify(
+    String(input).endsWith("/catalog") ? catalogResponse() : mixed
+  ), { status: 200 });
+  try {
+    const signal = new AbortController().signal;
+    const catalog = await getIssuePreparationCatalog(signal);
+    const coverage = await previewIssuePreparation([alternative], [solarId, "geometry-area-ha"], catalog, signal);
+    assert.equal(coverage.alternatives[0].cells[0].evaluation_value, 1892.6124267578125);
+    assert.equal(coverage.alternatives[0].cells[1].value, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("preview rejects an evaluable flag with a null evaluation value", async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => new Response(JSON.stringify(
+    String(input).endsWith("/catalog") ? catalogResponse() : previewResponse(solarCell({ status: "available", reference: 1892, evalEligible: true }))
+  ), { status: 200 });
+  try {
+    const signal = new AbortController().signal;
+    const catalog = await getIssuePreparationCatalog(signal);
+    const malformed = previewResponse(solarCell({ status: "available", reference: 1892, evalEligible: true }));
+    malformed.alternatives[0].cells[0].evaluation_value = null;
+    globalThis.fetch = async (input) => new Response(JSON.stringify(String(input).endsWith("/catalog") ? catalogResponse() : malformed), { status: 200 });
+    await assert.rejects(previewIssuePreparation([alternative], [solarId], catalog, signal), /evaluable|elegibilidad/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("preview rejects a response for another alternative", async () => {
+  const originalFetch = globalThis.fetch;
+  const wrong = previewResponse(solarCell());
+  wrong.alternatives[0].geometryId = geometryId2;
+  globalThis.fetch = async (input) => new Response(JSON.stringify(String(input).endsWith("/catalog") ? catalogResponse() : wrong), { status: 200 });
+  try {
+    const signal = new AbortController().signal;
+    const catalog = await getIssuePreparationCatalog(signal);
+    await assert.rejects(previewIssuePreparation([alternative], [solarId], catalog, signal), /alternativa distinta/i);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

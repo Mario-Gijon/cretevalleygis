@@ -6420,6 +6420,31 @@ button {
   align-items: center;
   gap: 8px;
 }
+.issue-solar-intro {
+  display: grid;
+  gap: 3px;
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--cv-blue);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--cv-blue) 7%, transparent);
+}
+.issue-solar-intro > span { color: var(--muted); font-size: 12px; }
+.issue-solar-intro > small { line-height: 1.4; }
+.issue-solar-preview-notice { margin: 0; }
+.issue-solar-cell { min-width: 180px; }
+.issue-solar-cell > span,
+.issue-solar-cell__details,
+.issue-solar-cell__warning,
+.issue-solar-cell__reason { display: block; }
+.issue-solar-cell__details,
+.issue-solar-cell__warning,
+.issue-solar-cell__reason { margin-top: 3px; }
+.issue-solar-cell__warning { color: var(--muted); }
+.issue-solar-cell__reason,
+.issue-solar-blocked { color: var(--destructive, #a33); }
+.issue-selector .project-manager-dialog__footer { flex-wrap: wrap; }
+.issue-solar-blocked { flex-basis: 100%; text-align: right; }
 .criterion-help {
   position: relative;
   flex: 0 0 auto;
