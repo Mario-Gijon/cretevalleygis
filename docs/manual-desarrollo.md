@@ -1391,3 +1391,40 @@ El control cooperativo de 15 s comprueba el plazo tras las llamadas nativas de O
 | Regresiones existentes | Se repitieron zonales topográficas, catálogo solar, GeoJSON, operaciones geométricas y errores, límite de cuerpo y autenticación compartida. Las 20 pruebas de `test_projects_api_integration.py` quedaron omitidas por requerir `API_TEST_BASE_URL` y una base PostGIS desechable; el nuevo endpoint se cubrió por ASGI con los servicios de datos instalados en solo lectura. |
 
 Las pruebas aisladas usaron un contenedor sin red, 1 CPU/768 MiB, código montado en solo lectura, almacenamiento temporal y el volumen GIS existente en solo lectura. No se modificaron rásteres, bases, volúmenes, sesiones, secretos, `.env`, publicaciones ni datos de trabajo. El endpoint no crea análisis ni criterios DSS, no modifica Decision Plugins y no añade migraciones o dependencias. El siguiente paso es 04C.3B.2; no se implementa en este hito.
+
+## 04C.3B.2 — Interfaz de análisis zonal solar
+
+### Estado y alcance
+
+Continuación en `feat/gis-dss-integration`: GIS partió de `d8c0a0c962a8d4a2e4ec31391ac31d1faffb5ed4` y DSS de `594eb0ac2c9e4048b9c8d38ca973d828af6b9936`. El cambio local previo de `Frontend/src/components/DrawingToolbar.tsx` se conservó y quedó excluido. El trabajo no añade persistencia solar, migraciones, criterios DSS, Decision Plugins, productos de rendimiento fotovoltaico ni dependencias.
+
+### Correcciones y contrato backend
+
+El motor conserva `SolarZonalStatisticsError` cuando el plazo vence inmediatamente después de `Intersects`, `Intersection` o `GetArea`; errores nativos OGR/GEOS siguen devolviendo `processing_error`. El endpoint transforma `budget_exceeded` en HTTP 413 y libera el lock solar en `finally`, sin publicar estadísticas parciales.
+
+La tolerancia de cobertura/reconciliación queda en `max(64 × ulp(área), min(10⁻⁶ m², 5×10⁻⁹ × área))`. El incremento a 64 ULP se limita a superficies de escala regional donde 8 ULP reproducía residuos de redondeo en el overlay; el término absoluto mantiene la protección para geometrías diminutas. La fórmula, `area_tolerance_ulp_multiplier=64` y `ALGORITHM_VERSION=1.0.1` aparecen en el contrato y sus metadatos. `schema_version=1.0` no cambia.
+
+### Arquitectura y ciclo temporal
+
+`solar-zonal-analysis.ts` valida en tiempo de ejecución el contrato solar completo: versión, producto/catalogación, procedencia y hashes, algoritmo y método, valores finitos, relaciones entre estadísticas y estados, partición de coberturas, calidad, representatividad y advertencias. El cliente envía por `protectedFetch` únicamente GeoJSON Polygon/MultiPolygon y `product_id` a `POST /api/solar/zonal-statistics`; las estadísticas se calculan solo en el backend.
+
+`useSolarAnalysis.ts` aloja un controlador de solicitudes autenticadas, cancelables y de vuelo único. La caché permanece en memoria, limitada a 128 resultados, con una clave que incluye contexto, superficie, tipo/revisión geométrica, identidad persistente cuando existe y producto. Cambiar de proyecto, sesión o Issue cancela la petición activa y limpia resultados; editar o eliminar la superficie invalida su revisión. Los resultados se conservan al cambiar de producto dentro del mismo contexto y no se escriben en el proyecto.
+
+`SolarAnalysisPanel.tsx`, integrado en `GeometryDetails.tsx`, usa el catálogo solar existente y ofrece los cuatro productos analíticos elegibles sin exigir publicación WMS. Presenta carga, error/reintento, caché temporal, media/desviación/mínimo/máximo, porcentaje de cobertura, áreas válida/NoData/exterior, procedencia y método. Diferencia `no_data`, cobertura parcial y cobertura completa; advierte cuando el polígono solo intersecta una celda nativa y aclara que la resolución publicada no representa variación interna del píxel. El panel topográfico sigue separado. `App.tsx` conecta identidad y contexto; `index.css` aporta los estilos locales. `solar-products.ts`, `solar-map-preferences.ts` y `CartographicLayerPanel.tsx` corrigen la elegibilidad analítica independiente del WMS, recuperación de preferencias y actualización de catálogo separada del reintento WMS.
+
+### Validación
+
+| Área | Resultado |
+| --- | --- |
+| Motor/API/catálogo | `test_solar_zonal_statistics.py`: 36/36; `test_solar_zonal_api.py`: 7/7; `test_solar_catalog.py`: 22/22. Incluyen vencimiento tras las tres etapas OGR, clasificación de excepciones nativas, rectángulos regionales, oblicuos, huecos, MultiPolygon, área pequeña, cobertura parcial y contacto de borde. Las referencias de superficie son analíticas CEA independientes; para aristas densificadas se contrastó el error frente a la cota de perímetro y desviación de cuerda declarada. |
+| HTTP/PostGIS | `test_projects_api_integration.py`: 20/20 en stack aislado con PostGIS desechable y el código actual. La primera preparación falló antes de arrancar la suite por agotamiento de los pools Docker; se eligió una subred libre y la pasada posterior aprobó completa. |
+| Frontend | `npm run test:solar-analysis`, `test:solar-map`, `test:display-preferences`, pruebas pertinentes de operaciones geométricas y topografía, `typecheck` y `build` aprobados. Vite conserva el aviso informativo de chunks superiores a 500 kB. |
+| Sesión GIS real | Se usó el navegador autenticado habitual, sin copiar credenciales. Los registros del backend muestran `POST /api/solar/zonal-statistics` con HTTP 200 para solicitudes hechas desde los controles de la ficha. Catálogo y productos se eligieron en la interfaz; no se simularon respuestas. |
+| Resultados visibles | Jaén SARAH3 horizontal: 1.892,6 kWh/m²/año y 100 %; ERA5 horizontal: 1.833,9; SARAH3 óptimo: 2.187,7. Volver a SARAH3 recuperó su resultado temporal. Creta ERA5: 1.881,1; una intersección GEO de dos superficies produjo otra área temporal de 2,34 km² y ERA5 devolvió 1.879,8 con 100 % de cobertura. |
+| Ausencia y parcialidad | Santiago SARAH3 devolvió `no_data`, sin estadísticas ni fallback; elegir ERA5 explícitamente devolvió 2.093,4 con cobertura completa. En el borde oeste de SARAH3, la respuesta fue `partial_data` con 50 % válido, superficie NoData cero y superficie exterior separada. Una parcela de Jaén dentro de una sola celda mostró desviación cero junto con la advertencia de representatividad. |
+| Ciclo y visualización | Editar la geometría ocultó el resultado y habilitó un nuevo análisis; borrar el elemento retiró su resultado. El resultado siguió visible al cambiar 2D→3D→2D. Cambiar a otro proyecto descartó solo geometrías sintéticas locales no guardadas, ocultó el resultado anterior y al volver al proyecto QA quedaron 0 elementos; la pestaña anterior también se limpió sin guardar. Captura visual de la ficha con resultado real inspeccionada a ancho de panel habitual. |
+| Servicios GIS | Backend reconstruido/recreado únicamente. `/health`, `/health/database` y OpenAPI solar verificados; frontend GIS actualizado por su servicio de desarrollo. PostGIS y QGIS Server no se reiniciaron; no se descargaron ni escribieron rásteres. |
+
+El análisis topográfico real desde el navegador no se lanzó: una ejecución completada puede crear rásteres de elevación/derivados y escribir el manifiesto JSON bajo el volumen GIS habitual, lo que entraría en conflicto con la restricción de no tocar volúmenes ni escribir rásteres/datos. Sí se ejecutaron sus suites de regresión; el panel permanece independiente y visible para superficies sin guardar. Una prueba end-to-end topográfica requerirá un almacenamiento desechable explícito. No se pudo variar el viewport del navegador conectado para comprobar una ventana más estrecha; no se observó desbordamiento horizontal en el ancho habitual.
+
+La implementación queda preparada para revisión externa. 04C.4 y la persistencia solar siguen pendientes de aprobación.
