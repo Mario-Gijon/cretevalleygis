@@ -20,6 +20,7 @@
     "test:objective-comparisons": "node --experimental-strip-types scripts/test-objective-comparisons-api.mjs",
     "test:display-preferences": "node --experimental-strip-types scripts/test-display-preferences.mjs",
     "test:solar-map": "node --experimental-strip-types scripts/test-solar-map.mjs",
+    "test:solar-analysis": "node --experimental-strip-types scripts/test-solar-zonal-analysis.mjs",
     "test:geometry-operations": "node --experimental-strip-types scripts/test-geometry-operation-selection.mjs",
     "test:geometry-buffer": "node --experimental-strip-types scripts/test-geometry-buffer.mjs",
     "test:geometry-simplification": "node --experimental-strip-types scripts/test-geometry-simplification.mjs",

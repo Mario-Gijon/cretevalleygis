@@ -4,6 +4,7 @@ import {
   isOutsideSolarExtent,
   parseSolarProductCatalog,
   selectSolarProduct,
+  solarPublicationRecoveryAction,
   shouldRequestSolarWms,
   solarLegendGradient,
   solarLegendStopPosition,
@@ -78,6 +79,14 @@ assert.equal(shouldRequestSolarWms(false, true, catalog.products[0]), false, "in
 assert.equal(shouldRequestSolarWms(true, false, catalog.products[0]), false, "hidden solar layer never requests WMS");
 assert.equal(shouldRequestSolarWms(true, true, catalog.products[4]), false, "unauthorized yield never requests WMS");
 assert.equal(shouldRequestSolarWms(true, true, catalog.products[0]), true);
+assert.equal(solarPublicationRecoveryAction(catalog.products[0], "error"), "retry-wms");
+const unpublishedAnalytical = {
+  ...catalog.products[0],
+  cartographic: { ...catalog.products[0].cartographic, available: false, status: "publication_missing" },
+};
+assert.equal(solarPublicationRecoveryAction(unpublishedAnalytical, "publication-unavailable"), "refresh-catalog",
+  "catalog publication changes require a catalog refresh rather than a WMS retry");
+assert.equal(solarPublicationRecoveryAction(catalog.products[0], "within-extent"), null);
 
 const legend = catalog.products[0].cartographic.legend;
 assert.equal(solarLegendStopPosition(legend, legend.stops[1]),
@@ -150,6 +159,29 @@ assert.deepEqual(movedVisibleOrder.filter(isVisibleForOrder), ["high-resolution-
   "ordering moves solar relative to the adjacent visible layer across hidden layers");
 assert.deepEqual(moveVisibleCartographicLayer(movedVisibleOrder, "solar-irradiation", 1, isVisibleForOrder), visibleOrderFixture,
   "moving back restores the exact order including hidden layers");
+const independentPreferences = readSolarMapPreferences((key) => new Map([
+  [SOLAR_PREFERENCE_KEYS.visible, "true"],
+  [SOLAR_PREFERENCE_KEYS.source, "SARAH3"],
+  [SOLAR_PREFERENCE_KEYS.plane, "optimal_surface_tilt"],
+  [SOLAR_PREFERENCE_KEYS.opacity, "0"],
+  [SOLAR_PREFERENCE_KEYS.layerOrder, "not-json"],
+]).get(key) ?? null);
+assert.equal(independentPreferences.visible, true, "a malformed layer order does not reset solar visibility");
+assert.equal(independentPreferences.source, "SARAH3", "a malformed layer order does not reset the source");
+assert.equal(independentPreferences.plane, "optimal_surface_tilt", "a malformed layer order does not reset the plane");
+assert.equal(independentPreferences.opacity, 0, "zero opacity survives a malformed layer order");
+assert.deepEqual(independentPreferences.layerOrder, DEFAULT_CARTOGRAPHIC_LAYER_ORDER);
+const partlyUnavailablePreferences = readSolarMapPreferences((key) => {
+  if (key === SOLAR_PREFERENCE_KEYS.layerOrder) throw new Error("storage key unavailable");
+  return new Map([
+    [SOLAR_PREFERENCE_KEYS.visible, "true"],
+    [SOLAR_PREFERENCE_KEYS.source, "SARAH3"],
+    [SOLAR_PREFERENCE_KEYS.plane, "horizontal"],
+    [SOLAR_PREFERENCE_KEYS.opacity, "0"],
+  ]).get(key) ?? null;
+});
+assert.equal(partlyUnavailablePreferences.visible, true, "one inaccessible preference key does not reset valid solar choices");
+assert.equal(partlyUnavailablePreferences.opacity, 0);
 assert.deepEqual(readSolarMapPreferences(() => { throw new Error("storage disabled"); }), invalidPreferences);
 
 console.log("Solar catalog, layer state, order, legend, extent, race and preference regressions passed.");

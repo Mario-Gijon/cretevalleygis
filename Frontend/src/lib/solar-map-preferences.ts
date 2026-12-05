@@ -31,15 +31,20 @@ export function readSolarMapPreferences(read: (key: string) => string | null): S
     ...DEFAULT_SOLAR_MAP_PREFERENCES,
     layerOrder: [...DEFAULT_CARTOGRAPHIC_LAYER_ORDER],
   };
+  const safeRead = (key: string): string | null => {
+    try { return read(key); } catch { return null; }
+  };
+  let layerOrder = fallback.layerOrder;
   try {
-    return {
-      visible: booleanPreferenceOrDefault(read(SOLAR_PREFERENCE_KEYS.visible), fallback.visible),
-      source: choicePreferenceOrDefault(read(SOLAR_PREFERENCE_KEYS.source), ["ERA5", "SARAH3"] as const, fallback.source),
-      plane: choicePreferenceOrDefault(read(SOLAR_PREFERENCE_KEYS.plane), ["horizontal", "optimal_surface_tilt"] as const, fallback.plane),
-      opacity: numberPreferenceOrDefault(read(SOLAR_PREFERENCE_KEYS.opacity), fallback.opacity, 0, 100),
-      layerOrder: normalizeCartographicLayerOrder(JSON.parse(read(SOLAR_PREFERENCE_KEYS.layerOrder) ?? "null") as unknown),
-    };
+    layerOrder = normalizeCartographicLayerOrder(JSON.parse(safeRead(SOLAR_PREFERENCE_KEYS.layerOrder) ?? "null") as unknown);
   } catch {
-    return fallback;
+    // A malformed layer order has its own fallback and does not erase the other solar choices.
   }
+  return {
+    visible: booleanPreferenceOrDefault(safeRead(SOLAR_PREFERENCE_KEYS.visible), fallback.visible),
+    source: choicePreferenceOrDefault(safeRead(SOLAR_PREFERENCE_KEYS.source), ["ERA5", "SARAH3"] as const, fallback.source),
+    plane: choicePreferenceOrDefault(safeRead(SOLAR_PREFERENCE_KEYS.plane), ["horizontal", "optimal_surface_tilt"] as const, fallback.plane),
+    opacity: numberPreferenceOrDefault(safeRead(SOLAR_PREFERENCE_KEYS.opacity), fallback.opacity, 0, 100),
+    layerOrder,
+  };
 }

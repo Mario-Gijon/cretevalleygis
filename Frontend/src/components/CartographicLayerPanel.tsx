@@ -26,6 +26,7 @@ import { TOPOGRAPHIC_LAYERS, type TopographicLayerId, type TopographicOpacity, t
 import type { GlobalContourInterval } from "@/lib/global-terrain-contours";
 import {
   solarLegendGradient, solarLegendStopPosition,
+  solarPublicationRecoveryAction,
   type SolarCatalogState, type SolarPlane, type SolarProduct,
   type SolarSource, type SolarWmsStatus,
 } from "@/lib/solar-products";
@@ -258,6 +259,7 @@ export function CartographicLayerPanel(props: Props) {
     if (id === SOLAR_CARTOGRAPHIC_LAYER_ID) {
       const product = props.solarSelectedProduct;
       const legend = product?.cartographic.legend;
+      const recoveryAction = solarPublicationRecoveryAction(product, props.solarWmsStatus);
       const wmsLabel = props.solarWmsStatus === "loading" ? "Cargando mapa…"
         : props.solarWmsStatus === "image-received" ? "Imagen recibida; cobertura de píxeles desconocida"
           : props.solarWmsStatus === "within-extent" ? "Dentro de la extensión del producto"
@@ -285,7 +287,11 @@ export function CartographicLayerPanel(props: Props) {
         {product && <>
           <span className="topography-state" role="status">{product.availability.verified ? "Instalado y verificado" : product.availability.message}</span>
           <span className="topography-state" role="status">{wmsLabel}</span>
-          {(props.solarWmsStatus === "error" || props.solarWmsStatus === "publication-unavailable") && <Button variant="outline" size="small" onClick={props.onSolarRetry}><RefreshCw size={13} />Reintentar mapa</Button>}
+          {recoveryAction === "retry-wms" && <Button variant="outline" size="small" onClick={props.onSolarRetry}><RefreshCw size={13} />Reintentar mapa</Button>}
+          {recoveryAction === "refresh-catalog" && <div className="solar-catalog-status" role="status">
+            <span>La capa WMS no está publicada o verificada. Puedes volver a consultar el catálogo.</span>
+            <Button variant="outline" size="small" onClick={props.solarCatalog.refresh}><RefreshCw size={13} />Actualizar catálogo</Button>
+          </div>}
           <span className="map-source-attribution">Irradiación global anual · {product.period} · {solarResolutionNumber.format(product.grid_resolution_degrees)}°</span>
           <span className="map-source-attribution">Cobertura: {solarExtentNumber.format(product.geographic_extent.west)}° a {solarExtentNumber.format(product.geographic_extent.east)}° lon. · {solarExtentNumber.format(product.geographic_extent.south)}° a {solarExtentNumber.format(product.geographic_extent.north)}° lat.</span>
           <span className="map-source-attribution">{product.attribution} · {product.license}</span>
@@ -461,7 +467,7 @@ export function CartographicLayerPanel(props: Props) {
       </div>
       {props.highResolutionVisible && <div className="visual-layer-summary"><span>{sourceName} · {sourceResolution}</span><InfoTip label="Fuente satelital">{props.highResolutionSource ? HIGH_RESOLUTION_IMAGERY[props.highResolutionSource].license + " · " + HIGH_RESOLUTION_IMAGERY[props.highResolutionSource].period : "No se ha resuelto una fuente para esta ubicación y escala."}</InfoTip></div>}
       {props.nasaVisible && <div className="visual-layer-summary"><span>Observación efectiva: {props.effectiveNasaDate ?? "consultando fecha"}</span><InfoTip label="Disponibilidad NASA">La fecha indicada es la observación seleccionada. No se mezclan fechas cuando faltan teselas.</InfoTip></div>}
-      {props.solarCatalog.status === "available" && !props.solarSelectedProduct?.cartographic.available && <div className="visual-layer-summary solar-catalog-status"><span>La publicación seleccionada no está disponible.</span><InfoTip label="Estado de publicación solar">El catálogo distingue productos instalados, pendientes de verificar y publicados en el visor.</InfoTip></div>}
+      {props.solarCatalog.status === "available" && solarPublicationRecoveryAction(props.solarSelectedProduct, props.solarWmsStatus) === "refresh-catalog" && <div className="visual-layer-summary solar-catalog-status"><span>La publicación seleccionada no está disponible.</span><InfoTip label="Estado de publicación solar">El catálogo distingue productos instalados, pendientes de verificar y publicados en el visor.</InfoTip><Button variant="ghost" size="small" onClick={props.solarCatalog.refresh}><RefreshCw size={13} />Actualizar catálogo</Button></div>}
       {props.solarCatalog.status !== "available" && <div className="visual-layer-summary solar-catalog-status"><span>{props.solarCatalog.message}</span><Button variant="ghost" size="small" onClick={props.solarCatalog.refresh}><RefreshCw size={13} />Actualizar</Button></div>}
     </section>
 

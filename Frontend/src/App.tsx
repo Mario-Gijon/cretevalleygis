@@ -89,6 +89,8 @@ import type { GlobalContourInterval } from "@/lib/global-terrain-contours";
 import { booleanPreferenceOrDefault, choicePreferenceOrDefault, colorPreferenceOrDefault, isBoundedPreferenceNumber, numberPreferenceOrDefault, readStoredBooleanPreference } from "@/lib/display-preferences";
 import { useNasaGibsDates } from "@/hooks/useNasaGibsDates";
 import { useSolarProducts } from "@/hooks/useSolarProducts";
+import { useSolarAnalysis } from "@/hooks/useSolarAnalysis";
+import { createSolarAnalysisIdentity } from "@/lib/solar-zonal-analysis";
 import { readSolarMapPreferences, SOLAR_PREFERENCE_KEYS, type SolarMapPreferences } from "@/lib/solar-map-preferences";
 import { selectSolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
 import { isNasaGibsProductId, NASA_GIBS_PRODUCT_IDS, type NasaGibsDateSelection, type NasaGibsProductId } from "@/lib/nasa-gibs";
@@ -323,6 +325,28 @@ export default function App() {
     `session:${sessionUser.user_id}`,
     geometryIssueContextKey,
   ].join(":");
+  const solarAnalysisIdentities = useMemo(() => drawingTools.elements.flatMap((element) => {
+    if (!isSurfaceGeometryType(element.geometryType) || !element.geoJsonGeometry) return [];
+    const persistent = geometryPersistence.analysisIdentityFor(element.id, projectCatalog.activeProjectId);
+    return [createSolarAnalysisIdentity(
+      geometryOperationContextKey,
+      element.id,
+      element.geometryType,
+      element.geometryRevision,
+      persistent ? {
+        projectId: persistent.projectId,
+        geometryId: persistent.geometryId,
+        geometryRevision: persistent.geometryRevision,
+      } : undefined,
+    )];
+  }), [
+    drawingTools.elements,
+    geometryOperationContextKey,
+    geometryPersistence.analysisIdentityFor,
+    geometryPersistence.identityVersion,
+    projectCatalog.activeProjectId,
+  ]);
+  const solarAnalysis = useSolarAnalysis(geometryOperationContextKey, solarAnalysisIdentities);
   const pointInspector = usePointInspector();
   const placeSearchMarker = usePlaceSearchMarker();
   const terrainAnalysis = useTerrainAnalysis();
@@ -1082,6 +1106,9 @@ export default function App() {
   }, []);
 
   const selectedElement = drawingTools.selectedElementInfo;
+  const selectedSolarIdentity = selectedElement
+    ? solarAnalysisIdentities.find((identity) => identity.surfaceId === selectedElement.id) ?? null
+    : null;
   const selectedPersistentIdentity = selectedElement
     ? geometryPersistence.analysisIdentityFor(selectedElement.id, projectCatalog.activeProjectId)
     : null;
@@ -2279,6 +2306,10 @@ export default function App() {
             analysisHydration={terrainAnalysis.persistentHydration[selectedElement.id]}
             analysisPersistenceContext={selectedPersistentContext}
             analysisPersistenceHint={selectedPersistenceHint}
+            solarCatalog={solarCatalog}
+            solarIdentity={selectedSolarIdentity}
+            solarAnalysis={solarAnalysis}
+            solarEditable={!dssIssueId}
             previewActionsAvailable={viewMode === "2d"}
             elevationProfile={elevationProfiles.profilesById[selectedElement.id]}
             bufferState={geometryBuffer.bufferState?.sourceId === selectedElement.id

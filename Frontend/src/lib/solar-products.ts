@@ -344,6 +344,12 @@ export function shouldRequestSolarWms(active: boolean, visible: boolean, product
   return active && visible && Boolean(product?.cartographic.eligible && product.cartographic.available);
 }
 
+export function solarPublicationRecoveryAction(product: SolarProduct | null, wmsStatus: SolarWmsStatus): "refresh-catalog" | "retry-wms" | null {
+  if (product && !product.cartographic.available) return "refresh-catalog";
+  if (product?.cartographic.available && wmsStatus === "error") return "retry-wms";
+  return null;
+}
+
 export function isLatestSolarRequest(requestId: number, currentRequestId: number, aborted: boolean): boolean {
   return !aborted && requestId === currentRequestId;
 }
