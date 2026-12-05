@@ -1562,3 +1562,64 @@ Limitación: no se lanzó un análisis topográfico real desde el navegador habi
 ### Propuesta 04C.5A (sin implementación)
 
 Identificar cada criterio solar por ID estable del producto PVGIS y plano (`horizontal` u `optimal_surface_tilt`), no por etiqueta visible. Mantener unidad `kWh/m²/year` y maximizar el valor. Exigir política de cobertura explícita y umbral acordado; marcar representatividad `single_cell` como advertencia/posible inelegibilidad según política aprobada. Solo comparar alternativas de igual producto, plano, unidad, esquema y versión de algoritmo, usando snapshots del último cálculo de la revisión actual. `no_data` y superficies ausentes son “no comparable” por defecto, sin imputación ni fallback. Preservar proveedor/edición, periodo, hashes del archivo y manifiesto, método, cobertura y revisión como procedencia; congelar el snapshot seleccionado y su identidad al publicar. Esperar revisión externa antes de iniciar este trabajo.
+
+## 04C.5A — Contrato interno y elegibilidad solar para DSS
+
+### Alcance y arquitectura
+
+El backend GIS define cuatro criterios solares internos y un resolvedor de snapshots en `Backend/app/solar_objective_criteria.py`. El catálogo se construye a partir de `solar_products.PRODUCTS`, `IRRADIATION_ARCHIVE` y la edición PVGIS existentes; no replica manualmente el catálogo de productos. El módulo no añade rutas, no agrega criterios a `objective_criteria.py` y no cambia `objective_comparisons.py`, `issue_preparation.py`, matrices publicadas, frontend, Decision Plugins ni código de producto DSS. Por tanto, las definiciones no están seleccionables en endpoints o publicaciones existentes.
+
+Catálogo interno `solar-objective-criteria-1.0.0`; versión de definición `1.0.0`; método de extracción `result.statistics.weighted_mean`; política inicial `solar-objective-eligibility-1.0`. Los identificadores son ASCII minúsculo separado por guiones y caben en el límite interno adoptado de 128 caracteres; el más largo tiene 57. El producto y plano siguen siendo campos propios, con el ID oficial como identidad:
+
+| Criterio | ID | Producto PVGIS exacto | Fuente / plano | Longitud |
+| --- | --- | --- | --- | ---: |
+| Irradiación media anual ERA5 horizontal | `solar-irradiation-mean-pvgis6-era5-horizontal-2014-2024` | `pvgis6.annual_irradiation.era5.horizontal.2014-2024` | ERA5 / `horizontal` | 55 |
+| Irradiación media anual ERA5 inclinación óptima | `solar-irradiation-mean-pvgis6-era5-optimal-2014-2024` | `pvgis6.annual_irradiation.era5.optimal_surface_tilt.2014-2024` | ERA5 / `optimal_surface_tilt` | 52 |
+| Irradiación media anual SARAH3 horizontal | `solar-irradiation-mean-pvgis6-sarah3-horizontal-2014-2024` | `pvgis6.annual_irradiation.sarah3.horizontal.2014-2024` | SARAH3 / `horizontal` | 57 |
+| Irradiación media anual SARAH3 inclinación óptima | `solar-irradiation-mean-pvgis6-sarah3-optimal-2014-2024` | `pvgis6.annual_irradiation.sarah3.optimal_surface_tilt.2014-2024` | SARAH3 / `optimal_surface_tilt` | 54 |
+
+Los cuatro tienen categoría `solar`, nombre visible `Energía solar`, unidad `kWh/m²/year`, periodo `2014-2024`, geometrías `Polygon`/`MultiPolygon` y recomendación de maximizar, sin imponerla al modelo de preferencias. El valor es irradiación media anual ponderada por el área de intersección geográfica con celdas válidas. No es generación eléctrica, potencia, rendimiento de una instalación, viabilidad económica ni suma acumulada de once años. `optimal_surface_tilt` identifica el raster PVGIS inclinado óptimamente; no una optimización de instalación individual. No se convierte ni redondea el valor.
+
+### Resolución, identidad y autorización
+
+`resolve_solar_objective_criteria(connection, principal, alternatives, criterion_ids)` consume referencias de proyecto, geometría y revisión; no recibe números ni procedencia desde el cliente. Ejecuta una consulta PostgreSQL acotada para leer permisos, revisión geométrica actual, último snapshot actual por geometría/producto y existencia de historial obsoleto. Una búsqueda `LATERAL ... LIMIT 1` usa el orden `calculated_at DESC, saved_at DESC, id DESC` y el índice histórico existente; solo carga el JSONB del producto pedido. No recorre el historial completo, no recalcula y no abre el raster. El límite es 200 alternativas, 100 criterios y 20.000 celdas; la consulta obtiene como máximo los productos PVGIS distintos solicitados (cuatro en el catálogo actual) por alternativa.
+
+Se verifica proyecto–geometría, propietario conforme a `can_access_owned_resource`, revisión y producto. Los recursos inaccesibles se ocultan como no encontrados. Un snapshot de otra revisión nunca sustituye al actual. Si el snapshot actual más reciente falla el contrato, se devuelve el motivo de incompatibilidad y no se retrocede silenciosamente a otro snapshot anterior. La disponibilidad actual del raster, QGIS Server, WMS o catálogo no invalida una instantánea histórica: la procedencia registrada se usa sin afirmar que el archivo se volvió a leer.
+
+La huella topográfica continúa siendo SHA-256 de EWKB PostGIS, igual que en comparación/preparación. La huella solar se valida por separado con el fingerprint canónico solar de GeoJSON y binary64, tanto para la geometría persistida actual como para `geometry_snapshot`. Ambas deben identificar la misma geometría exacta; no se comparan como hashes intercambiables ni se usa tolerancia espacial. También se vuelven a verificar el fingerprint de ejecución `solar-execution-v1` y el fingerprint de contenido persistido.
+
+### Elegibilidad y compatibilidad
+
+La celda conserva separadamente `value`/`reference_value`, `evaluation_value`, estado del dato, elegibilidad individual, compatibilidad del conjunto y motivo estable. Solo queda evaluable si el producto exacto, contrato, identidad geométrica, procedencia, método y estadísticas son válidos; el snapshot pertenece a la revisión actual; el estado es `available`; hay cobertura completa según la reconciliación numérica aprobada; existe al menos una celda válida y `weighted_mean` es finito y no negativo. El cero es válido. `null`, NaN, Infinity, superficie incoherente o ausencia no se convierten en cero.
+
+`partial_data` puede conservar su media como referencia informativa, pero `evaluation_value` permanece nulo. `no_data` conserva cero celdas y medias nulas. No se aplica umbral porcentual inventado, imputación, promedio entre alternativas ni fallback entre ERA5 y SARAH3. `single_cell` es individualmente elegible conforme a la política inicial, pero conserva la advertencia obligatoria sobre variabilidad intrapíxel; `multiple_cells` también puede ser elegible; `none` no. Cobertura completa no implica idoneidad técnica de una instalación.
+
+La compatibilidad tiene una firma SHA-256 determinista por criterio, definición, política, producto, proveedor, versión/edición, fuente, variable, plano, periodo, unidad, CRS/resolución angular, semántica de píxel, metadatos de raster, hash del raster original, hash del manifiesto, esquema, algoritmo y método (incluidas tolerancias numéricas). La prosa `formula` explicativa no forma parte de la firma. No se incluyen geometría, UUID de snapshot, fechas, estadísticas, extensión, celdas o dimensiones locales, que pueden variar legítimamente. La diferencia de raster o manifiesto permanece incompatible aunque parezca administrativa, hasta demostrar su significado y aprobarlo.
+
+El estado de cada alternativa se evalúa individualmente y luego se compara en todo el conjunto, sin agrupar solo por proyecto. Así, dos proyectos autorizados del mismo usuario pueden ser comparables; una definición 1.0.1 en un proyecto y 1.0.2 en otro resulta incompatible. Las versiones 1.0.1 y 1.0.2 siguen resolubles individualmente y no se reescriben, pero no se mezclan bajo esta política. Un conjunto con snapshot ausente, inválido, parcial o sin datos no habilita automáticamente el valor de las otras alternativas.
+
+### Procedencia conservada
+
+Cada celda incluye ID/versión/política de criterio; proyecto, geometría y revisión; hashes topográfico y solar con formatos separados; snapshot, fingerprint de ejecución y contenido; tiempos de cálculo y guardado; producto PVGIS, proveedor, edición, fuente, variable, plano, periodo y unidad; resolución angular, CRS, semántica de píxel; SHA-256 del raster y manifiesto; esquema, algoritmo y método; áreas/porcentajes de cobertura, recuentos, calidad, representatividad y advertencias; y firma de compatibilidad. No se emiten rutas privadas, credenciales ni campos topográficos ficticios. El estado operativo de la fuente se informa como no reconsultado.
+
+### Integración posterior, no implementada
+
+04C.5B deberá añadir el catálogo a selección GIS, mostrar disponibilidad/cobertura/representatividad por alternativa, consultar snapshots guardados y validar compatibilidad multiproyecto. No deberá habilitar finalización solar hasta que el freeze de publicación esté listo. 04C.5C deberá extender las publicaciones ya existentes para congelar snapshots y fingerprints, validar la firma global y conservar valores/procedencia aunque se edite o elimine la geometría de trabajo. En DSS, los puntos a revisar serán `resolveGisIssueSources.js` (compatibilidad actual por unidad, `definition_version` y `method`, más la procedencia predominantemente topográfica), `gisPublicationClient.js` (normalización de definición/celdas) y `issueDrafts/generate.js` (definiciones compartidas entre publicaciones). La futura integración verificará también `compatibility_sha256` del conjunto; no se cambia ahora el cliente, preparación, publicación ni finalización.
+
+### Validación y estado de cierre
+
+Las pruebas nuevas viven en `test_solar_objective_criteria.py` y `test_solar_objective_criteria_postgres.py`. En el contenedor desechable, las pruebas focalizadas de motor solar/API, catálogo, fingerprints, carreras, criterios, preparación GIS–DSS, geometrías, autorización y el nuevo contrato aprobaron **207/207**. La suite PostgreSQL del resolvedor aprobó **2/2** con proyectos/snapshots temporales: multiproyecto autorizado, selección por producto y orden temporal, snapshot más reciente parcial sin fallback a un anterior elegible, intersección GEO, ausencia/no-data, single-cell y propietario distinto. La integración HTTP de persistencia solar aprobó **3/3** (ronda de productos, historial/overlay y carrera de revisión); el contrato existente de comparación de más de ocho alternativas aprobó **1/1**. Todo corrió con PostgreSQL 18/PostGIS 3.7 en almacenamiento tmpfs y los rásteres montados en solo lectura.
+
+Ejemplos observados durante las llamadas HTTP reales y luego guardados como snapshots en esa pila, sin redondear `weighted_mean`:
+
+| Caso | Producto | Estado y cobertura válida | Celdas válidas | Media `kWh/m²/year` | Resolución solar |
+|---|---|---:|---:|---:|---|
+| Jaén, horizontal | SARAH3 | `available`, 100 % | 1 | `1892.6124267578125` | Elegible con advertencia `single_cell` |
+| Jaén, horizontal, seleccionado explícitamente | ERA5 | `available`, 100 % | 1 | `1833.9095458984375` | Elegible con advertencia `single_cell` |
+| Borde de cobertura SARAH3 | SARAH3 | `partial_data`, 49.9999999999944 % | 1 | `1767.864013671875` | Solo referencia; sin valor evaluable |
+| Santiago, fuera de SARAH3 | SARAH3 | `no_data`, 0 % | 0 | `null` | No elegible; sin sustitución por cero |
+| Polígono pequeño en Creta | SARAH3 | `available`, 100 % | 1 | `1964.00146484375` | Elegible con advertencia `single_cell` |
+
+Se omitieron los escenarios de reinicio de backend y la integración topográfica real de comparación: no cambió su código y la comparación topográfica real quedó validada en 04C.4B.1. No se repitió el caso de coexistencia solar/topográfica. No se ejecutaron pruebas frontend ni DSS porque este hito no modifica sus productos. No se registra una suite completa de todos los módulos de integración.
+
+Sin migración, endpoint, índice o dependencia nueva. No se ha registrado todavía el catálogo solar en DSS ni se ha iniciado 04C.5B/04C.5C. El catálogo sigue siendo interno y cualquier uso en Issues espera revisión externa.
