@@ -1428,3 +1428,60 @@ La tolerancia de cobertura/reconciliación queda en `max(64 × ulp(área), min(1
 El análisis topográfico real desde el navegador no se lanzó: una ejecución completada puede crear rásteres de elevación/derivados y escribir el manifiesto JSON bajo el volumen GIS habitual, lo que entraría en conflicto con la restricción de no tocar volúmenes ni escribir rásteres/datos. Sí se ejecutaron sus suites de regresión; el panel permanece independiente y visible para superficies sin guardar. Una prueba end-to-end topográfica requerirá un almacenamiento desechable explícito. No se pudo variar el viewport del navegador conectado para comprobar una ventana más estrecha; no se observó desbordamiento horizontal en el ancho habitual.
 
 La implementación queda preparada para revisión externa. 04C.4 y la persistencia solar siguen pendientes de aprobación.
+
+## 04C.4A — Persistencia segura y versionada de análisis solares
+
+### Alcance y decisión de modelo
+
+La persistencia se añade en backend para geometrías guardadas. Se mantiene una tabla solar separada, `gis.geometry_solar_analyses`, porque `gis.geometry_analyses` representa trabajos topográficos con resolución métrica, procedencia de terreno y vínculos a jobs. La nueva tabla no participa en las consultas de elevación, comparaciones ni publicaciones topográficas. El proyecto se identifica mediante la FK de `geometry_id` a `gis.geometries` y desde esta a `gis.projects`.
+
+La revisión vigente al inicio fue `0005_shared_dss_auth`; la migración incremental `0006_geometry_solar_analyses` crea únicamente la tabla e índices nuevos. Cada instantánea tiene UUID, revisión y nombre de geometría, CRS explícito `EPSG:4326`, GeoJSON, fingerprint exacto, producto y campos de consulta para fuente/plano/período/unidad/resolución angular, versiones de persistencia/resultado/algoritmo, estado, JSONB completo, formato y valor del fingerprint de ejecución, fingerprint de contenido y fechas de cálculo/guardado. El JSONB conserva el resultado sin redondeo de presentación, incluidos proveedor PVGIS 6, edición 1.0.0, variable, CRS, licencia, atribución, advertencias, nombre y SHA-256 del archivo original y del manifiesto. No se guardan rutas privadas ni píxeles/archivos raster.
+
+La FK a `gis.geometries` usa `ON DELETE CASCADE`, coherente con los análisis de trabajo asociados a una geometría. La eliminación de proyectos sigue bloqueada mientras tengan geometrías. Las publicaciones DSS continúan como snapshots independientes y no referencian esta tabla, de modo que no cambió su garantía de supervivencia. El rol runtime `cretevalleygis_app` solo tiene `SELECT` e `INSERT` sobre la tabla solar; no tiene `UPDATE`, `DELETE` ni `TRUNCATE`. La unicidad es `(geometry_id, geometry_revision, product_id, content_fingerprint)` y el índice de historial agrupa revisión y producto, con orden por cálculo, guardado e ID.
+
+### Fingerprints y correspondencia temporal
+
+El endpoint temporal `POST /api/solar/zonal-statistics` conserva el cuerpo y añade `X-Solar-Execution-Fingerprint` más `Cache-Control: no-store`. El fingerprint SHA-256 usa el formato `solar-execution-v1`, que también queda en una columna explícita de la instantánea, y cubre: fingerprint de geometría, ID de producto, `schema_version=1.0`, `algorithm_version=1.0.1` y resultado validado completo, incluida identidad SHA-256 del raster y del manifiesto. No contiene timestamp.
+
+La geometría canónica se obtiene con `ST_AsGeoJSON(geometry, 17, 0)` para recuperar todas las cifras que distinguen el valor IEEE-754. La canonicalización valida Polygon/MultiPolygon, conserva el orden de componentes, anillos y coordenadas, convierte cada número a `float.hex()`, normaliza `-0` a `+0`, y calcula SHA-256 sobre JSON UTF-8 compacto con claves ordenadas. Por eso `1` y `1.0` coinciden tras conversión binaria, el orden de claves no afecta, un ULP sí cambia la identidad, y reordenar un anillo no se interpreta como igualdad espacial. No se usa tolerancia geométrica ni se normalizan anillos.
+
+El cliente entrega ese fingerprint solo como condición de comparación. Al guardar, el servidor lee de PostGIS la geometría y revisión, vuelve a ejecutar el motor actual con el producto fijo y el raster verificado, genera la misma huella y la compara. Si la geometría o resultado difiere, responde 409 y no guarda un resultado distinto en silencio. El fingerprint de contenido combina versión de persistencia, UUID de geometría, revisión, fingerprint geométrico, producto y fingerprint de ejecución; excluye los timestamps de guardado y cálculo. `ON CONFLICT DO NOTHING` hace que resultados idénticos concurrentes converjan en el UUID ya guardado.
+
+### Contrato HTTP
+
+Guardar exige sesión DSS y acceso al proyecto:
+
+```http
+POST /api/projects/{project_id}/geometries/{geometry_id}/solar-analyses
+Content-Type: application/json
+```
+
+```json
+{
+  "geometry_revision": 3,
+  "product_id": "pvgis6.annual_irradiation.sarah3.horizontal.2014-2024",
+  "execution_fingerprint": "<64 caracteres hexadecimales emitidos por el servidor>"
+}
+```
+
+El cuerpo estricto no acepta campos extra, estadísticas, hashes del cliente, rutas, URL de proveedor ni unidades. El servidor obtiene la geometría guardada, exige producto existente y recálculo elegible/verificado. Devuelve 201 para una instantánea nueva y 200 para una repetición idéntica. Un producto desconocido o recurso inaccesible se oculta con 404; producto conocido no elegible/no disponible o fingerprint distinto: 409; revisión obsoleta: 412; entrada inválida: 422; presupuesto: 413; lock solar ocupado: 503 con reintento; fallos internos y DB son sanitizados.
+
+El historial se obtiene en `GET /api/projects/{project_id}/geometries/{geometry_id}/solar-analyses`, con `limit` 1–100, `offset`, `product_id`, `geometry_revision` y `current_only`. La respuesta marca revisión actual, análisis más reciente por revisión y producto y disponibilidad actual de la fuente. `GET .../solar-analyses/{analysis_uuid}` devuelve la instantánea GeoJSON y el resultado completo. La disponibilidad raster es un campo separado: un snapshot se puede leer aunque el producto ya no esté instalado. No existe eliminación individual en este hito.
+
+### Concurrencia, autorización e historial
+
+Los endpoints temporal y persistente llaman a `calculate_solar_result`, que adquiere el mismo lock no bloqueante por proceso y ejecuta el motor en un hilo, fuera del event loop. Una operación activa adicional recibe 503. El flujo de guardado cierra la transacción inicial antes del cálculo y abre otra corta al finalizar; en ella vuelve a comprobar propietario/administrador, pertenencia exacta proyecto–geometría, revisión y fingerprint, y bloquea brevemente las filas antes del `INSERT`. Si la geometría se edita o elimina durante el cálculo, no se asocia el resultado a la revisión nueva. El permiso también se vuelve a revisar antes de escribir.
+
+Cada registro conserva `available`, `partial_data` o `no_data`, los valores nulos originales, cobertura, áreas, porcentajes, recuentos, representatividad y advertencias. NoData no se convierte en cero, no se mezclan fuentes y una instantánea no se vuelve elegible para DSS por guardarse. La lectura no recalcula snapshots antiguos con una versión nueva del motor. El baseline es contrato de resultado 1.0, algoritmo 1.0.1 y contrato de persistencia 1.0; las evoluciones futuras deben preservar el JSON antiguo y expresar versiones nuevas sin mutaciones destructivas.
+
+### Validación en entornos desechables
+
+Se usó PostGIS en tmpfs dentro de una red interna aislada. El volumen solar PVGIS existente se montó en solo lectura y los productos no se modificaron. Se ejecutó upgrade desde cero, downgrade a `0005_shared_dss_auth` y nuevo upgrade a `0006`; durante el downgrade se comprobó que la tabla nueva desaparecía, las tablas topográficas/comparaciones/publicaciones seguían y filas centinela de proyecto/geometría se conservaban. El rol app se comprobó con SELECT/INSERT permitidos y UPDATE/DELETE/TRUNCATE denegados.
+
+`test_solar_analysis_persistence_api_integration.py` pasó sus tres casos activos: análisis real, guardado/recuperación exacta, dos productos en una revisión, idempotencia/concurrencia, paginación/filtros, rechazo de campos arbitrarios y hashes, stale revision, edición concurrente, `partial_data` real en el borde occidental SARAH3, `no_data` en Santiago y una intersección GEO guardada. Un fixture de restart también pasó antes y después de recrear el backend contra la misma DB; la segunda lectura se hizo sin montar el raster y devolvió el resultado idéntico con fuente marcada `not_installed`. La suite ASGI solar y fingerprints pasó 12/12. Las regresiones de motor, catálogo, geometría, validación, persistencia topográfica, proyectos, preparación GIS–DSS y autorización pasaron 206/206. No se ejecutó el flujo de análisis topográfico real: necesita raster y almacenamiento específicos; el test de comparación que espera ese job se omitió tras detectar que el root temporal estaba vacío. No se cambió su código.
+
+### Despliegue previsto y continuidad 04C.4B
+
+Esta migración no se aplicó al PostgreSQL habitual y no se reconstruyó el backend habitual. Para un despliegue futuro, revisar el diff y snapshot existente, aplicar `alembic upgrade head` con el rol de migración en el entorno aprobado, comprobar los permisos y estado de salud, y solo entonces publicar un backend que exponga las rutas; el orden y ventana se revisarán antes de cualquier despliegue real. Este documento no autoriza ejecutar esa migración ahora.
+
+04C.4B podrá añadir a la interfaz temporal el botón explícito **Guardar análisis**, enviando revisión, producto y fingerprint recibidos, mostrando guardado/duplicado/conflicto, y recuperando la revisión actual e historial por producto. Las geometrías temporales o editadas deberán guardarse primero; cambiar producto no sustituirá otros análisis; una geometría editada marcará resultados anteriores como históricos; “recalcular” seguirá siendo explícito. En 04C.4A no se modificó frontend, criterios DSS, publicaciones solares ni el flujo GIS de solo lectura desde Issues.

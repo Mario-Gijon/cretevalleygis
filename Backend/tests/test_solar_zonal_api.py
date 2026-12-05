@@ -211,8 +211,10 @@ class SolarZonalApiTests(unittest.TestCase):
         with self._authenticated(None)[0], self._authenticated(None)[1], patch(
             "app.solar_zonal_api.calculate_solar_zonal_statistics", return_value=sample_result(no_data=True)
         ):
-            status_code, _, raw = asgi_request("/api/solar/zonal-statistics", valid)
+            status_code, headers, raw = asgi_request("/api/solar/zonal-statistics", valid)
         self.assertEqual(status_code, 200, raw.decode())
+        self.assertRegex(headers.get("x-solar-execution-fingerprint", ""), r"^[0-9a-f]{64}$")
+        self.assertEqual(headers.get("cache-control"), "no-store")
         body = json.loads(raw)
         self.assertEqual(body["status"], "no_data")
         self.assertIsNone(body["statistics"]["weighted_mean"])
@@ -320,6 +322,36 @@ class SolarZonalApiTests(unittest.TestCase):
             first_status, _, first_body = first.result(timeout=5)
         self.assertEqual(first_status, 200, first_body.decode())
 
+    def test_persistent_calculation_uses_the_temporal_endpoint_lock(self):
+        from app.solar_zonal_api import calculate_solar_result
+
+        started = threading.Event()
+        finish = threading.Event()
+
+        def held_calculation(*_args):
+            started.set()
+            if not finish.wait(5):
+                raise AssertionError("controlled persistent calculation did not finish")
+            return sample_result()
+
+        with patch(
+            "app.solar_zonal_api.calculate_solar_zonal_statistics", side_effect=held_calculation
+        ), ThreadPoolExecutor(max_workers=1) as pool:
+            worker = pool.submit(calculate_solar_result, GEOMETRY, PRODUCT_ID)
+            self.assertTrue(started.wait(3))
+            with self._authenticated(None)[0], self._authenticated(None)[1]:
+                code, headers, raw = asgi_request(
+                    "/api/solar/zonal-statistics", {"geometry": GEOMETRY, "product_id": PRODUCT_ID}
+                )
+            self.assertEqual(code, 503, raw.decode())
+            self.assertEqual(headers.get("retry-after"), "5")
+            finish.set()
+            result, geometry_digest, execution_digest = worker.result(timeout=5)
+        self.assertEqual(result["product"]["id"], PRODUCT_ID)
+        self.assertEqual(len(geometry_digest), 64)
+        self.assertEqual(len(execution_digest), 64)
+        self.assertFalse(_solar_calculation_lock.locked())
+
     def test_real_app_openapi_has_typed_two_field_request_and_response(self):
         schema = app.openapi()
         operation = schema["paths"]["/api/solar/zonal-statistics"]["post"]
@@ -332,6 +364,13 @@ class SolarZonalApiTests(unittest.TestCase):
         for code in ("401", "403", "404", "409", "413", "422", "500", "503"):
             self.assertIn(code, operation["responses"])
         self.assertNotIn("path", json.dumps(schema["components"]["schemas"][request_ref]))
+        persistence = schema["paths"]["/api/projects/{project_id}/geometries/{geometry_id}/solar-analyses"]["post"]
+        save_ref = persistence["requestBody"]["content"]["application/json"]["schema"]["$ref"].split("/")[-1]
+        save_schema = schema["components"]["schemas"][save_ref]
+        self.assertEqual(set(save_schema["properties"]), {
+            "geometry_revision", "product_id", "execution_fingerprint",
+        })
+        self.assertFalse(save_schema["additionalProperties"])
 
     def test_authenticated_http_requests_against_installed_pvgis_products(self):
         catalog = solar_catalog.products()

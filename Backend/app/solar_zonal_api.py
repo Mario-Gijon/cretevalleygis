@@ -6,12 +6,13 @@ import logging
 import threading
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.auth import Principal, current_principal
 from app.geojson_validation import GeoJSONValidationError, validate_geojson_geometry
 from app.solar_zonal_statistics import SolarZonalStatisticsError, calculate_solar_zonal_statistics
+from app.solar_zonal_fingerprints import geometry_fingerprint, solar_execution_fingerprint
 from solar_products import PRODUCTS
 
 
@@ -174,11 +175,65 @@ _PUBLIC_ENGINE_ERRORS = {
 }
 
 
+class SolarCalculationBusy(Exception):
+    """The process-wide solar calculation slot is already occupied."""
+
+
+def calculate_solar_result(
+    geometry: dict[str, Any],
+    product_id: str,
+) -> tuple[dict[str, Any], str, str]:
+    """Run one validated calculation under the shared temporal/persistent lock."""
+    if not _solar_calculation_lock.acquire(blocking=False):
+        raise SolarCalculationBusy
+    try:
+        raw_result = calculate_solar_zonal_statistics(geometry, product_id)
+        result = SolarZonalStatisticsResponse.model_validate(raw_result).model_dump(mode="json")
+        return (
+            result,
+            geometry_fingerprint(geometry),
+            solar_execution_fingerprint(geometry, product_id, result),
+        )
+    finally:
+        _solar_calculation_lock.release()
+
+
+def solar_calculation_http_error(error: Exception) -> HTTPException:
+    """Map calculation errors to sanitized public responses shared by both routes."""
+    if isinstance(error, SolarCalculationBusy):
+        return HTTPException(
+            status_code=503,
+            detail="Solar zonal analysis is already running; retry later.",
+            headers={"Retry-After": "5"},
+        )
+    if isinstance(error, SolarZonalStatisticsError):
+        code, message = _PUBLIC_ENGINE_ERRORS.get(
+            error.code, (500, "Solar zonal statistics could not be calculated.")
+        )
+        if code == 500:
+            logger.error("Solar zonal statistics failed with internal code %s", error.code)
+        return HTTPException(status_code=code, detail=message)
+    logger.error("Unexpected solar zonal statistics failure (%s)", type(error).__name__)
+    return HTTPException(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail="Solar zonal statistics could not be calculated.",
+    )
+
+
 @router.post(
     "/zonal-statistics",
     response_model=SolarZonalStatisticsResponse,
     summary="Calculate area-weighted solar statistics for a geometry",
     responses={
+        200: {
+            "description": "Validated solar zonal statistics.",
+            "headers": {
+                "X-Solar-Execution-Fingerprint": {
+                    "description": "Server-generated exact execution identity for comparing a later persistence recalculation.",
+                    "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+                },
+            },
+        },
         401: {"model": SolarApiError, "description": "A valid DSS session is required."},
         403: {"model": SolarApiError, "description": "The GIS request origin is not allowed."},
         404: {"model": SolarApiError, "description": "The product ID is not in the fixed solar catalog."},
@@ -191,34 +246,16 @@ _PUBLIC_ENGINE_ERRORS = {
 )
 def calculate_solar_zonal_statistics_endpoint(
     request: SolarZonalStatisticsRequest,
+    response: Response,
     _: Principal = Depends(current_principal),
 ) -> SolarZonalStatisticsResponse:
     """Use only the server's verified original raster for a fixed product ID."""
     if request.product_id not in PRODUCTS:
         raise HTTPException(status_code=404, detail="Unknown solar product ID.")
-    if not _solar_calculation_lock.acquire(blocking=False):
-        raise HTTPException(
-            status_code=503,
-            detail="Solar zonal analysis is already running; retry later.",
-            headers={"Retry-After": "5"},
-        )
     try:
-        try:
-            result = calculate_solar_zonal_statistics(request.geometry, request.product_id)
-            return SolarZonalStatisticsResponse.model_validate(result)
-        except SolarZonalStatisticsError as error:
-            code, public_message = _PUBLIC_ENGINE_ERRORS.get(
-                error.code, (500, "Solar zonal statistics could not be calculated.")
-            )
-            if code == 500:
-                logger.error("Solar zonal statistics failed with internal code %s", error.code)
-            raise HTTPException(status_code=code, detail=public_message) from error
-        except Exception as error:
-            # Never include exception text: GDAL errors can contain local paths.
-            logger.exception("Unexpected solar zonal statistics failure")
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="Solar zonal statistics could not be calculated.",
-            ) from error
-    finally:
-        _solar_calculation_lock.release()
+        result, _, execution_fingerprint = calculate_solar_result(request.geometry, request.product_id)
+    except Exception as error:
+        raise solar_calculation_http_error(error) from error
+    response.headers["X-Solar-Execution-Fingerprint"] = execution_fingerprint
+    response.headers["Cache-Control"] = "no-store"
+    return SolarZonalStatisticsResponse.model_validate(result)

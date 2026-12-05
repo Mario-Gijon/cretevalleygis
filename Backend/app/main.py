@@ -35,6 +35,7 @@ from app.issue_preparation import router as issue_preparation_router
 from app.dss_issue_view import router as dss_issue_view_router
 from app.routers.projects import router as projects_router
 from app.solar_catalog import router as solar_catalog_router
+from app.solar_analysis_persistence import router as solar_analysis_persistence_router
 from app.solar_zonal_api import router as solar_zonal_statistics_router
 
 from terrain_request import (
@@ -613,6 +614,7 @@ app.include_router(issue_preparation_router)
 app.include_router(dss_issue_view_router)
 app.include_router(solar_catalog_router)
 app.include_router(solar_zonal_statistics_router)
+app.include_router(solar_analysis_persistence_router)
 app.add_middleware(ApiRequestBodyLimit)
 
 
