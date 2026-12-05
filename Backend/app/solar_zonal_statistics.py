@@ -205,7 +205,11 @@ def _project_polygonal_geometry(
     else:
         raise SolarZonalStatisticsError("invalid_input", "Geometry type must be Polygon or MultiPolygon.")
     projected.AssignSpatialReference(cea)
-    if projected.IsEmpty() or not projected.IsValid():
+    is_empty = projected.IsEmpty()
+    _check_deadline(deadline)
+    is_valid = projected.IsValid()
+    _check_deadline(deadline)
+    if is_empty or not is_valid:
         raise SolarZonalStatisticsError("invalid_input", "Projected geometry is invalid for area calculation.")
     return projected
 
@@ -312,7 +316,7 @@ def _geographic_cell_size(latitude: float, resolution_degrees: float) -> dict[st
 def _coverage_percentage(numerator: float, denominator: float) -> float:
     if denominator <= 0.0:
         return 0.0
-    tolerance = max(AREA_ABSOLUTE_TOLERANCE_M2, denominator * AREA_RELATIVE_TOLERANCE)
+    tolerance = _area_tolerance(denominator)
     if numerator < -tolerance or numerator > denominator + tolerance:
         raise SolarZonalStatisticsError("processing_error", "Coverage surfaces are outside their valid range.")
     if abs(numerator) <= tolerance:
@@ -323,10 +327,24 @@ def _coverage_percentage(numerator: float, denominator: float) -> float:
 
 
 def _clean_area(value: float, reference_area: float) -> float:
-    tolerance = max(AREA_ABSOLUTE_TOLERANCE_M2, reference_area * AREA_RELATIVE_TOLERANCE)
+    tolerance = _area_tolerance(reference_area)
     if value < -tolerance:
         raise SolarZonalStatisticsError("processing_error", "Area accounting produced a negative surface.")
     return 0.0 if abs(value) <= tolerance else float(value)
+
+
+def _area_tolerance(reference_area: float) -> float:
+    """Keep the established absolute tolerance from erasing tiny geometries."""
+    scaled = max(0.0, float(reference_area)) * AREA_RELATIVE_TOLERANCE
+    bounded_absolute = min(AREA_ABSOLUTE_TOLERANCE_M2, scaled)
+    return max(bounded_absolute, math.ulp(max(0.0, float(reference_area))) * 8.0)
+
+
+def _check_deadline(deadline: float) -> None:
+    if time.monotonic() > deadline:
+        raise SolarZonalStatisticsError(
+            "budget_exceeded", "Solar zonal calculation exceeded its cooperative time budget."
+        )
 
 
 def _calculate_dataset(
@@ -339,11 +357,13 @@ def _calculate_dataset(
     deadline = started + MAX_CALCULATION_SECONDS
     band = dataset.GetRasterBand(1)
     source_raster_metadata = _source_raster_metadata(dataset)
+    _check_deadline(deadline)
     raster_transform = dataset.GetGeoTransform()
     west, south, east, north = raster_spec.extent
     # Reject large source-grid windows from the unprojected envelope before any
     # edge densification or GEOS overlay work.
     window = _pixel_window(geometry_wgs84, raster_transform, dataset.RasterXSize, dataset.RasterYSize)
+    _check_deadline(deadline)
     candidate_cell_count = (window[2] * window[3]) if window is not None else 0
     estimated_memory = (
         ESTIMATED_RUNTIME_ALLOWANCE_BYTES
@@ -360,35 +380,45 @@ def _calculate_dataset(
     cea_to_wgs = osr.CoordinateTransformation(cea, _wgs84_reference())
     geometry_cea = _project_polygonal_geometry(geometry_wgs84, cea, deadline)
     total_area = float(geometry_cea.GetArea())
+    _check_deadline(deadline)
     if not math.isfinite(total_area) or total_area <= 0.0:
         raise SolarZonalStatisticsError("invalid_input", "Geometry surface must be greater than zero.")
 
     west_x, east_x = _projection_x(wgs_to_cea, west), _projection_x(wgs_to_cea, east)
     south_y, north_y = _projection_y(wgs_to_cea, south), _projection_y(wgs_to_cea, north)
     footprint_cea = _rectangle(west_x, south_y, east_x, north_y, cea)
+    _check_deadline(deadline)
     try:
         clipped = geometry_cea.Intersection(footprint_cea)
     except (RuntimeError, ValueError) as error:
         raise SolarZonalStatisticsError("processing_error", "Could not intersect geometry with raster coverage.") from error
-    if clipped is None or clipped.IsEmpty():
+    _check_deadline(deadline)
+    clipped_is_empty = clipped is None or clipped.IsEmpty()
+    _check_deadline(deadline)
+    if clipped_is_empty:
         inside_area = 0.0
         outside_area = total_area
-        return _empty_result(
+        result = _empty_result(
             raster_spec, source_identity, total_area, inside_area, outside_area, 0, 0,
             candidate_cell_count=candidate_cell_count,
             source_raster_metadata=source_raster_metadata,
         )
+        _check_deadline(deadline)
+        return result
     inside_area = float(clipped.GetArea())
-    tolerance = max(AREA_ABSOLUTE_TOLERANCE_M2, total_area * AREA_RELATIVE_TOLERANCE)
+    _check_deadline(deadline)
+    tolerance = _area_tolerance(total_area)
     if not math.isfinite(inside_area) or inside_area < 0 or inside_area > total_area + tolerance:
         raise SolarZonalStatisticsError("processing_error", "Area accounting exceeded the accepted tolerance.")
     outside_area = _clean_area(total_area - inside_area, total_area)
     if inside_area == 0.0:
-        return _empty_result(
+        result = _empty_result(
             raster_spec, source_identity, total_area, 0.0, outside_area, 0, 0,
             candidate_cell_count=candidate_cell_count,
             source_raster_metadata=source_raster_metadata,
         )
+        _check_deadline(deadline)
+        return result
 
     if window is None:
         # A positive-area clip with no source-grid window indicates a grid/accounting inconsistency.
@@ -403,18 +433,22 @@ def _calculate_dataset(
         if raster_mask is None or raster_mask.shape != values.shape:
             raise SolarZonalStatisticsError("processing_error", "Could not read the solar raster validity mask.")
     valid_mask = _is_valid(values, band.GetNoDataValue(), raster_mask)
+    _check_deadline(deadline)
 
     pixel_size = float(raster_spec.pixel_size_degrees)
     x_projection = osr.CoordinateTransformation(_wgs84_reference(), cea)
-    x_edges = [
-        _projection_x(x_projection, raster_transform[0] + (xoff + offset) * pixel_size)
-        for offset in range(window_width + 1)
-    ]
+    x_edges = []
+    for offset in range(window_width + 1):
+        if offset % TIME_CHECK_INTERVAL == 0:
+            _check_deadline(deadline)
+        x_edges.append(_projection_x(x_projection, raster_transform[0] + (xoff + offset) * pixel_size))
     y_projection = osr.CoordinateTransformation(_wgs84_reference(), cea)
-    y_edges = [
-        _projection_y(y_projection, raster_transform[3] - (yoff + offset) * pixel_size)
-        for offset in range(window_height + 1)
-    ]
+    y_edges = []
+    for offset in range(window_height + 1):
+        if offset % TIME_CHECK_INTERVAL == 0:
+            _check_deadline(deadline)
+        y_edges.append(_projection_y(y_projection, raster_transform[3] - (yoff + offset) * pixel_size))
+    _check_deadline(deadline)
 
     weights: list[float] = []
     samples: list[float] = []
@@ -427,24 +461,31 @@ def _calculate_dataset(
         y_top, y_bottom = y_edges[row], y_edges[row + 1]
         for column in range(window_width):
             candidates_examined += 1
-            if candidates_examined % TIME_CHECK_INTERVAL == 0 and time.monotonic() > deadline:
-                raise SolarZonalStatisticsError(
-                    "budget_exceeded", "Solar zonal calculation exceeded its cooperative time budget."
-                )
+            if candidates_examined % TIME_CHECK_INTERVAL == 0:
+                _check_deadline(deadline)
             cell = _rectangle(x_edges[column], y_bottom, x_edges[column + 1], y_top, cea)
             cell_area = (x_edges[column + 1] - x_edges[column]) * (y_top - y_bottom)
             try:
-                if not clipped.Intersects(cell):
+                intersects = clipped.Intersects(cell)
+                _check_deadline(deadline)
+                if not intersects:
                     continue
                 intersection = clipped.Intersection(cell)
+                _check_deadline(deadline)
                 area = float(intersection.GetArea()) if intersection is not None and not intersection.IsEmpty() else 0.0
+                _check_deadline(deadline)
             except (RuntimeError, ValueError) as error:
                 raise SolarZonalStatisticsError("processing_error", "Could not calculate a raster cell intersection.") from error
             if not math.isfinite(area) or area < 0:
                 raise SolarZonalStatisticsError("processing_error", "Raster cell intersection area is invalid.")
-            # PROJ/IEEE rounding can turn a shared edge into a nanometre-wide
-            # sliver. Treat only areas below this scale-relative floor as zero.
-            if area <= max(MIN_CELL_AREA_ABSOLUTE_TOLERANCE_M2, cell_area * MIN_CELL_AREA_RELATIVE_TOLERANCE):
+            # PROJ/IEEE rounding can turn a shared edge into a tiny sliver.
+            # Cap that floor by the whole geometry scale so a small valid
+            # parcel is never erased merely because it is smaller than a cell.
+            cell_area_floor = max(
+                MIN_CELL_AREA_ABSOLUTE_TOLERANCE_M2,
+                cell_area * MIN_CELL_AREA_RELATIVE_TOLERANCE,
+            )
+            if area <= min(cell_area_floor, total_area * MIN_CELL_AREA_RELATIVE_TOLERANCE):
                 continue
             intersected_cells += 1
             if valid_mask[row, column]:
@@ -458,7 +499,7 @@ def _calculate_dataset(
     valid_area = math.fsum(weights)
     nodata_area_from_cells = math.fsum(nodata_area_parts)
     reconstructed_inside = valid_area + nodata_area_from_cells
-    if abs(reconstructed_inside - inside_area) > max(AREA_ABSOLUTE_TOLERANCE_M2, inside_area * AREA_RELATIVE_TOLERANCE):
+    if abs(reconstructed_inside - inside_area) > _area_tolerance(inside_area):
         raise SolarZonalStatisticsError(
             "processing_error", "Raster cell areas do not reconcile with the geometry inside the product extent."
         )
@@ -481,7 +522,7 @@ def _calculate_dataset(
             "population_weighted_standard_deviation": float(math.sqrt(max(0.0, variance))),
         }
 
-    return _assemble_result(
+    result = _assemble_result(
         raster_spec=raster_spec,
         source_identity=source_identity,
         total_area=total_area,
@@ -498,6 +539,8 @@ def _calculate_dataset(
         clipped=clipped,
         cea_to_wgs=cea_to_wgs,
     )
+    _check_deadline(deadline)
+    return result
 
 
 def _base_product_metadata(raster_spec) -> dict[str, Any]:
@@ -538,7 +581,7 @@ def _assemble_result(
         warnings = ["No positive-area valid raster cells intersect the geometry."]
         cell_dimensions = None
     else:
-        status = "available" if abs(total_area - valid_area) <= max(AREA_ABSOLUTE_TOLERANCE_M2, total_area * AREA_RELATIVE_TOLERANCE) else "partial_data"
+        status = "available" if abs(total_area - valid_area) <= _area_tolerance(total_area) else "partial_data"
         representativeness = "single_cell" if valid_cells == 1 else "multiple_cells"
         warnings = []
         centroid = clipped.Centroid()
@@ -580,6 +623,7 @@ def _assemble_result(
             "minimum_cell_intersection_area_m2": {
                 "absolute": MIN_CELL_AREA_ABSOLUTE_TOLERANCE_M2,
                 "relative_to_cell": MIN_CELL_AREA_RELATIVE_TOLERANCE,
+                "relative_to_total_geometry": MIN_CELL_AREA_RELATIVE_TOLERANCE,
             },
             "area_reconciliation_tolerance": {
                 "absolute_m2": AREA_ABSOLUTE_TOLERANCE_M2,

@@ -35,6 +35,7 @@ from app.issue_preparation import router as issue_preparation_router
 from app.dss_issue_view import router as dss_issue_view_router
 from app.routers.projects import router as projects_router
 from app.solar_catalog import router as solar_catalog_router
+from app.solar_zonal_api import router as solar_zonal_statistics_router
 
 from terrain_request import (
     MAX_BBOX_SPAN_DEGREES,
@@ -611,6 +612,7 @@ app.include_router(objective_comparisons_router)
 app.include_router(issue_preparation_router)
 app.include_router(dss_issue_view_router)
 app.include_router(solar_catalog_router)
+app.include_router(solar_zonal_statistics_router)
 app.add_middleware(ApiRequestBodyLimit)
 
 
@@ -633,6 +635,7 @@ async def request_validation_handler(request: Request, error: RequestValidationE
         "/api/geometry/convex-hull",
         "/api/geometry/simplify",
         "/api/geometry/split",
+        "/api/solar/zonal-statistics",
     }:
         # Do not echo submitted geometry fragments or parser internals.
         if request.url.path in {"/api/analysis/jobs", "/api/terrain/jobs"}:

@@ -1366,3 +1366,28 @@ La suite solar sintética aprobó 27/27. La pasada combinada de zonales solares 
 ### Propuesta para 04C.3B (no implementada)
 
 Propuesta de `POST /api/solar/zonal-statistics`, autenticado con la sesión GIS existente. El cuerpo contiene solo `{ "geometry": <Polygon|MultiPolygon>, "product_id": <ID fijo> }`; el cliente no envía ruta raster. La respuesta envuelve el contrato interno anterior y admite `available`, `partial_data` y `no_data`, sin guardar resultados. El adaptador HTTP debería mapear entrada inválida a 422, ID desconocido a 404, producto no disponible/no autorizado a 409, presupuesto a 413 y fallo de procesamiento a error 500 sanitizado; los detalles internos de rutas nunca se exponen. Persistencia solar, criterios DSS y decisiones de elegibilidad quedan para revisión y diseño posteriores.
+
+## 04C.3B.1 — API de estadísticas zonales solares
+
+### Contrato y seguridad
+
+`POST /api/solar/zonal-statistics` acepta únicamente `{ "geometry": <Polygon|MultiPolygon>, "product_id": <ID fijo> }`. Exige la sesión DSS compartida y el origen canónico del GIS. Un ID desconocido responde 404; los productos conocidos pero no aprobados, instalados o verificados responden 409; una entrada inválida responde 422; los límites de cuerpo o cálculo responden 413; una operación solar ya activa en el mismo proceso responde 503 con `Retry-After`. No se aceptan rutas, URLs, unidades, límites, valores raster ni identidad del usuario. La ruta usa el resolver de catálogo existente, no duplica la política de aprobación y nunca cambia de fuente ni completa SARAH3 con ERA5.
+
+La respuesta Pydantic tipada conserva el contrato interno 1.0, permite estadísticas nulas para `no_data` y rechaza valores no finitos. Devuelve identidad verificada mediante SHA-256, sin rutas del servidor. Los errores HTTP son mensajes públicos fijos y no repiten geometría, coordenadas, detalles de GDAL, rutas, cookies ni secretos. La validación común mantiene 6 MiB por GeoJSON, 50.000 posiciones y 8 MiB por cuerpo API.
+
+### Robustez del cálculo y concurrencia
+
+El piso de área por celda conserva el filtro de slivers `max(10⁻⁶ m², 10⁻¹² × área de celda)`, pero queda limitado además a `10⁻¹² × área total de geometría`. Así una parcela positiva pequeña no se descarta por ser menor que una celda. La tolerancia de cobertura y reconciliación es `max(8 × ulp(área de referencia), min(10⁻⁶ m², 5 × 10⁻⁹ × área de referencia))`; su término absoluto se reduce a escala de la superficie pequeña, por lo que las coberturas fraccionarias permanecen visibles. Un contacto de borde sigue aportando cero área.
+
+El control cooperativo de 15 s comprueba el plazo tras las llamadas nativas de OGR/GEOS, la lectura raster, la intersección por celda, las rutas de retorno sin cobertura y antes de devolver resultados. Una única llamada nativa no se puede interrumpir. El endpoint síncrono se ejecuta en el pool de hilos administrado por FastAPI para no bloquear el event loop. Un `threading.Lock` no bloqueante permite una sola solicitud solar activa por proceso y rechaza la siguiente; se libera en `finally` al terminar de verdad el worker, incluso si hay error. No hay cola, worker dedicado, persistencia, servicio nuevo ni gestor global de concurrencia; el control no se comparte entre procesos.
+
+### Validación de 04C.3B.1
+
+| Comprobación | Resultado |
+| --- | --- |
+| `test_solar_zonal_statistics.py` | 30/30 aprobados en contenedor desechable sin red. Incluye dos regresiones de superficies minúsculas (totalmente válida y con cobertura parcial), sliver de borde, llamada nativa posterior al plazo, NoData y presupuestos. |
+| `test_solar_zonal_api.py` | 7/7 aprobados contra `app.main.app` por ASGI. Incluye esquema exacto de dos campos, autenticación/origen, 401/403/404/409/413/422/500/503, errores sanitizados, estadísticas nulas, concurrencia real entre solicitudes y lecturas de los productos instalados. |
+| Solicitudes autenticadas con rásteres instalados | Jaén con SARAH3, Creta con ERA5, Santiago con ERA5, Santiago fuera de SARAH3 (`no_data` y estadísticas `null`), cruce parcial del borde oeste de SARAH3 y geometría derivada de `create_overlay("intersection", ...)` (`available`). No se guardó ni persistió geometría. |
+| Regresiones existentes | Se repitieron zonales topográficas, catálogo solar, GeoJSON, operaciones geométricas y errores, límite de cuerpo y autenticación compartida. Las 20 pruebas de `test_projects_api_integration.py` quedaron omitidas por requerir `API_TEST_BASE_URL` y una base PostGIS desechable; el nuevo endpoint se cubrió por ASGI con los servicios de datos instalados en solo lectura. |
+
+Las pruebas aisladas usaron un contenedor sin red, 1 CPU/768 MiB, código montado en solo lectura, almacenamiento temporal y el volumen GIS existente en solo lectura. No se modificaron rásteres, bases, volúmenes, sesiones, secretos, `.env`, publicaciones ni datos de trabajo. El endpoint no crea análisis ni criterios DSS, no modifica Decision Plugins y no añade migraciones o dependencias. El siguiente paso es 04C.3B.2; no se implementa en este hito.

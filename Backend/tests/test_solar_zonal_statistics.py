@@ -195,6 +195,22 @@ class SolarZonalStatisticsTests(unittest.TestCase):
         self.assertEqual(result["quality"]["valid_cell_count"], 2)
         self.assertEqual(result["quality"]["nodata_cell_count"], 0)
 
+    def test_tiny_positive_surface_below_cell_floor_is_not_reported_as_nodata(self):
+        tiny = self.calculate(rectangle(-0.5000000005, 1.4999999995, -0.5, 1.5), [[7, 9], [11, 13]])
+        self.assertEqual(tiny["status"], "available")
+        self.assertEqual(tiny["statistics"]["weighted_mean"], 7.0)
+        self.assertGreater(tiny["coverage"]["valid_surface_area_m2"], 0.0)
+        self.assertAlmostEqual(tiny["coverage"]["valid_surface_percent"], 100.0)
+
+    def test_tiny_partial_surface_retains_area_and_fractional_coverage(self):
+        tiny_across_cell_edge = rectangle(-5e-10, 1.5, 5e-10, 1.500000001)
+        partial = self.calculate(tiny_across_cell_edge, [[NODATA, 20], [30, 40]])
+        self.assertEqual(partial["status"], "partial_data")
+        self.assertEqual(partial["quality"]["valid_cell_count"], 1)
+        self.assertEqual(partial["quality"]["nodata_cell_count"], 1)
+        self.assertAlmostEqual(partial["coverage"]["valid_surface_percent"], 50.0, delta=0.01)
+        self.assertGreater(partial["coverage"]["valid_surface_area_m2"], 0.0)
+
     def test_partial_nodata_keeps_valid_statistics(self):
         values = [[NODATA, 20], [0, 40]]
         partial = self.calculate(rectangle(-1, 1, 1, 2), values)
@@ -270,6 +286,21 @@ class SolarZonalStatisticsTests(unittest.TestCase):
             with patch("app.solar_zonal_statistics.MAX_CANDIDATE_CELLS", 1):
                 with self.assertRaises(SolarZonalStatisticsError) as exceeded:
                     _calculate_dataset(geometry, dataset, self.spec, SOURCE_IDENTITY)
+            self.assertEqual(exceeded.exception.code, "budget_exceeded")
+        finally:
+            dataset = None
+
+    def test_budget_is_checked_after_native_coverage_intersection(self):
+        dataset = self.write_raster([[1, 2], [3, 4]])
+        geometry_wgs84 = _make_wgs84_geometry(rectangle(-0.5, 1.5, 0.5, 2.0))
+        projected = _make_wgs84_geometry(rectangle(-0.5, 1.5, 0.5, 2.0))
+        projected.AssignSpatialReference(osr.SpatialReference())
+        try:
+            with patch("app.solar_zonal_statistics._project_polygonal_geometry", return_value=projected), patch(
+                "app.solar_zonal_statistics.time.monotonic", side_effect=[0.0, 1.0, 1.0, 1.0, 1.0, 16.0]
+            ):
+                with self.assertRaises(SolarZonalStatisticsError) as exceeded:
+                    _calculate_dataset(geometry_wgs84, dataset, self.spec, SOURCE_IDENTITY)
             self.assertEqual(exceeded.exception.code, "budget_exceeded")
         finally:
             dataset = None
