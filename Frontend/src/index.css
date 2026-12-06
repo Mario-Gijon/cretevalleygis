@@ -5974,6 +5974,25 @@ button {
     right: 10px;
     max-width: calc(100% - 20px);
   }
+
+  .app-header--issue-view .brand-lockup {
+    flex: 0 0 auto;
+  }
+
+  .app-header--issue-view .brand-workspace,
+  .app-header--issue-view > .place-search-control {
+    display: none;
+  }
+
+  .app-header--issue-view .header-actions > .ui-button[aria-label="Volver al DSS"] {
+    min-width: 32px;
+    padding: 0 6px;
+    font-size: 0;
+  }
+
+  .app-header--issue-view .header-return-label {
+    display: none;
+  }
 }
 
 @media (max-width: 720px) {

@@ -1986,7 +1986,7 @@ export default function App() {
 
   return (
       <div className="app-shell" data-theme={theme} onClickCapture={handleTraceClickCapture}>
-      <header className="app-header flex items-center justify-between">
+      <header className={`app-header flex items-center justify-between${dssIssueId ? " app-header--issue-view" : ""}`}>
         <div className="brand-lockup flex items-center gap-3">
           <div className="brand-mark" aria-hidden="true">
             <Map size={20} strokeWidth={1.8} />
@@ -2000,8 +2000,8 @@ export default function App() {
         <PlaceSearchControl onSelect={navigateToSearchSelection} />
 
         <div className="header-actions flex items-center gap-2">
-          {dssIssueId && <Button variant="ghost" size="small" onClick={returnFromIssueView} aria-label="Volver al DSS">
-            <CornerUpLeft size={15} aria-hidden="true" /> Volver al DSS
+          {dssIssueId && <Button variant="ghost" size="small" onClick={returnFromIssueView} aria-label="Volver al DSS" title="Volver al DSS">
+            <CornerUpLeft size={15} aria-hidden="true" /> <span className="header-return-label">Volver al DSS</span>
           </Button>}
           <div className="map-mode-switch" role="group" aria-label="Modo de visualización">
             <Button

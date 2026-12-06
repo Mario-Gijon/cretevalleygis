@@ -2,12 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ChevronRight, Folder, MapPin, Pentagon, Route, X } from "lucide-react";
 import { IssueCriteriaStep, IssueCriteriaSummary, supportsSelection } from "@/components/IssueCriteriaStep";
 import {
-  getIssuePreparationCatalog, isSolarIssueCriterion, previewIssuePreparation,
+  createIssuePreparationIdentity, getIssuePreparationCatalog, isCurrentIssuePreparationIdentity,
+  isSolarIssueCriterion, previewIssuePreparation,
   type IssueCoverage, type IssuePreparationCatalog,
 } from "@/lib/issue-preparation-api";
 import { Button } from "@/components/ui/button";
 import {
-  discardSharedIssueDraft, generateSharedIssueDraft, getActiveIssueDraft, getSharedIssueDraft, IssueDraftApiError, saveSharedIssueSelection,
+  discardSharedIssueDraft, generateSharedIssueDraft, getActiveIssueDraft, getSharedIssueDraft, hasExactSolarPreparation, IssueDraftApiError, saveSharedIssueSelection,
   reviewSharedIssuePreparation, startSharedIssueDraft, type DraftGeometry, type DraftSelection, type SharedIssueDraft,
 } from "@/lib/issue-drafts-api";
 import { asDraftGeometry, draftGeometryKey, toggleDraftGeometry } from "@/lib/issue-selection";
@@ -168,7 +169,13 @@ export function IssueDraftSelector({
     if (!showCoverage || problems.length) return;
     const controller = new AbortController();
     const references = JSON.parse(alternativesKey) as DraftGeometry[];
-    const identity = JSON.stringify({ draftId: draft?.id ?? null, draftVersion: draft?.version ?? null, alternatives, criteria: step === 2 ? selectedCriteria : [], step });
+    const identity = createIssuePreparationIdentity({
+      draftId: draft?.id ?? null,
+      draftVersion: draft?.version ?? null,
+      alternatives,
+      criteria: step === 2 ? selectedCriteria : [],
+      step,
+    });
     previewIdentity.current = identity;
     setCoverage(null);
     setCoverageError("");
@@ -176,29 +183,29 @@ export function IssueDraftSelector({
     void (async () => {
       try {
         const data = await getIssuePreparationCatalog(controller.signal);
-        if (controller.signal.aborted || previewIdentity.current !== identity) return;
+        if (controller.signal.aborted || !isCurrentIssuePreparationIdentity(previewIdentity.current, identity)) return;
         setCatalog(data);
         if (!references.length) return;
         if (step === 2) {
           if (!draft) return;
           const reviewed = await reviewSharedIssuePreparation(draft, data, controller.signal);
-          if (controller.signal.aborted || previewIdentity.current !== identity) return;
+          if (controller.signal.aborted || !isCurrentIssuePreparationIdentity(previewIdentity.current, identity)) return;
           remote.current = reviewed.draft;
           setDraft(reviewed.draft);
           setCoverage(reviewed.coverage);
         } else {
           const matrix = await previewIssuePreparation(references, data.criteria.map(({ id }) => id), data, controller.signal);
-          if (!controller.signal.aborted && previewIdentity.current === identity) setCoverage(matrix);
+          if (!controller.signal.aborted && isCurrentIssuePreparationIdentity(previewIdentity.current, identity)) setCoverage(matrix);
         }
       } catch (reason) {
-        if (!controller.signal.aborted && previewIdentity.current === identity) setCoverageError(reason instanceof Error ? reason.message : "No se pudieron consultar los criterios.");
+        if (!controller.signal.aborted && isCurrentIssuePreparationIdentity(previewIdentity.current, identity)) setCoverageError(reason instanceof Error ? reason.message : "No se pudieron consultar los criterios.");
       } finally {
-        if (!controller.signal.aborted && previewIdentity.current === identity) setExactReviewing(false);
+        if (!controller.signal.aborted && isCurrentIssuePreparationIdentity(previewIdentity.current, identity)) setExactReviewing(false);
       }
     })();
     return () => {
       controller.abort();
-      if (previewIdentity.current === identity) setExactReviewing(false);
+      if (isCurrentIssuePreparationIdentity(previewIdentity.current, identity)) setExactReviewing(false);
     };
   }, [alternativesKey, showCoverage, problems.length, coverageRetry, draftId, draft?.id, draft?.version, step, JSON.stringify(selectedCriteria)]);
 
@@ -302,8 +309,12 @@ export function IssueDraftSelector({
 
   const generate = async () => {
     if (!draft || writing.current || !abort.current) return;
-    if (solarSelected && (!draft.preparationReviewed || coverage?.solar_publication_eligibility.eligible !== true
-      || !/^[a-f0-9]{64}$/.test(coverage?.preparation_fingerprint ?? ""))) {
+    if (!hasExactSolarPreparation({
+      solarSelected,
+      preparationReviewed: draft.preparationReviewed === true,
+      solarEligible: coverage?.solar_publication_eligibility.eligible === true,
+      preparationFingerprint: coverage?.preparation_fingerprint,
+    })) {
       setError("Actualiza y confirma un preview solar exacto, completo y compatible antes de generar la selección.");
       return;
     }

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { getIssuePreparationCatalog, previewIssuePreparation } from "../src/lib/issue-preparation-api.ts";
+import {
+  createIssuePreparationIdentity,
+  getIssuePreparationCatalog,
+  isCurrentIssuePreparationIdentity,
+  previewIssuePreparation,
+} from "../src/lib/issue-preparation-api.ts";
 
 const projectId = "a0000000-0000-0000-0000-000000000001";
 const geometryId = "b0000000-0000-0000-0000-000000000002";
@@ -47,7 +52,7 @@ function solarCell({ status = "partial_data", reference = 1767.864013671875, eva
     product_id: productId, unit: "kWh/m²/year", status, data_status: "partial_data", value: reference,
     reference_value: reference, evaluation_eligible: evalEligible, evaluation_value: evalEligible ? reference : null,
     evaluation_reason: evalEligible ? null : "alternative_not_individually_eligible",
-    individual_eligibility: { state: evalEligible ? "eligible" : "ineligible", reason: evalEligible ? null : "partial_data" },
+    individual_eligibility: { state: evalEligible ? "eligible" : "informational", reason: evalEligible ? null : "partial_coverage" },
     compatibility: { state: "compatible", sha256: "a".repeat(64), reason: "alternative_not_individually_eligible" },
     quality: {
       coverage: { raster_extent_percent: 100, valid_surface_percent: 49.9999999999944, valid_within_extent_percent: 49.9999999999944 },
@@ -101,7 +106,45 @@ test("catalog and solar preview validate while preserving partial reference valu
     assert.equal(cell.value, 1767.864013671875);
     assert.equal(cell.evaluation_value, null);
     assert.equal(cell.evaluation_eligible, false);
+    assert.deepEqual(cell.individual_eligibility, { state: "informational", reason: "partial_coverage" });
     assert.equal(cell.quality.coverage.valid_surface_percent, 49.9999999999944);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("preview accepts a missing solar snapshot without inventing a value", async () => {
+  const originalFetch = globalThis.fetch;
+  const missing = previewResponse(solarCell());
+  missing.alternatives[0].cells[0] = {
+    ...missing.alternatives[0].cells[0],
+    status: "pending", data_status: null, value: null, reference_value: null,
+    evaluation_value: null, evaluation_eligible: false, evaluation_reason: "alternative_snapshot_unavailable",
+    individual_eligibility: { state: "ineligible", reason: "snapshot_missing" },
+    compatibility: { state: "incomplete", sha256: null, reason: "alternative_snapshot_unavailable" },
+    quality: null,
+    provenance: {
+      ...missing.alternatives[0].cells[0].provenance,
+      solar_snapshot_id: null, solar_execution_fingerprint: null, solar_content_fingerprint: null,
+      algorithm_version: null, source: null, plane: null, period: null, calculated_at: null, saved_at: null,
+    },
+  };
+  missing.compatibility[solarId] = {
+    ...missing.compatibility[solarId], state: "incomplete", reason: "alternative_snapshot_unavailable",
+    evaluation_eligible: false, compatibility_sha256: null, snapshot_count: 0,
+    individual_available_count: 0, individual_eligible_count: 0, evaluation_eligible_count: 0,
+    partial_count: 0, pending_count: 1, incompatible_count: 0,
+  };
+  globalThis.fetch = async (input) => new Response(JSON.stringify(
+    String(input).endsWith("/catalog") ? catalogResponse() : missing
+  ), { status: 200 });
+  try {
+    const signal = new AbortController().signal;
+    const catalog = await getIssuePreparationCatalog(signal);
+    const coverage = await previewIssuePreparation([alternative], [solarId], catalog, signal);
+    assert.equal(coverage.alternatives[0].cells[0].status, "pending");
+    assert.equal(coverage.alternatives[0].cells[0].value, null);
+    assert.equal(coverage.alternatives[0].cells[0].provenance.solar_snapshot_id, null);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -166,4 +209,18 @@ test("preview rejects a response for another alternative", async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("a late preview cannot replace the identity of a newer selection", () => {
+  const first = createIssuePreparationIdentity({
+    draftId: "draft-1", draftVersion: 4, alternatives: [alternative], criteria: [solarId], step: 2,
+  });
+  const updated = createIssuePreparationIdentity({
+    draftId: "draft-1", draftVersion: 5, alternatives: [alternative], criteria: [solarId, "geometry-area-ha"], step: 2,
+  });
+  assert.notEqual(updated, first, "a revised preview replaces the selection identity");
+  assert.equal(isCurrentIssuePreparationIdentity(updated, first), false,
+    "an older async preview response cannot publish over the updated selection");
+  assert.equal(isCurrentIssuePreparationIdentity(updated, updated), true,
+    "the response for the current identity may publish and enable generation");
 });

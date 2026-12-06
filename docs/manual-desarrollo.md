@@ -1831,19 +1831,56 @@ La integración HTTP real creó proyectos y geometrías sintéticos en PostGIS d
 | --- | --- |
 | GIS Python | 124/124 pruebas `unittest` aprobadas en ocho módulos focalizados: preparación, elegibilidad/cobertura, fingerprints, estadísticas, catálogo, carreras de persistencia, sesión compartida y vista histórica DSS. GDAL emitió avisos de área sobre geometrías no superficiales en pruebas que incluyen puntos; la suite terminó en OK. |
 | DSS backend | 66/66 regresiones unitarias en ocho módulos; integración HTTP GIS–DSS 1/1 aprobada después de añadir lecturas autenticadas de ambos catálogos. |
-| Modelo incompatible | El manifiesto de Decision Models Service dio 200 y 15 modelos, incluido ARAS listo con endpoint `/aras` y estructura `alternativeCriteriaMatrix`. La regresión con su `apiModelKey` preserva valores/procedencia y bloquea la automatización. La matriz manual existente aprobó 3/3 interacciones; el Issue ARAS completo y su selección visual quedan pendientes. |
-| DSS frontend | 37/37 pruebas en cinco archivos relevantes de creación de Issue, importación GIS, borrador/autosave y retorno de login. La suite completa de frontend no se ejecutó en 04C.5C.2 ni se repitió como suite global; no hay una prueba propia de `IssueDraftSelector` para el fingerprint exacto. |
+| Modelo incompatible | El manifiesto real incluye ARAS listo con endpoint `/aras` y estructura `alternativeCriteriaMatrix`. El flujo HTTP autenticado del Issue ARAS real y su evaluación manual se completaron en 04C.6.1; ARAS conserva referencias y procedencia solares con `autoEvaluation=false`. |
+| DSS frontend | 37/37 pruebas focalizadas en cinco archivos relevantes durante el corte 04C.6. La suite completa y la regresión del fingerprint se ejecutaron después y constan en 04C.6.1. |
 | Builds | GIS `npm run build` (incluye TypeScript) y DSS `npm run build -- --outDir /tmp/cv-dss-frontend-c6-build` aprobadas. Ambas conservan avisos existentes de chunks grandes. |
 | Operación local | GET de DSS `/api/health`, GIS `/health` y `/health/database`, los frontends 5173/5177, OpenAPI y QGIS respondieron 200. WMS solar `GetCapabilities` respondió 200. Los catálogos requieren sesión; ambos dieron 200 en la integración autenticada y el catálogo de preparación expuso exactamente cuatro criterios solares. |
 | Navegador | En un stack local desechable, una cuenta sintética creó un proyecto y área, eligió SARAH3 horizontal y calculó/guardó el resultado: 48 celdas, 100 % de cobertura efectiva, media anual ponderada 1899,9 kWh/m²/año, desviación 6,66 y rango 1880,3–1913,5. El panel advirtió que la cantidad de celdas no garantiza detalle suficiente para evaluar una instalación. |
 
-La comprobación visual autenticada de la interfaz GIS quedó realizada, pero no se completó en navegador el tramo de retorno al wizard DSS, la revisión/publicación visual ni la selección del modelo incompatible. La secuencia GIS–DSS completa sí pasó por HTTP en un DSS real con MongoDB efímero y GIS/PostGIS desechable; ARAS pasó por la regresión del resolvedor usando la clave del manifiesto real. Estas diferencias quedan pendientes de verificación visual y **no se declara cerrado definitivamente 04C**. No se midió un viewport estrecho.
+En el corte de 04C.6 quedaban pendientes el recorrido visual de retorno a DSS, el Issue ARAS completo y los viewports estrechos. 04C.6.1 cierra esas validaciones mediante un Issue TOPSIS visual completo, una integración HTTP ARAS independiente y mediciones de 390/768 px. El detalle se registra a continuación.
 
 Las mediciones de una ejecución sintética de tres alternativas GIS, una alternativa manual y cuatro criterios fueron: revisión exacta 30,3 ms; publicación y transferencia completas 53,4 ms; lectura de las dos publicaciones 11,0 ms y 68.271 bytes JSON; finalización del Issue 83,0 ms; resolución de fuentes congeladas 13,4 ms; lectura histórica de tres snapshots 22,3 ms. Son tiempos de una ejecución local, no una prueba de carga. Se mantuvieron los límites existentes de 200 alternativas, 100 criterios, presupuesto de celdas y cuerpos acotados.
 
 El TOPSIS real, los pesos, la matriz y la referencia independiente se documentan en `CreteValleyDSS/docs/dss-gis-ux-seguimiento.md`, sección 04C.6. Los resultados matemáticos coinciden a la precisión comprobada y el Issue conserva la celda solar manual como no automática; no se modificó TOPSIS ni Decision Plugins.
 
 Todo el QA HTTP y visual usó MongoDB efímero y PostGIS `tmpfs`; el bundle PVGIS se montó solo en lectura. El navegador escribió únicamente el proyecto sintético temporal. No se aplicaron migraciones al PostGIS habitual, no se editaron Issues habituales, `.env`, secretos o volúmenes; QGIS y los servicios GIS/DSS habituales se consultaron mediante GET. Se detuvieron los procesos de QA sin eliminar volúmenes.
+
+### 04C.6.1 — Validaciones pendientes y cierre definitivo del bloque solar GIS–DSS
+
+#### Flujo visual GIS–DSS autenticado
+
+En un entorno sintético, el selector mostró cinco alternativas solares: tres completas, una parcela parcial de borde (49,545 % y seis celdas válidas) y una sin snapshot. La selección de criterios indicó tres de cinco evaluables, una parcial y una pendiente; mantuvo deshabilitada la generación mientras quedaban criterios no publicables. Tras retirar esas dos alternativas, la selección quedó en 3/3 evaluables. El preview exacto sobrevivió a una recarga de GIS y «Generar y abrir DSS» regresó al wizard real con las alternativas y criterios importados.
+
+Desde la interfaz DSS se configuró y finalizó el Issue TOPSIS sintético «QA solar round trip 04C.6.1», se introdujo la matriz experta por el flujo normal y se ejecutó la evaluación. Ranking observado: Saved parcel · West (0,9634), Saved parcel · East (0,9479), Manual solar alternative (0,4719) y Small parcel · representativity check (0,0611). La revisión final TOPSIS del endpoint real también compara cada celda de la matriz colectiva y efectiva con su valor GIS congelado autorizado, y conserva las entradas enviadas para celdas manuales; véase el detalle matemático en `CreteValleyDSS/docs/dss-gis-ux-seguimiento.md`.
+
+El botón único «View in GIS» abrió la vista histórica de solo lectura del Issue. Para Saved parcel · West mostró snapshot PVGIS 6 SARAH3 horizontal 2014–2024, media ponderada 1791,29 kWh/m²/año, cobertura 100 %, cuatro celdas válidas, representatividad «Varias celdas» y estado «Completo». La UI identificó el resultado como publicación inmutable y lo mantuvo después de la evaluación.
+
+#### Issue ARAS y referencia independiente
+
+La integración HTTP creó dos parcelas guardadas en proyectos sintéticos, obtuvo y publicó snapshots SARAH3 compatibles, revisó la preparación exacta, generó el draft y completó el Issue usando el servicio real Decision Models Service (`apiModelKey=aras`, POST `/aras`, `alternativeCriteriaMatrix`). Se usaron tres alternativas (dos GIS y una manual), dominios admitidos `numericContinuous`/`numericDiscrete`, y estos criterios: Permitting readiness (beneficio, peso 0,2), SARAH3 horizontal (beneficio, 0,5) y Superficie (coste, 0,3).
+
+Con filas en el orden Manual alternative, ARAS parcel 1 y ARAS parcel 2, la matriz enviada por el experto fue `[[3, 2300, 400], [5, 2500, 300], [7, 2700, 200]]`. Las referencias PVGIS congeladas de las dos alternativas GIS fueron 1791,2922382363006 y 1765,3894118501253 kWh/m²/año. Permanecieron como referencias (`autoEvaluation=false`), sin convertirse en la evaluación del experto; la alternativa manual quedó sin referencia solar ni procedencia GIS. La matriz sometida se envió por el endpoint normal de evaluación y se verificó en la entrada efectiva de ARAS.
+
+ARAS produjo scores `[0,6445455572228407; 0,7951175436048856; 1]`, con orden ARAS parcel 2 → ARAS parcel 1 → Manual alternative. La implementación independiente siguió la variante instalada: invierte valores positivos de criterios de coste, combina el ideal con la suma transformada en los denominadores, normaliza y pondera filas e ideal, y divide la suma ponderada de cada alternativa por la del ideal. Los tres valores coincidieron exactamente con el resultado real. La consulta de snapshots antes y después de evaluar devolvió las mismas referencias y los mismos identificadores publicados.
+
+#### Regresión de fingerprint, viewports y pruebas
+
+La prueba `test:issue-draft-generation` comprueba que la petición solar envía el fingerprint exacto del preview; la selección tradicional mantiene su cuerpo anterior; fingerprints ausentes o inválidos no generan HTTP; un preview antiguo no sustituye la identidad nueva; y el 409 preserva el draft para reintentar tras actualizar el preview. La secuencia visual verificó recarga, revisión exacta y recuperación al retirar estados no publicables. No se añadió framework de pruebas.
+
+Se revisaron selector, criterios, preview y avisos en 768 px y 390 px. El panel histórico se revisó a 390 px. Todos conservaron el ancho del documento sin desplazamiento horizontal. La cabecera de solo lectura tenía solapamiento a 390 px; se corrigió localmente para esa vista compactando «Volver al DSS» a un icono accesible y ocultando allí el rótulo del workspace y la búsqueda. La medición posterior no mostró solapamiento (marca 10–131 px; acciones 158–380 px) y el panel histórico siguió legible.
+
+| Área | Validación de cierre 04C.6.1 |
+| --- | --- |
+| GIS frontend | Pruebas de preparación, generación con fingerprint exacto, persistencia solar, análisis solar, criterios/comparaciones objetivas; `typecheck` y build aprobados. Preparación: 6/6 después de añadir la regresión de respuesta tardía. |
+| DSS backend | Suite focalizada: 8 archivos aprobados, 1 omitido; 55 pruebas aprobadas y 2 omitidas. Integración HTTP real TOPSIS reforzada y ARAS: 2/2 casos aprobados en el stack efímero. |
+| DSS frontend | Suite completa: 151 archivos y 1064 pruebas aprobadas; build aprobado en un directorio temporal para evitar escribir sobre un `dist` preexistente propiedad de root. |
+| GIS backend | `test_solar_objective_criteria`: 19/19 aprobadas en el contenedor QA aislado. |
+| Viewports | Preview a 768 y 390 px; consulta histórica a 390 px. Documento sin overflow horizontal; cabecera histórica corregida y revalidada. |
+| Operación | DSS health, GIS health y health de PostGIS, OpenAPI GIS, ambos frontends, WMS solar, DMS health y manifiesto: HTTP 200. Catálogos autenticados: HTTP 200 en la integración. |
+
+Las capturas reales de QA y los JSON de evidencia se guardaron fuera de Git en `/tmp/cvsolarqa61`. El entorno usó MongoDB separado y efímero, PostGIS `tmpfs`, correo desactivado y productos PVGIS montados de solo lectura. No se migró la base habitual ni se alteraron publicaciones, Issues reales, secretos, `.env`, Decision Plugins o volúmenes habituales. El cambio preexistente de `Frontend/src/components/DrawingToolbar.tsx` permanece intacto y excluido. La ejecución comprobó el flujo manual de ARAS por HTTP, no una selección ARAS visual; la ruta visual completa se validó con TOPSIS.
+
+04C queda **propuesto para cierre y revisión externa** en `feat/gis-dss-integration`. No se inicia 04D; la evaluación automática de ARAS, energía eólica, visualización solar 3D y rendimiento fotovoltaico siguen fuera de alcance.
 
 ### Propuesta de 04D — Energía eólica, sin implementación
 
@@ -1852,5 +1889,3 @@ Todo el QA HTTP y visual usó MongoDB efímero y PostGIS `tmpfs`; el bundle PVGI
 3. Definir cuatro contratos antes de codificar: catálogo y verificación del producto; estadística zonal con cobertura/representatividad; snapshot persistente e inmutable; y elegibilidad/compatibilidad DSS con unidades y direcciones.
 4. Probar primero el pipeline con datos sintéticos y una fuente aprobada, incluidas autorización, concurrencia, publicación y lectura histórica; no inferir rendimiento de turbinas ni producción eléctrica sin un modelo y supuestos aprobados.
 5. Planificar integración visual y matemática en una revisión separada. 04D no está iniciado y esta sección no instala datos, servicios ni criterios eólicos.
-
-04C.6 queda preparado para revisión externa en `feat/gis-dss-integration`. El cierre final queda pendiente de completar o aceptar explícitamente las limitaciones visuales y la falta de un Issue ARAS de extremo a extremo; no se inicia 04D.

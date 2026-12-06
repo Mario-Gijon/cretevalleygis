@@ -42,6 +42,20 @@ export type IssuePreparationCatalog = {
   criteria: IssuePreparationCriterion[];
 };
 
+export function createIssuePreparationIdentity(input: {
+  draftId: string | null;
+  draftVersion: number | null;
+  alternatives: readonly unknown[];
+  criteria: readonly string[];
+  step: number;
+}): string {
+  return JSON.stringify(input);
+}
+
+export function isCurrentIssuePreparationIdentity(current: string, request: string): boolean {
+  return current === request;
+}
+
 export type IssueCoverageCell = {
   criterion_id: string;
   unit: string;
@@ -55,7 +69,7 @@ export type IssueCoverageCell = {
   evaluation_eligible?: boolean;
   evaluation_value?: number | null;
   evaluation_reason?: string | null;
-  individual_eligibility?: { state: "eligible" | "ineligible"; reason: string | null };
+  individual_eligibility?: { state: "eligible" | "ineligible" | "informational"; reason: string | null };
   compatibility?: { state: "not_assessed" | "incomplete" | "compatible" | "incompatible"; sha256: string | null; reason?: string | null };
   quality?: {
     coverage: { raster_extent_percent: number; valid_surface_percent: number; valid_within_extent_percent: number };
@@ -206,7 +220,7 @@ function parseSolarCell(cell: Record<string, unknown>, criterion: IssuePreparati
     || !(cell.data_status === null || ["available", "partial_data", "no_data"].includes(String(cell.data_status)))
     || !finiteOrNull(cell.reference_value) || cell.value !== cell.reference_value
     || typeof cell.evaluation_eligible !== "boolean" || !finiteOrNull(cell.evaluation_value)
-    || !isRecord(cell.individual_eligibility) || !["eligible", "ineligible"].includes(String(cell.individual_eligibility.state))
+    || !isRecord(cell.individual_eligibility) || !["eligible", "ineligible", "informational"].includes(String(cell.individual_eligibility.state))
     || !(cell.individual_eligibility.reason === null || typeof cell.individual_eligibility.reason === "string")
     || !isRecord(cell.compatibility) || !["not_assessed", "incomplete", "compatible", "incompatible"].includes(String(cell.compatibility.state))
     || !(cell.compatibility.sha256 === null || (typeof cell.compatibility.sha256 === "string" && SHA_RE.test(cell.compatibility.sha256)))) {

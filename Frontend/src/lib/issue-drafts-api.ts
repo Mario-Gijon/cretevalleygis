@@ -33,6 +33,18 @@ export class IssueDraftApiError extends Error {
   }
 }
 
+export function hasExactSolarPreparation({
+  solarSelected, preparationReviewed, solarEligible, preparationFingerprint,
+}: {
+  solarSelected: boolean;
+  preparationReviewed: boolean;
+  solarEligible: boolean;
+  preparationFingerprint?: string | null;
+}): boolean {
+  return !solarSelected || (preparationReviewed && solarEligible
+    && /^[a-f0-9]{64}$/.test(preparationFingerprint ?? ""));
+}
+
 async function draftRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await protectedFetch(`/dss-auth/gis/drafts/${path}`, { credentials: "same-origin", ...init });
   const result = await response.json().catch(() => null);

@@ -19,6 +19,7 @@
     "test:objective-criteria": "node --experimental-strip-types scripts/test-objective-criteria-parity.mjs",
     "test:objective-comparisons": "node --experimental-strip-types scripts/test-objective-comparisons-api.mjs",
     "test:issue-preparation": "node --experimental-strip-types scripts/test-issue-preparation-api.mjs",
+    "test:issue-draft-generation": "node --experimental-strip-types scripts/test-issue-draft-generation.mjs",
     "test:display-preferences": "node --experimental-strip-types scripts/test-display-preferences.mjs",
     "test:solar-map": "node --experimental-strip-types scripts/test-solar-map.mjs",
     "test:solar-analysis": "node --experimental-strip-types scripts/test-solar-zonal-analysis.mjs",
