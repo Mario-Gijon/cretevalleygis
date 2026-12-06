@@ -1809,3 +1809,47 @@ Se reconstruyeron y recrearon DSS `backend`/`frontend` desde `docker-compose.dev
 Al cerrar QA se detuvieron y retiraron únicamente los contenedores `gis-api` y `postgis` del proyecto temporal `cvsolarqa`; su PostGIS era `tmpfs`. No se ejecutó `down -v`, no se borró ningún volumen y el volumen externo de productos PVGIS se conservó.
 
 04C.5C.2 queda preparado para revisión externa. 04C.6 no se inicia hasta recibirla.
+
+
+## 04C.6 — Estabilización final del bloque solar GIS–DSS
+
+### Consistencia de preparación, geometría e historial
+
+DSS exige que la generación solar incluya el `preparationFingerprint` de la revisión exacta que presenta la interfaz. Comprueba el formato SHA-256, la igualdad con la revisión guardada y el vínculo con selección, versión del draft y sesión; la misma huella viaja a la publicación GIS. Un CAS final vuelve a comprobar esos valores antes de confirmar el wizard. Una revisión de otra pestaña produce 409 `GIS_PREPARATION_CHANGED`, y una geometría obsoleta mantiene el 412 existente. Las publicaciones GIS que ya se hayan archivado siguen inmutables: no se presupone atomicidad distribuida y el reintento solo recupera el resultado de la misma preparación.
+
+El resolvedor GIS de los Issues comprueba por separado la geometría principal congelada y la identidad geométrica propia del análisis solar. La referencia solar debe coincidir con proyecto, UUID de geometría, revisión y formato/fingerprint EWKB de la alternativa archivada. El fingerprint solar sigue siendo distinto del EWKB. Con ello, dos publicaciones autorizadas de revisiones distintas no se pueden combinar para formar un Issue científicamente incoherente.
+
+La vista histórica pide únicamente los UUID de publicación que las celdas del Issue congelado referencian. Resuelve varios UUID —incluidos análisis añadidos por `append` después de la publicación geométrica original— con acceso del DSS y devuelve sus snapshots exactos; no busca publicaciones «latest» ni recorre el conjunto del propietario. El identificador de publicación relacional se incorpora a la respuesta porque no forma parte del JSONB guardado en PostgreSQL. La procedencia incluye el UUID de proyecto GIS para comprobar la identidad de origen.
+
+El validador 1.2 comprueba la reconciliación de las áreas de cobertura, el porcentaje, la representatividad y la compatibilidad del conjunto final. Los resultados parciales, incompatibles o no representativos no se vuelven elegibles mediante una publicación. `append` valida los valores retenidos y los nuevos; `replace` elimina únicamente las fuentes GIS administradas, conservando las alternativas y criterios manuales. Las cuatro definiciones autorizadas siguen siendo irradiación anual media de PVGIS 6 con ERA5 horizontal, ERA5 inclinación óptima, SARAH3 horizontal y SARAH3 inclinación óptima. No se incorpora rendimiento fotovoltaico.
+
+### QA final y evidencia
+
+La integración HTTP real creó proyectos y geometrías sintéticos en PostGIS desechable, calculó y guardó snapshots desde el catálogo local de productos en solo lectura, revisó la preparación, publicó 1.2, generó y finalizó un Issue sintético, y leyó el resultado archivado después de modificar/eliminar datos de trabajo. Verificó el rechazo de revisión obsoleta entre pestañas, las rutas de `append` y `replace`, criterios pendientes, alternativa manual, acceso del propietario/experto/desconocido y revocación del experto. El Issue sintético se persistió en MongoDB de prueba efímero; el correo estuvo desactivado.
+
+| Área | Resultado de 04C.6 |
+| --- | --- |
+| GIS Python | 124/124 pruebas `unittest` aprobadas en ocho módulos focalizados: preparación, elegibilidad/cobertura, fingerprints, estadísticas, catálogo, carreras de persistencia, sesión compartida y vista histórica DSS. GDAL emitió avisos de área sobre geometrías no superficiales en pruebas que incluyen puntos; la suite terminó en OK. |
+| DSS backend | 42/42 regresiones unitarias en cinco módulos; integración HTTP GIS–DSS 1/1 aprobada después de añadir lecturas autenticadas de ambos catálogos. |
+| DSS frontend | 37/37 pruebas en cinco archivos relevantes de creación de Issue, importación GIS, borrador/autosave y retorno de login. La suite completa de frontend no se ejecutó en 04C.5C.2 ni se repitió como suite global; no hay una prueba propia de `IssueDraftSelector` para el fingerprint exacto. |
+| Builds | GIS `npm run build` (incluye TypeScript) y DSS `npm run build -- --outDir /tmp/cv-dss-frontend-c6-build` aprobadas. Ambas conservan avisos existentes de chunks grandes. |
+| Operación local | GET de DSS `/api/health`, GIS `/health` y `/health/database`, los frontends 5173/5177, OpenAPI y QGIS respondieron 200. WMS solar `GetCapabilities` respondió 200. Los catálogos requieren sesión; ambos dieron 200 en la integración autenticada y el catálogo de preparación expuso exactamente cuatro criterios solares. |
+| Navegador | En un stack local desechable, una cuenta sintética creó un proyecto y área, eligió SARAH3 horizontal y calculó/guardó el resultado: 48 celdas, 100 % de cobertura efectiva, media anual ponderada 1899,9 kWh/m²/año, desviación 6,66 y rango 1880,3–1913,5. El panel advirtió que la cantidad de celdas no garantiza detalle suficiente para evaluar una instalación. |
+
+La comprobación visual autenticada de la interfaz GIS quedó realizada, pero no se completó en navegador el tramo de retorno al wizard DSS y su revisión/publicación visual. La secuencia completa sí pasó por HTTP en un DSS real con MongoDB efímero y GIS/PostGIS desechable. Esta diferencia queda pendiente de verificación visual y **no se declara cerrado definitivamente 04C**.
+
+Las mediciones de una ejecución sintética de tres alternativas GIS, una alternativa manual y cuatro criterios fueron: revisión exacta 30,3 ms; publicación y transferencia completas 53,4 ms; lectura de las dos publicaciones 11,0 ms y 68.271 bytes JSON; finalización del Issue 83,0 ms; resolución de fuentes congeladas 13,4 ms; lectura histórica de tres snapshots 22,3 ms. Son tiempos de una ejecución local, no una prueba de carga. Se mantuvieron los límites existentes de 200 alternativas, 100 criterios, presupuesto de celdas y cuerpos acotados.
+
+El TOPSIS real, los pesos, la matriz y la referencia independiente se documentan en `CreteValleyDSS/docs/dss-gis-ux-seguimiento.md`, sección 04C.6. Los resultados matemáticos coinciden a la precisión comprobada y el Issue conserva la celda solar manual como no automática; no se modificó TOPSIS ni Decision Plugins.
+
+Todo el QA HTTP y visual usó MongoDB efímero y PostGIS `tmpfs`; el bundle PVGIS se montó solo en lectura. El navegador escribió únicamente el proyecto sintético temporal. No se aplicaron migraciones al PostGIS habitual, no se editaron Issues habituales, `.env`, secretos o volúmenes; QGIS y los servicios GIS/DSS habituales se consultaron mediante GET. Se detuvieron los procesos de QA sin eliminar volúmenes.
+
+### Propuesta de 04D — Energía eólica, sin implementación
+
+1. Acordar qué variable representa el criterio: velocidad del viento, densidad de potencia u otra magnitud, además de altura de referencia, periodo y agregación temporal.
+2. Elegir fuente, licencia, procedencia, cobertura espacial/temporal, resolución y política de actualización antes de descargar o instalar datos.
+3. Definir cuatro contratos antes de codificar: catálogo y verificación del producto; estadística zonal con cobertura/representatividad; snapshot persistente e inmutable; y elegibilidad/compatibilidad DSS con unidades y direcciones.
+4. Probar primero el pipeline con datos sintéticos y una fuente aprobada, incluidas autorización, concurrencia, publicación y lectura histórica; no inferir rendimiento de turbinas ni producción eléctrica sin un modelo y supuestos aprobados.
+5. Planificar integración visual y matemática en una revisión separada. 04D no está iniciado y esta sección no instala datos, servicios ni criterios eólicos.
+
+04C.6 queda preparado para revisión externa en `feat/gis-dss-integration`. El cierre final queda pendiente de completar o aceptar explícitamente la limitación de la validación visual completa; no se inicia 04D.
