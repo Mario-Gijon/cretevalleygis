@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import re
 import urllib.error
@@ -20,6 +21,13 @@ router = APIRouter()
 OBJECT_ID_RE = re.compile(r"^[0-9a-f]{24}$", re.IGNORECASE)
 MAX_CONTEXT_BYTES = 8 * 1024 * 1024
 ANALYSIS_ID_RE = re.compile(r"^[0-9a-f]{16}$", re.IGNORECASE)
+SOLAR_CRITERION_IDS = {
+    "solar-irradiation-mean-pvgis6-era5-horizontal-2014-2024",
+    "solar-irradiation-mean-pvgis6-era5-optimal-2014-2024",
+    "solar-irradiation-mean-pvgis6-sarah3-horizontal-2014-2024",
+    "solar-irradiation-mean-pvgis6-sarah3-optimal-2014-2024",
+}
+SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 async def _dss_issue_context(issue_id: str, actor_id: str) -> dict[str, Any]:
@@ -72,6 +80,104 @@ def _check_frozen_reference(source: dict[str, Any], document: dict[str, Any], ca
         raise HTTPException(status_code=409, detail="A frozen geographic reference no longer matches the Issue.")
 
 
+def _issue_solar_references(context: dict[str, Any], alternative_id: str) -> list[dict[str, Any]]:
+    references: list[dict[str, Any]] = []
+    for criterion in context.get("criteria", []):
+        if not isinstance(criterion, dict) or criterion.get("criterionId") not in SOLAR_CRITERION_IDS:
+            continue
+        for value in criterion.get("values", []):
+            if not isinstance(value, dict) or value.get("alternativeId") != alternative_id:
+                continue
+            numeric = value.get("value")
+            if value.get("status") != "available" \
+                    or isinstance(numeric, bool) or not isinstance(numeric, (int, float)) or not math.isfinite(numeric):
+                raise HTTPException(status_code=409, detail="A frozen solar Issue value is unavailable or inconsistent.")
+            provenance = value.get("provenance")
+            if not isinstance(provenance, dict) or provenance.get("kind") != "solar_analysis_snapshot" \
+                    or provenance.get("criterionId") != criterion.get("criterionId"):
+                raise HTTPException(status_code=409, detail="The frozen solar Issue reference is missing its exact provenance.")
+            references.append({
+                "criterionId": criterion["criterionId"],
+                "geometryId": value.get("geometryId"),
+                "value": numeric,
+                "provenance": provenance,
+            })
+    return references
+
+
+def _validate_issue_solar_publication(
+    reference: dict[str, Any], source: dict[str, Any], geometry_id: str,
+    publication: dict[str, Any],
+) -> dict[str, Any]:
+    provenance = reference["provenance"]
+    publication_id = provenance.get("publicationId")
+    snapshot_id = provenance.get("snapshotId")
+    if publication.get("publication_schema_version") != "objective-comparison-publication-1.2" \
+            or str(publication.get("id")) != publication_id \
+            or reference.get("geometryId") != geometry_id:
+        raise HTTPException(status_code=409, detail="The referenced solar publication does not match the Issue source.")
+
+    project_id = publication.get("source", {}).get("project_id")
+    if not project_id or project_id != provenance.get("projectId") \
+            or (source.get("projectId") is not None and project_id != source.get("projectId")):
+        raise HTTPException(status_code=409, detail="The solar project does not match the frozen Issue alternative.")
+
+    candidate = next((item for item in publication.get("comparison", {}).get("alternatives", [])
+                      if isinstance(item, dict) and str(item.get("geometry_id")) == geometry_id), None)
+    expected_revision = source.get("geometryRevision")
+    expected_fingerprint = source.get("geometryFingerprint")
+    if candidate is None or not isinstance(candidate.get("geometry_snapshot"), dict) \
+            or candidate.get("geometry_revision") != expected_revision \
+            or candidate.get("geometry_fingerprint") != expected_fingerprint \
+            or provenance.get("geometryRevision") != expected_revision \
+            or provenance.get("geometryFingerprintFormat") != "sha256-postgis-ewkb-v1" \
+            or provenance.get("geometryFingerprint") != expected_fingerprint \
+            or not SHA256_RE.fullmatch(str(expected_fingerprint or "")):
+        raise HTTPException(status_code=409, detail="The solar snapshot does not match the frozen geometry revision.")
+
+    snapshot = next((item for item in publication.get("solar_analyses", [])
+                     if isinstance(item, dict) and item.get("snapshot_id") == snapshot_id), None)
+    criterion_id = reference["criterionId"]
+    product_id = provenance.get("productId")
+    criterion_definition = next((item for item in publication.get("criteria", [])
+                                 if isinstance(item, dict) and item.get("id") == criterion_id), None)
+    if snapshot is None or snapshot.get("criterion_id") != criterion_id \
+            or snapshot.get("geometry_id") != geometry_id or snapshot.get("project_id") != project_id \
+            or snapshot.get("geometry_revision") != expected_revision or snapshot.get("product_id") != product_id \
+            or criterion_definition is None or criterion_definition.get("product_id") != product_id \
+            or publication.get("preparation_identity", {}).get("fingerprint") != provenance.get("preparationFingerprint") \
+            or snapshot.get("execution_fingerprint") != provenance.get("executionFingerprint") \
+            or snapshot.get("content_fingerprint") != provenance.get("contentFingerprint") \
+            or snapshot.get("source") != provenance.get("source") \
+            or snapshot.get("plane") != provenance.get("plane") \
+            or snapshot.get("period") != provenance.get("period") \
+            or snapshot.get("unit") != provenance.get("unit") \
+            or snapshot.get("algorithm_version") != provenance.get("algorithmVersion") \
+            or snapshot.get("result_schema_version") != provenance.get("resultSchemaVersion") \
+            or snapshot.get("persistence_schema_version") != provenance.get("persistenceSchemaVersion"):
+        raise HTTPException(status_code=409, detail="The exact solar snapshot referenced by the Issue is unavailable.")
+
+    cell = next((item for item in candidate.get("cells", [])
+                 if isinstance(item, dict) and item.get("criterion_id") == criterion_id), None)
+    cell_provenance = cell.get("provenance", {}) if isinstance(cell, dict) else {}
+    identity = snapshot.get("geometry_identity", {})
+    if not isinstance(cell, dict) or cell.get("status") != "available" \
+            or cell.get("evaluation_eligible") is not True or cell.get("value") != reference["value"] \
+            or cell.get("evaluation_value") != reference["value"] \
+            or cell_provenance.get("source_kind") != "solar_analysis_snapshot" \
+            or cell_provenance.get("solar_snapshot_id") != snapshot_id \
+            or cell_provenance.get("compatibility_sha256") != provenance.get("compatibilitySha256") \
+            or cell_provenance.get("solar_execution_fingerprint") != provenance.get("executionFingerprint") \
+            or cell_provenance.get("solar_content_fingerprint") != provenance.get("contentFingerprint") \
+            or snapshot.get("result", {}).get("statistics", {}).get("weighted_mean") != reference["value"] \
+            or identity.get("postgis_ewkb_fingerprint_format") != provenance.get("geometryFingerprintFormat") \
+            or identity.get("postgis_ewkb_fingerprint") != expected_fingerprint \
+            or identity.get("solar_geojson_fingerprint_format") != provenance.get("solarGeometryFingerprintFormat") \
+            or identity.get("solar_geojson_fingerprint") != provenance.get("solarGeometryFingerprint"):
+        raise HTTPException(status_code=409, detail="The solar result does not match the frozen Issue value.")
+    return snapshot
+
+
 async def _published_alternative(issue_id: str, alternative_id: str, request: Request) -> dict[str, Any]:
     if not OBJECT_ID_RE.fullmatch(alternative_id):
         raise HTTPException(status_code=404, detail="DSS alternative not found.")
@@ -91,14 +197,32 @@ async def _published_alternative(issue_id: str, alternative_id: str, request: Re
     except (ValueError, TypeError, AttributeError) as error:
         raise HTTPException(status_code=502, detail="DSS returned an invalid GIS source reference.") from error
     try:
+        solar_references = _issue_solar_references(context, alternative_id)
+        solar_publication_ids = []
+        for reference in solar_references:
+            provenance = reference["provenance"]
+            try:
+                solar_publication_id = str(UUID(str(provenance.get("publicationId"))))
+                UUID(str(provenance.get("snapshotId")))
+            except (ValueError, TypeError, AttributeError) as error:
+                raise HTTPException(status_code=502, detail="DSS returned an invalid frozen solar reference.") from error
+            if not SHA256_RE.fullmatch(str(provenance.get("executionFingerprint") or "")) \
+                    or not SHA256_RE.fullmatch(str(provenance.get("contentFingerprint") or "")) \
+                    or not SHA256_RE.fullmatch(str(provenance.get("compatibilitySha256") or "")) \
+                    or not SHA256_RE.fullmatch(str(provenance.get("preparationFingerprint") or "")):
+                raise HTTPException(status_code=502, detail="DSS returned incomplete frozen solar provenance.")
+            solar_publication_ids.append(solar_publication_id)
+        requested_publication_ids = list(dict.fromkeys([publication_id, *solar_publication_ids]))
         async with api_connection() as connection:
             cursor = await connection.execute(
-                "SELECT created_at, publication_payload FROM gis.objective_comparison_publications WHERE id = %s::uuid",
-                (publication_id,),
+                "SELECT id, created_at, publication_payload FROM gis.objective_comparison_publications WHERE id = ANY(%s::uuid[])",
+                ([UUID(item) for item in requested_publication_ids],),
             )
-            row = await cursor.fetchone()
+            rows = await cursor.fetchall()
     except DatabaseUnavailable as error:
         raise HTTPException(status_code=503, detail="GIS publication storage is temporarily unavailable.") from error
+    publication_rows = {str(row["id"]): row for row in rows}
+    row = publication_rows.get(publication_id)
     if row is None:
         raise HTTPException(status_code=404, detail="The GIS publication referenced by this issue is unavailable.")
     publication = row["publication_payload"]
@@ -117,13 +241,26 @@ async def _published_alternative(issue_id: str, alternative_id: str, request: Re
         and str(item.get("geometry_id")) == geometry_id
         and (geometry_revision is None or item.get("geometry_revision") == geometry_revision)
     ]
-    archived_solar_analyses = [
-        item for item in publication.get("solar_analyses", [])
-        if publication.get("publication_schema_version") == "objective-comparison-publication-1.2"
-        and isinstance(item, dict)
-        and str(item.get("geometry_id")) == geometry_id
-        and (geometry_revision is None or item.get("geometry_revision") == geometry_revision)
-    ]
+    archived_solar_analyses = []
+    solar_seen: set[tuple[str, str]] = set()
+    for reference in solar_references:
+        provenance = reference["provenance"]
+        solar_publication_id = str(UUID(str(provenance["publicationId"])))
+        solar_row = publication_rows.get(solar_publication_id)
+        if solar_row is None:
+            raise HTTPException(status_code=409, detail="A solar publication referenced by this Issue is unavailable.")
+        solar_publication = solar_row["publication_payload"]
+        if isinstance(solar_publication, str):
+            solar_publication = json.loads(solar_publication)
+        # The immutable JSON payload omits its table key.  The publication GET
+        # contract adds that key from the row, so restore it before validating
+        # the DSS-persisted reference against the exact document.
+        solar_publication["id"] = solar_publication_id
+        snapshot = _validate_issue_solar_publication(reference, source, geometry_id, solar_publication)
+        key = (solar_publication_id, snapshot["snapshot_id"])
+        if key not in solar_seen:
+            solar_seen.add(key)
+            archived_solar_analyses.append(snapshot)
     return {
         "issue": context.get("issue"),
         "alternative": {

@@ -18,8 +18,77 @@ ISSUE_ID = "b" * 24
 ACTOR_ID = "a" * 24
 ALTERNATIVE_ID = "c" * 24
 PUBLICATION_ID = "8ad75f52-3949-464d-99c9-3c2e9db4010a"
+SOLAR_PUBLICATION_IDS = [
+    "8ad75f52-3949-464d-99c9-3c2e9db4010b",
+    "8ad75f52-3949-464d-99c9-3c2e9db4010c",
+]
+SOLAR_SNAPSHOT_IDS = [
+    "8ad75f52-3949-464d-99c9-3c2e9db4010d",
+    "8ad75f52-3949-464d-99c9-3c2e9db4010e",
+]
 GEOMETRY_ID = "68df24b6-9783-4ae1-a644-ef4c1596da70"
+PROJECT_ID = "78df24b6-9783-4ae1-a644-ef4c1596da70"
 UNLINKED_GEOMETRY_ID = "309545f0-4127-45ed-9cde-8fb464a4e158"
+
+
+def solar_publication(publication_id: str, snapshot_id: str, criterion_id: str, product_id: str,
+                      source_name: str, value: float) -> tuple[dict, dict]:
+    geometry_fingerprint = "a" * 64
+    solar_fingerprint = "b" * 64
+    execution_fingerprint = "c" * 64
+    content_fingerprint = "d" * 64
+    compatibility_fingerprint = "e" * 64
+    preparation_fingerprint = "f" * 64
+    provenance = {
+        "kind": "solar_analysis_snapshot", "publicationId": publication_id, "snapshotId": snapshot_id,
+        "criterionId": criterion_id, "productId": product_id, "projectId": PROJECT_ID,
+        "geometryRevision": 7, "geometryFingerprintFormat": "sha256-postgis-ewkb-v1",
+        "geometryFingerprint": geometry_fingerprint,
+        "solarGeometryFingerprintFormat": "sha256-solar-canonical-geojson-binary64-v1",
+        "solarGeometryFingerprint": solar_fingerprint,
+        "executionFingerprint": execution_fingerprint, "contentFingerprint": content_fingerprint,
+        "compatibilitySha256": compatibility_fingerprint, "preparationFingerprint": preparation_fingerprint,
+        "source": source_name, "plane": "horizontal", "period": "2014-2024", "unit": "kWh/m²/year",
+        "algorithmVersion": "1.0.2", "resultSchemaVersion": "1.0", "persistenceSchemaVersion": "1.0",
+    }
+    snapshot = {
+        "snapshot_id": snapshot_id, "criterion_id": criterion_id, "product_id": product_id,
+        "project_id": PROJECT_ID, "geometry_id": GEOMETRY_ID, "geometry_revision": 7,
+        "source": source_name, "plane": "horizontal", "period": "2014-2024", "unit": "kWh/m²/year",
+        "execution_fingerprint": execution_fingerprint, "content_fingerprint": content_fingerprint,
+        "algorithm_version": "1.0.2", "result_schema_version": "1.0", "persistence_schema_version": "1.0",
+        "geometry_identity": {
+            "postgis_ewkb_fingerprint_format": "sha256-postgis-ewkb-v1",
+            "postgis_ewkb_fingerprint": geometry_fingerprint,
+            "solar_geojson_fingerprint_format": "sha256-solar-canonical-geojson-binary64-v1",
+            "solar_geojson_fingerprint": solar_fingerprint,
+        },
+        "result": {"statistics": {"weighted_mean": value}},
+    }
+    publication = {
+        # Stored publication_payload omits the relational primary key.  The
+        # reader must bind the row's exact ID before validating provenance.
+        "publication_schema_version": "objective-comparison-publication-1.2",
+        "source": {"project_id": PROJECT_ID},
+        "preparation_identity": {"fingerprint": preparation_fingerprint},
+        "criteria": [{"id": criterion_id, "product_id": product_id}],
+        "comparison": {"alternatives": [{
+            "geometry_id": GEOMETRY_ID, "geometry_revision": 7, "geometry_fingerprint": geometry_fingerprint,
+            "geometry_snapshot": {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]},
+            "cells": [{
+                "criterion_id": criterion_id, "value": value, "evaluation_value": value,
+                "status": "available", "evaluation_eligible": True,
+                "provenance": {
+                    "source_kind": "solar_analysis_snapshot", "solar_snapshot_id": snapshot_id,
+                    "compatibility_sha256": compatibility_fingerprint,
+                    "solar_execution_fingerprint": execution_fingerprint,
+                    "solar_content_fingerprint": content_fingerprint,
+                },
+            }],
+        }]},
+        "solar_analyses": [snapshot],
+    }
+    return publication, provenance
 
 
 def issue_request() -> Request:
@@ -197,6 +266,82 @@ class DssIssueViewTests(IsolatedAsyncioTestCase):
         self.assertEqual(result["analysisSnapshots"][0]["result_payload"], archived_result)
         self.assertIn("gis.objective_comparison_publications", connection.statement)
         self.assertNotIn("gis.geometries", connection.statement)
+
+    async def test_resolves_exact_solar_snapshots_from_separate_append_publications(self) -> None:
+        frozen_geometry = {"type": "Polygon", "coordinates": [[[0, 0], [1, 0], [1, 1], [0, 0]]]}
+        source = {
+            "publicationId": PUBLICATION_ID, "geometryId": GEOMETRY_ID, "projectId": PROJECT_ID,
+            "geometryType": "Polygon", "geometryRevision": 7, "geometryFingerprint": "a" * 64,
+        }
+        issue_context = {
+            "issue": {"id": ISSUE_ID, "name": "Solar append history", "status": "finished"},
+            "alternatives": [{"id": ALTERNATIVE_ID, "name": "Frozen parcel", "source": source}],
+            "criteria": [],
+        }
+        solar_definitions = [
+            ("solar-irradiation-mean-pvgis6-era5-horizontal-2014-2024",
+             "pvgis6.annual_irradiation.era5.horizontal.2014-2024", "ERA5", 1600.0),
+            ("solar-irradiation-mean-pvgis6-sarah3-horizontal-2014-2024",
+             "pvgis6.annual_irradiation.sarah3.horizontal.2014-2024", "SARAH3", 1700.0),
+        ]
+        rows = [{
+            "id": PUBLICATION_ID, "created_at": "2026-01-01T00:00:00+00:00",
+            "publication_payload": {
+                "source": {"project_id": PROJECT_ID},
+                "comparison": {"alternatives": [{
+                    "geometry_id": GEOMETRY_ID, "geometry_type": "Polygon", "geometry_revision": 7,
+                    "geometry_fingerprint": "a" * 64, "geometry_snapshot": frozen_geometry,
+                }]},
+                "analyses": [], "solar_analyses": [{"snapshot_id": "unreferenced"}],
+            },
+        }]
+        expected_snapshots = []
+        for index, (criterion_id, product_id, source_name, value) in enumerate(solar_definitions):
+            publication, provenance = solar_publication(
+                SOLAR_PUBLICATION_IDS[index], SOLAR_SNAPSHOT_IDS[index], criterion_id, product_id,
+                source_name, value,
+            )
+            rows.append({
+                "id": SOLAR_PUBLICATION_IDS[index], "created_at": "2026-01-02T00:00:00+00:00",
+                "publication_payload": publication,
+            })
+            expected_snapshots.append(publication["solar_analyses"][0])
+            issue_context["criteria"].append({
+                "criterionId": criterion_id, "autoEvaluation": True,
+                "values": [{
+                    "alternativeId": ALTERNATIVE_ID, "geometryId": GEOMETRY_ID, "value": value,
+                    "status": "available", "unit": "kWh/m²/year", "provenance": provenance,
+                }],
+            })
+        connection = FakeConnection(rows)
+
+        @asynccontextmanager
+        async def fake_api_connection():
+            yield connection
+
+        with (
+            patch.object(dss_issue_view, "_authorized_issue_context", new=AsyncMock(return_value=issue_context)),
+            patch.object(dss_issue_view, "api_connection", new=fake_api_connection),
+        ):
+            result = await dss_issue_view.get_issue_alternative_details(ISSUE_ID, ALTERNATIVE_ID, issue_request())
+
+        self.assertEqual(result["solarAnalysisSnapshots"], expected_snapshots)
+        self.assertEqual({item["snapshot_id"] for item in result["solarAnalysisSnapshots"]}, set(SOLAR_SNAPSHOT_IDS))
+        self.assertEqual(set(connection.parameters[0]), {UUID(PUBLICATION_ID), *(UUID(item) for item in SOLAR_PUBLICATION_IDS)})
+        self.assertIn("ANY(%s::uuid[])", connection.statement)
+        self.assertNotIn("gis.geometries", connection.statement)
+
+        altered_value = dict(issue_context["criteria"][0]["values"][0])
+        altered_value["provenance"] = {**altered_value["provenance"], "geometryRevision": 8}
+        altered_criterion = {**issue_context["criteria"][0], "values": [altered_value]}
+        altered_context = {**issue_context, "criteria": [altered_criterion, issue_context["criteria"][1]]}
+        with (
+            patch.object(dss_issue_view, "_authorized_issue_context", new=AsyncMock(return_value=altered_context)),
+            patch.object(dss_issue_view, "api_connection", new=fake_api_connection),
+        ):
+            with self.assertRaises(HTTPException) as mismatch:
+                await dss_issue_view.get_issue_alternative_details(ISSUE_ID, ALTERNATIVE_ID, issue_request())
+        self.assertEqual(mismatch.exception.status_code, 409)
 
     def test_detects_mismatched_frozen_provenance(self) -> None:
         source = {"geometryRevision": 3, "geometryType": "Point"}
