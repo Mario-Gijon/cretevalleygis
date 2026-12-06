@@ -95,6 +95,13 @@ export type IssueSolarCompatibility = {
 
 export type IssueCoverage = {
   schema_version: "issue-preparation-preview-1.0.0";
+  preparation_format_version: "issue-preparation-sha256-v1";
+  preparation_fingerprint: string;
+  solar_publication_eligibility: {
+    state: "not_requested" | "eligible" | "blocked";
+    eligible: boolean;
+    reasons: Array<{ criterion_id?: string; geometry_id?: string; reason: string }>;
+  };
   catalog_version: string;
   solar_catalog_version: string | null;
   criteria: string[];
@@ -158,7 +165,7 @@ function parseCatalog(value: unknown): IssuePreparationCatalog {
     };
     if (item.category === "solar") {
       const solarFields = ["product_id", "provider", "provider_product", "provider_version", "dataset_release", "source", "variable", "plane", "period", "extraction_method", "recommended_optimization", "eligibility_policy_id"] as const;
-      if (item.publication_available || solarFields.some((key) => typeof item[key] !== "string")
+      if (item.publication_available !== true || solarFields.some((key) => typeof item[key] !== "string")
         || !item.geometry_types.every((entry) => entry === "Polygon" || entry === "MultiPolygon")
         || item.unit !== "kWh/m²/year" || item.period !== "2014-2024"
         || item.extraction_method !== "result.statistics.weighted_mean" || item.recommended_optimization !== "maximize") {
@@ -236,13 +243,21 @@ function parseSolarCell(cell: Record<string, unknown>, criterion: IssuePreparati
   return cell as unknown as IssueCoverageCell;
 }
 
-function parsePreview(
+export function parseIssuePreparationPreview(
   value: unknown, alternatives: DraftGeometry[], criteria: string[], catalog: IssuePreparationCatalog,
 ): IssueCoverage {
   if (!isRecord(value) || value.schema_version !== "issue-preparation-preview-1.0.0"
+    || value.preparation_format_version !== "issue-preparation-sha256-v1"
+    || typeof value.preparation_fingerprint !== "string" || !SHA_RE.test(value.preparation_fingerprint)
     || value.catalog_version !== catalog.catalog_version || !Array.isArray(value.criteria) || !Array.isArray(value.alternatives)
-    || !isRecord(value.compatibility)) fail("El preview de preparación GIS tiene un contrato inválido.");
+    || !isRecord(value.compatibility) || !isRecord(value.solar_publication_eligibility)) fail("El preview de preparación GIS tiene un contrato inválido.");
   const compatibilityValue = value.compatibility;
+  const solarEligibility = value.solar_publication_eligibility;
+  if (!(["not_requested", "eligible", "blocked"].includes(String(solarEligibility.state)))
+    || typeof solarEligibility.eligible !== "boolean" || !Array.isArray(solarEligibility.reasons)
+    || !solarEligibility.reasons.every((reason) => isRecord(reason) && typeof reason.reason === "string")) {
+    fail("La elegibilidad de publicación solar no es válida.");
+  }
   if (value.criteria.length !== criteria.length || value.criteria.some((id, index) => id !== criteria[index])) fail("El preview no corresponde a los criterios solicitados.");
   if (value.alternatives.length !== alternatives.length) fail("El preview no corresponde a las alternativas solicitadas.");
   const requested = new Map(alternatives.map((item) => [`${item.projectId}:${item.geometryId}`, item]));
@@ -311,10 +326,18 @@ function parsePreview(
     }
   }
   const hasSolar = solarCriteria.length > 0;
+  const solarEligibilityConsistent = !hasSolar
+    ? solarEligibility.state === "not_requested" && solarEligibility.eligible === true
+    : solarEligibility.state === "eligible" && solarEligibility.eligible === true && solarEligibility.reasons.length === 0
+      || solarEligibility.state === "blocked" && solarEligibility.eligible === false;
   if ((hasSolar && value.solar_catalog_version !== catalog.solar_catalog_version)
-    || (!hasSolar && value.solar_catalog_version !== null)) fail("La versión solar del preview no corresponde a la selección.");
+    || (!hasSolar && value.solar_catalog_version !== null)
+    || !solarEligibilityConsistent) fail("La versión solar del preview no corresponde a la selección.");
   return {
     schema_version: "issue-preparation-preview-1.0.0", catalog_version: value.catalog_version,
+    preparation_format_version: "issue-preparation-sha256-v1",
+    preparation_fingerprint: value.preparation_fingerprint,
+    solar_publication_eligibility: solarEligibility as IssueCoverage["solar_publication_eligibility"],
     solar_catalog_version: hasSolar ? value.solar_catalog_version as string : null,
     criteria: [...criteria], compatibility, alternatives: parsedAlternatives,
   };
@@ -345,5 +368,5 @@ export async function previewIssuePreparation(
         : "No se pudo consultar la cobertura de los criterios.";
     throw new Error(message);
   }
-  return parsePreview(result, alternatives, criteria, catalog);
+  return parseIssuePreparationPreview(result, alternatives, criteria, catalog);
 }

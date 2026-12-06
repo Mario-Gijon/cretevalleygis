@@ -16,11 +16,14 @@ from urllib.parse import parse_qs, unquote, urlsplit
 def main() -> None:
     token = os.environ.get("API_TEST_SERVICE_TOKEN", "")
     user_id = os.environ.get("API_TEST_USER_ID", "a" * 24)
+    foreign_user_id = os.environ.get("API_TEST_FOREIGN_USER_ID", "d" * 24)
     session_id = os.environ.get("API_TEST_SESSION_ID", "c" * 24)
     auth_version = os.environ.get("API_TEST_AUTH_VERSION", "0")
     port = int(os.environ.get("API_TEST_DSS_PORT", "7202"))
-    if len(token) < 24 or not re.fullmatch(r"[a-f0-9]{24}", user_id) or not re.fullmatch(r"[a-f0-9]{24}", session_id):
-        raise SystemExit("Use test-only service token, 24-character user ID, and session ID environment values.")
+    allowed_user_ids = {user_id, foreign_user_id}
+    if (len(token) < 24 or any(not re.fullmatch(r"[a-f0-9]{24}", value) for value in allowed_user_ids)
+        or not re.fullmatch(r"[a-f0-9]{24}", session_id)):
+        raise SystemExit("Use test-only service token, two 24-character user IDs, and a 24-character session ID.")
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
@@ -29,17 +32,19 @@ def main() -> None:
                 return
             parsed = urlsplit(self.path)
             parts = [unquote(part) for part in parsed.path.split("/") if part]
-            if parts == ["api", "auth", "gis", "users", user_id]:
-                self._respond(200, {"success": True, "data": {"userId": user_id, "role": "user"}})
+            if len(parts) == 5 and parts[:4] == ["api", "auth", "gis", "users"] and parts[4] in allowed_user_ids:
+                self._respond(200, {"success": True, "data": {"userId": parts[4], "role": "user"}})
                 return
             query = parse_qs(parsed.query)
             if (
-                parts == ["api", "auth", "gis", "sessions", session_id]
-                and query.get("userId") == [user_id]
+                len(parts) == 5 and parts[:4] == ["api", "auth", "gis", "sessions"]
+                and parts[4] == session_id
+                and query.get("userId") in [[value] for value in allowed_user_ids]
                 and query.get("authVersion") == [auth_version]
             ):
+                session_user_id = query["userId"][0]
                 self._respond(200, {"success": True, "data": {
-                    "userId": user_id,
+                    "userId": session_user_id,
                     "sessionId": session_id,
                     "authVersion": int(auth_version),
                     "role": "user",

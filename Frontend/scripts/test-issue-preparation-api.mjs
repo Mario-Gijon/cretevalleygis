@@ -5,8 +5,14 @@ import { getIssuePreparationCatalog, previewIssuePreparation } from "../src/lib/
 const projectId = "a0000000-0000-0000-0000-000000000001";
 const geometryId = "b0000000-0000-0000-0000-000000000002";
 const geometryId2 = "c0000000-0000-0000-0000-000000000003";
-const solarId = "solar-test-0";
-const productId = "pvgis-test-product-0";
+const solarIds = [
+  "solar-irradiation-mean-pvgis6-era5-horizontal-2014-2024",
+  "solar-irradiation-mean-pvgis6-era5-optimal-2014-2024",
+  "solar-irradiation-mean-pvgis6-sarah3-horizontal-2014-2024",
+  "solar-irradiation-mean-pvgis6-sarah3-optimal-2014-2024",
+];
+const solarId = solarIds[0];
+const productId = "pvgis6.annual_irradiation.era5.horizontal.2014-2024";
 
 function catalogResponse() {
   return {
@@ -21,10 +27,13 @@ function catalogResponse() {
     criteria: [
       { id: "geometry-area-ha", name: "Superficie", description: "Área", category: "geometry", unit: "ha", dependencies: [], method: "geometry", definition_version: "1.0.0", geometry_types: ["Polygon", "MultiPolygon"], preview_available: true, publication_available: true },
       ...Array.from({ length: 4 }, (_, index) => ({
-        id: `solar-test-${index}`, name: `Irradiación ${index}`, description: "Media anual", category: "solar", unit: "kWh/m²/year", dependencies: [],
+        id: solarIds[index], name: `Irradiación ${index}`, description: "Media anual", category: "solar", unit: "kWh/m²/year", dependencies: [],
         method: "solar-method", definition_version: "1.0.0", geometry_types: ["Polygon", "MultiPolygon"], preview_available: true,
-        publication_available: false, product_id: `pvgis-test-product-${index}`, provider: "PVGIS", provider_product: "PVGIS 6",
-        provider_version: "6", dataset_release: "release", source: "SARAH3", variable: "irradiation", plane: "horizontal",
+        publication_available: true, product_id: [productId,
+          "pvgis6.annual_irradiation.era5.optimal_surface_tilt.2014-2024",
+          "pvgis6.annual_irradiation.sarah3.horizontal.2014-2024",
+          "pvgis6.annual_irradiation.sarah3.optimal_surface_tilt.2014-2024"][index], provider: "PVGIS", provider_product: "PVGIS 6",
+        provider_version: "6", dataset_release: "release", source: index < 2 ? "ERA5" : "SARAH3", variable: "irradiation", plane: index % 2 === 0 ? "horizontal" : "optimal_surface_tilt",
         period: "2014-2024", extraction_method: "result.statistics.weighted_mean", recommended_optimization: "maximize",
         eligibility_policy_id: "solar-objective-eligibility-1.0",
       })),
@@ -56,6 +65,10 @@ function solarCell({ status = "partial_data", reference = 1767.864013671875, eva
 function previewResponse(cell) {
   return {
     schema_version: "issue-preparation-preview-1.0.0", catalog_version: "objective-criteria-1.0.0",
+    preparation_format_version: "issue-preparation-sha256-v1", preparation_fingerprint: "f".repeat(64),
+    solar_publication_eligibility: cell.evaluation_eligible
+      ? { state: "eligible", eligible: true, reasons: [] }
+      : { state: "blocked", eligible: false, reasons: [{ reason: "solar_cell_not_eligible" }] },
     solar_catalog_version: "solar-objective-criteria-1.0.0", criteria: [solarId],
     compatibility: { [solarId]: {
       state: "compatible", reason: "alternative_not_individually_eligible", evaluation_eligible: false,
@@ -83,7 +96,7 @@ test("catalog and solar preview validate while preserving partial reference valu
     const cell = coverage.alternatives[0].cells[0];
     assert.equal(requests, 2);
     assert.equal(catalog.criteria.filter((criterion) => criterion.category === "solar").length, 4);
-    assert.equal(catalog.criteria.find((criterion) => criterion.id === solarId).publication_available, false);
+    assert.equal(catalog.criteria.find((criterion) => criterion.id === solarId).publication_available, true);
     assert.equal(cell.reference_value, 1767.864013671875);
     assert.equal(cell.value, 1767.864013671875);
     assert.equal(cell.evaluation_value, null);

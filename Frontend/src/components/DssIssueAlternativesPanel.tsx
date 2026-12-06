@@ -39,6 +39,22 @@ type AlternativeDetails = {
     result_payload?: DetailRecord;
     provenance?: DetailRecord;
   }>;
+  solarAnalysisSnapshots?: Array<{
+    snapshot_id: string;
+    criterion_id: string;
+    product_id: string;
+    source: string;
+    plane: string;
+    period: string;
+    unit: string;
+    grid_resolution_degrees?: number | null;
+    algorithm_version: string;
+    data_status: string;
+    calculated_at: string | null;
+    saved_at: string | null;
+    result: DetailRecord;
+    geometry_identity?: DetailRecord;
+  }>;
 };
 type ModelState = { status: "preparing"; stage: string } | { status: "error"; message: string } | { status: "ready"; analysisId: string; origin: "published_analysis" | "current_visualization" };
 const COLORS = ["#134f8a", "#d97706", "#008c86", "#7c3aed", "#c2415b", "#475569", "#65a30d", "#0369a1"];
@@ -373,7 +389,8 @@ export function DssIssueAlternativesPanel(props: Props) {
                 <div><dt>Fuente geométrica</dt><dd>{alternatives.find((item) => item.id === detailState.alternativeId)?.sourceName ?? "Snapshot del Issue"}</dd></div>
               </dl>
             </section>
-            {detailState.data.analysisSnapshots.length === 0 && <p className="dss-issue-panel__empty">Sin análisis zonal archivado</p>}
+            {detailState.data.analysisSnapshots.length === 0 && !(detailState.data.solarAnalysisSnapshots?.length)
+              && <p className="dss-issue-panel__empty">Sin análisis zonal archivado</p>}
             {detailState.data.analysisSnapshots.map((analysis) => {
               const result = record(analysis.result_payload);
               const provenance = record(analysis.provenance);
@@ -398,6 +415,34 @@ export function DssIssueAlternativesPanel(props: Props) {
                   {Object.entries(PROVENANCE_LABELS).filter(([key]) => provenance[key] !== undefined && provenance[key] !== null).map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{typeof provenance[key] === "object" ? JSON.stringify(provenance[key]) : String(provenance[key])}</dd></div>)}
                   <div><dt>Estado de datos</dt><dd>{analysis.data_status ?? "—"}</dd></div>
                 </dl></details>}
+              </section>;
+            })}
+            {(detailState.data.solarAnalysisSnapshots ?? []).map((analysis) => {
+              const statistics = record(analysis.result.statistics);
+              const coverage = record(analysis.result.coverage);
+              const quality = record(analysis.result.quality);
+              const representativeness = record(analysis.result.representativeness);
+              const singleCell = representativeness?.state === "single_cell";
+              const plane = analysis.plane === "optimal_surface_tilt" ? "inclinación óptima del producto" : "horizontal";
+              return <section className="dss-alternative-analysis dss-alternative-analysis--solar" key={analysis.snapshot_id}>
+                <header><strong>Irradiación solar histórica</strong><span>Resultado publicado · solo lectura</span></header>
+                <p className="dss-alternative-analysis__meta">PVGIS 6 · {analysis.source} · plano {plane} · {analysis.period} · {formatDate(analysis.calculated_at)}</p>
+                <dl className="dss-alternative-detail-grid dss-alternative-detail-grid--compact">
+                  <div><dt>Media anual ponderada</dt><dd>{formatNumber(statistics?.weighted_mean, "kWh/m²/año")}</dd></div>
+                  <div><dt>Cobertura válida</dt><dd>{formatNumber(coverage?.valid_surface_percent, "%")}</dd></div>
+                  <div><dt>Celdas válidas</dt><dd>{formatNumber(quality?.valid_cell_count)}</dd></div>
+                  <div><dt>Representatividad</dt><dd>{singleCell ? "Una celda nativa · advertencia" : representativeness?.state === "multiple_cells" ? "Varias celdas" : "No disponible"}</dd></div>
+                  <div><dt>Estado</dt><dd>{analysis.data_status === "available" ? "Completo" : String(analysis.data_status || "No disponible")}</dd></div>
+                </dl>
+                <p className="dss-alternative-analysis__meta">Este resultado pertenece al snapshot inmutable de la publicación. La cartografía solar actual del mapa puede mostrar otra versión del producto.</p>
+                {Array.isArray(analysis.result.warnings) && analysis.result.warnings.length > 0
+                  && <ul className="dss-alternative-warnings">{analysis.result.warnings.map((warning, index) => <li key={index}>{String(warning)}</li>)}</ul>}
+                <details className="dss-alternative-provenance"><summary>Procedencia solar</summary><dl className="dss-alternative-detail-grid dss-alternative-detail-grid--compact">
+                  <div><dt>Producto</dt><dd>{analysis.product_id}</dd></div>
+                  <div><dt>Unidad original</dt><dd>{analysis.unit}</dd></div>
+                  <div><dt>Versión del algoritmo</dt><dd>{analysis.algorithm_version}</dd></div>
+                  <div><dt>Guardado</dt><dd>{formatDate(analysis.saved_at)}</dd></div>
+                </dl></details>
               </section>;
             })}
               </>;

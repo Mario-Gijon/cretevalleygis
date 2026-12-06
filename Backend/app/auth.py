@@ -62,7 +62,10 @@ def _service_route_is_allowed(request: Request) -> bool:
     method = request.method.upper()
     path = request.url.path
     return (method == "GET" and GIS_PUBLICATION_PATH_RE.fullmatch(path) is not None) or (
-        method == "POST" and path == "/api/issue-preparation/publications"
+        method == "POST" and path in {
+            "/api/issue-preparation/preview",
+            "/api/issue-preparation/publications",
+        }
     )
 
 

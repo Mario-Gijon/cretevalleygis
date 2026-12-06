@@ -274,6 +274,10 @@ class SharedDssAuthTests(unittest.IsolatedAsyncioTestCase):
                 request_for("/api/issue-preparation/publications", headers, method="POST"), downstream
             )
             self.assertEqual(allowed.status_code, 200)
+            preview = await shared_auth_middleware(
+                request_for("/api/issue-preparation/preview", headers, method="POST"), downstream
+            )
+            self.assertEqual(preview.status_code, 200)
             publication = await shared_auth_middleware(
                 request_for(
                     "/api/objective-comparison-publications/c7a39d4d-0f09-4e87-aac2-a67a1fd84625",

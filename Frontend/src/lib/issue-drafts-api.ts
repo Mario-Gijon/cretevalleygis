@@ -1,4 +1,5 @@
 import { protectedFetch } from "../auth/protectedFetch.ts";
+import { parseIssuePreparationPreview, type IssueCoverage, type IssuePreparationCatalog } from "./issue-preparation-api.ts";
 
 export type DraftGeometry = {
   projectId: string;
@@ -18,6 +19,7 @@ export type SharedIssueDraft = {
   gis: DraftSelection;
   hasGeneratedSelection: boolean;
   generatedSelectionCurrent: boolean;
+  preparationReviewed?: boolean;
 };
 
 export class IssueDraftApiError extends Error {
@@ -72,6 +74,26 @@ export function generateSharedIssueDraft(
     body: JSON.stringify({ version: draft.version, mode }),
     signal,
   });
+}
+
+export async function reviewSharedIssuePreparation(
+  draft: SharedIssueDraft, catalog: IssuePreparationCatalog, signal?: AbortSignal,
+): Promise<{ draft: SharedIssueDraft; coverage: IssueCoverage }> {
+  const result = await draftRequest<{ draft: SharedIssueDraft; preview: unknown }>(
+    `${encodeURIComponent(draft.id)}/preparation/review`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ version: draft.version }),
+      signal,
+    },
+  );
+  const coverage = parseIssuePreparationPreview(
+    result.preview,
+    result.draft.gis.alternatives ?? [],
+    result.draft.gis.criteria ?? [],
+    catalog,
+  );
+  return { draft: result.draft, coverage };
 }
 
 export function discardSharedIssueDraft(draft: SharedIssueDraft, signal?: AbortSignal): Promise<null> {

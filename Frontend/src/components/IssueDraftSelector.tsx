@@ -8,7 +8,7 @@ import {
 import { Button } from "@/components/ui/button";
 import {
   discardSharedIssueDraft, generateSharedIssueDraft, getActiveIssueDraft, getSharedIssueDraft, IssueDraftApiError, saveSharedIssueSelection,
-  startSharedIssueDraft, type DraftGeometry, type DraftSelection, type SharedIssueDraft,
+  reviewSharedIssuePreparation, startSharedIssueDraft, type DraftGeometry, type DraftSelection, type SharedIssueDraft,
 } from "@/lib/issue-drafts-api";
 import { asDraftGeometry, draftGeometryKey, toggleDraftGeometry } from "@/lib/issue-selection";
 import {
@@ -106,6 +106,7 @@ export function IssueDraftSelector({
   const abort = useRef<AbortController | null>(null);
   const remote = useRef<SharedIssueDraft | null>(null);
   const pending = useRef<{ selection: DraftSelection; operationId: string } | null>(null);
+  const previewIdentity = useRef("");
   const writing = useRef(false);
   const [draft, setDraft] = useState<SharedIssueDraft | null>(null);
   const [selection, setSelection] = useState<DraftSelection>({ step: 0, alternatives: [], criteria: [] });
@@ -118,16 +119,16 @@ export function IssueDraftSelector({
   const [confirmReplacement, setConfirmReplacement] = useState(false);
   const [generateMode, setGenerateMode] = useState<"append" | "replace">("append");
   const [catalog, setCatalog] = useState<IssuePreparationCatalog | null>(null);
-  const [ephemeralSolarCriteria, setEphemeralSolarCriteria] = useState<string[]>([]);
   const [coverage, setCoverage] = useState<IssueCoverage | null>(null);
   const [coverageError, setCoverageError] = useState("");
   const [coverageRetry, setCoverageRetry] = useState(0);
+  const [exactReviewing, setExactReviewing] = useState(false);
   const alternatives = selection.alternatives ?? [];
   const alternativesKey = JSON.stringify(alternatives);
-  const selectedCriteria = [...new Set([...(selection.criteria ?? []), ...ephemeralSolarCriteria])];
+  const selectedCriteria = selection.criteria ?? [];
   const usableCriteria = new Set(catalog?.criteria.filter((criterion) => supportsSelection(criterion, alternatives)).map((item) => item.id));
   const incompatibleCriteria = selectedCriteria.filter((id) => !usableCriteria.has(id));
-  const solarSelected = selectedCriteria.some((id) => isSolarIssueCriterion(catalog?.criteria.find((criterion) => criterion.id === id)));
+  const solarSelected = selectedCriteria.some((id) => id.startsWith("solar-irradiation-mean-pvgis6-"));
   const solarCriterionIds = new Set(catalog?.criteria.filter(isSolarIssueCriterion).map(({ id }) => id) ?? []);
   const persistedSolarSelected = (draft?.gis.criteria ?? []).some((id) => solarCriterionIds.has(id));
   const selected = new Set(alternatives.map(draftGeometryKey));
@@ -146,7 +147,6 @@ export function IssueDraftSelector({
       pending.current = null;
       remote.current = current;
       setDraft(current);
-      setEphemeralSolarCriteria([]);
       setSelection(current?.gis ?? { step: 0, alternatives: [], criteria: [] });
       setProblems(await inspectSelection(current?.gis.alternatives ?? [], signal));
     } catch (reason) {
@@ -168,34 +168,44 @@ export function IssueDraftSelector({
     if (!showCoverage || problems.length) return;
     const controller = new AbortController();
     const references = JSON.parse(alternativesKey) as DraftGeometry[];
+    const identity = JSON.stringify({ draftId: draft?.id ?? null, draftVersion: draft?.version ?? null, alternatives, criteria: step === 2 ? selectedCriteria : [], step });
+    previewIdentity.current = identity;
     setCoverage(null);
     setCoverageError("");
+    setExactReviewing(step === 2);
     void (async () => {
       try {
         const data = await getIssuePreparationCatalog(controller.signal);
-        if (!controller.signal.aborted) setCatalog(data);
+        if (controller.signal.aborted || previewIdentity.current !== identity) return;
+        setCatalog(data);
         if (!references.length) return;
-        const matrix = await previewIssuePreparation(references, data.criteria.map(({ id }) => id), data, controller.signal);
-        if (!controller.signal.aborted) setCoverage(matrix);
+        if (step === 2) {
+          if (!draft) return;
+          const reviewed = await reviewSharedIssuePreparation(draft, data, controller.signal);
+          if (controller.signal.aborted || previewIdentity.current !== identity) return;
+          remote.current = reviewed.draft;
+          setDraft(reviewed.draft);
+          setCoverage(reviewed.coverage);
+        } else {
+          const matrix = await previewIssuePreparation(references, data.criteria.map(({ id }) => id), data, controller.signal);
+          if (!controller.signal.aborted && previewIdentity.current === identity) setCoverage(matrix);
+        }
       } catch (reason) {
-        if (!controller.signal.aborted) setCoverageError(reason instanceof Error ? reason.message : "No se pudieron consultar los criterios.");
+        if (!controller.signal.aborted && previewIdentity.current === identity) setCoverageError(reason instanceof Error ? reason.message : "No se pudieron consultar los criterios.");
+      } finally {
+        if (!controller.signal.aborted && previewIdentity.current === identity) setExactReviewing(false);
       }
     })();
-    return () => controller.abort();
-  }, [alternativesKey, showCoverage, problems.length, coverageRetry, draftId]);
+    return () => {
+      controller.abort();
+      if (previewIdentity.current === identity) setExactReviewing(false);
+    };
+  }, [alternativesKey, showCoverage, problems.length, coverageRetry, draftId, draft?.id, draft?.version, step, JSON.stringify(selectedCriteria)]);
 
-  const save = async (next: DraftSelection, solarCriteriaOverride?: string[], criteriaSelectionChanged = false) => {
+  const save = async (next: DraftSelection) => {
     if (writing.current || conflict || !abort.current) return false;
     const { signal } = abort.current;
-    const solarForLocalState = solarCriteriaOverride ?? ephemeralSolarCriteria;
-    const solarIds = new Set(catalog?.criteria.filter(isSolarIssueCriterion).map(({ id }) => id) ?? []);
-    const persistedSelection = {
-      ...next,
-      criteria: [
-        ...(next.criteria ?? []).filter((id) => !solarIds.has(id)),
-        ...(!criteriaSelectionChanged ? (remote.current?.gis.criteria ?? []).filter((id) => solarIds.has(id)) : []),
-      ],
-    };
+    const persistedSelection = { ...next, criteria: [...(next.criteria ?? [])] };
     writing.current = true;
     setBusy(true);
     setError("");
@@ -214,8 +224,7 @@ export function IssueDraftSelector({
       remote.current = updated;
       if (!signal.aborted) {
         setDraft(updated);
-        setEphemeralSolarCriteria(solarForLocalState);
-        setSelection({ ...updated.gis, criteria: [...(updated.gis.criteria ?? []), ...solarForLocalState] });
+        setSelection(updated.gis);
       }
       return true;
     } catch (reason) {
@@ -276,7 +285,6 @@ export function IssueDraftSelector({
       if (signal.aborted) return;
       remote.current = null;
       setDraft(null);
-      setEphemeralSolarCriteria([]);
       setSelection({ step: 0, alternatives: [], criteria: [] });
       setProblems([]);
       setConfirmReplacement(false);
@@ -294,8 +302,8 @@ export function IssueDraftSelector({
 
   const generate = async () => {
     if (!draft || writing.current || !abort.current) return;
-    if (solarSelected) {
-      setError("Retira los criterios solares para generar el borrador en DSS; la publicación solar se habilitará en una fase posterior.");
+    if (solarSelected && (!draft.preparationReviewed || coverage?.solar_publication_eligibility.eligible !== true)) {
+      setError("Actualiza y confirma un preview solar exacto, completo y compatible antes de generar la selección.");
       return;
     }
     if (draft.generatedSelectionCurrent) {
@@ -327,7 +335,7 @@ export function IssueDraftSelector({
   };
 
   const savePending = Boolean(pending.current);
-  const editBlocked = busy || loading || savePending;
+  const editBlocked = busy || loading || savePending || exactReviewing;
   return <dialog ref={dialog} className="project-manager-dialog issue-selector" aria-labelledby="issue-selector-title"
     closedby="none" onCancel={(event) => { event.preventDefault(); close(); }}
     onClose={(event) => { if (pending.current) event.currentTarget.showModal(); else onClose(); }}>
@@ -375,13 +383,12 @@ export function IssueDraftSelector({
           <AlertTriangle size={16} /> Criterios incompatibles con la selección actual.
           <Button size="small" variant="ghost" disabled={editBlocked} onClick={() => {
             const remaining = selectedCriteria.filter((id) => usableCriteria.has(id));
-            void save({ ...selection, criteria: remaining.filter((id) => !solarCriterionIds.has(id)) },
-              remaining.filter((id) => solarCriterionIds.has(id)), true);
+            void save({ ...selection, criteria: remaining });
           }}>Quitar incompatibles</Button>
         </div>}
         {loading || projectStatus.loading ? <p role="status">Cargando…</p> : step === 2 ? <>
           {catalog && <Button variant="ghost" size="small" disabled={editBlocked || !alternatives.length}
-            onClick={() => setCoverageRetry((value) => value + 1)}>Actualizar preview guardado</Button>}
+            onClick={() => setCoverageRetry((value) => value + 1)}>{exactReviewing ? "Revisando preview exacto…" : "Actualizar preview exacto"}</Button>}
           <ol className="issue-selector-summary">
             {alternatives.map((item) => <li key={draftGeometryKey(item)}>{item.name} <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"}</small></li>)}
           </ol>
@@ -393,12 +400,7 @@ export function IssueDraftSelector({
             <label><input type="radio" name="issue-merge" checked={generateMode === "replace"} onChange={() => setGenerateMode("replace")} disabled={editBlocked} /> Reemplazar selección GIS</label>
           </fieldset>}
         </> : step === 1 ? (catalog ? <IssueCriteriaStep catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria} disabled={editBlocked}
-          onSelect={(criteria) => {
-            const solarIds = new Set(catalog.criteria.filter(isSolarIssueCriterion).map(({ id }) => id));
-            const solar = criteria.filter((id) => solarIds.has(id));
-            const traditional = criteria.filter((id) => !solarIds.has(id));
-            void save({ ...selection, criteria: traditional }, solar, true);
-          }} /> : !coverageError && <p role="status">Cargando criterios…</p>) : <>
+          onSelect={(criteria) => { void save({ ...selection, criteria }); }} /> : !coverageError && <p role="status">Cargando criterios…</p>) : <>
           <input type="search" aria-label="Buscar proyectos o geometrías" placeholder="Buscar proyectos o geometrías…" value={query} onChange={(event) => setQuery(event.target.value)} />
           {projects.length === 0 && !projectStatus.error && <p>No hay proyectos disponibles.</p>}
           <div className="issue-selector-tree">
@@ -417,9 +419,14 @@ export function IssueDraftSelector({
         {step === 2 ? <>
           <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 1 }); }}>Atrás</Button>
           <Button size="small" disabled={editBlocked || conflict || problems.length > 0 || !alternatives.length
-            || incompatibleCriteria.length > 0 || solarSelected || (selectedCriteria.length > 0 && !coverage) || !draft}
+            || incompatibleCriteria.length > 0 || (selectedCriteria.length > 0 && !coverage)
+            || (solarSelected && (!draft?.preparationReviewed || coverage?.solar_publication_eligibility.eligible !== true)) || !draft}
             onClick={() => { void generate(); }}>{busy ? "Generando…" : draft?.generatedSelectionCurrent ? "Abrir borrador en DSS" : "Generar y abrir DSS"}</Button>
-          {solarSelected && <small className="issue-solar-blocked">Retira los criterios solares en el paso anterior para continuar con DSS.</small>}
+          {solarSelected && <small className="issue-solar-blocked">{coverage?.solar_publication_eligibility.eligible === true && draft?.preparationReviewed
+            ? "El preview exacto está revisado para esta versión del borrador."
+            : coverage?.solar_publication_eligibility.eligible === false
+              ? "La cobertura o compatibilidad solar no permite publicar esta selección."
+              : "Se debe revisar el preview exacto de esta selección antes de publicar."}</small>}
         </> : step === 1 ? <>
           <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 0 }); }}>Atrás</Button>
           <Button size="small" disabled={editBlocked || !catalog || problems.length > 0 || incompatibleCriteria.length > 0}

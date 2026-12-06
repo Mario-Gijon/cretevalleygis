@@ -79,7 +79,7 @@ export function IssueCriteriaStep({
         {solarCategory && <div className="issue-solar-intro">
           <strong>PVGIS 6 · 2014–2024</strong>
           <span>kWh/m²/año · recomendación: maximizar</span>
-          <small>Los indicadores solares pueden estar correlacionados. Se previsualizan con snapshots guardados y todavía no se publican en DSS.</small>
+          <small>Los indicadores usan snapshots guardados de PVGIS. Pueden estar correlacionados; la selección se guarda en el borrador y la publicación exige cobertura completa y compatibilidad global.</small>
         </div>}
         <label className="issue-selector-row">
           <input type="checkbox" checked={allSelected} disabled={disabled || compatible.length === 0} onChange={() => {
@@ -126,8 +126,8 @@ export function IssueCriteriaSummary({
   return <div>
     {solarSelected.length > 0 && <div className="project-manager-message issue-solar-preview-notice" role="status">
       {persistedSolarSelected
-        ? "El borrador DSS ya contiene criterios solares. La generación está bloqueada; retíralos explícitamente en el paso Criterios para continuar."
-        : "Los criterios solares se conservan solo durante esta sesión de preparación en GIS. No se guardan en el borrador DSS y bloquean la generación hasta retirarlos."}
+        ? "Los criterios solares forman parte del borrador DSS. Solo se publicarán después de revisar el preview exacto de esta versión."
+        : "Los criterios solares seleccionados se guardan en el borrador DSS y requieren revisión exacta antes de publicarse."}
     </div>}
     <ul className="issue-selector-summary" aria-label="Cobertura de criterios">
       {criteria.map((criterion) => <li key={criterion.id}>{criterion.name} · {criterion.unit}

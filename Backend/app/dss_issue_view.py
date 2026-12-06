@@ -117,6 +117,13 @@ async def _published_alternative(issue_id: str, alternative_id: str, request: Re
         and str(item.get("geometry_id")) == geometry_id
         and (geometry_revision is None or item.get("geometry_revision") == geometry_revision)
     ]
+    archived_solar_analyses = [
+        item for item in publication.get("solar_analyses", [])
+        if publication.get("publication_schema_version") == "objective-comparison-publication-1.2"
+        and isinstance(item, dict)
+        and str(item.get("geometry_id")) == geometry_id
+        and (geometry_revision is None or item.get("geometry_revision") == geometry_revision)
+    ]
     return {
         "issue": context.get("issue"),
         "alternative": {
@@ -133,6 +140,8 @@ async def _published_alternative(issue_id: str, alternative_id: str, request: Re
         "publicationCreatedAt": row["created_at"].isoformat() if hasattr(row["created_at"], "isoformat") else row["created_at"],
         "sourceName": published.get("name"),
         "analysisSnapshots": archived_analyses,
+        "solarAnalysisSnapshots": archived_solar_analyses,
+        "publicationSchemaVersion": publication.get("publication_schema_version"),
     }
 
 
