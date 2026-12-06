@@ -595,8 +595,16 @@ def _publication_freshness(document: dict[str, Any], geometry_rows: dict[UUID, d
 def publication_document(
     document: dict[str, Any], source: dict[str, Any], geometry_rows: dict[UUID, dict[str, Any]],
     analyses: list[dict[str, Any]],
+    *,
+    solar_analyses: list[dict[str, Any]] | None = None,
+    solar_compatibility: dict[str, Any] | None = None,
+    preparation_identity: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     cells = [cell for alternative in document["alternatives"] for cell in alternative["cells"]]
+    solar_cells = [
+        cell for cell in cells
+        if (cell.get("provenance") or {}).get("source_kind") == "solar_analysis_snapshot"
+    ]
     null_value_count = sum(cell.get("value") is None for cell in cells)
     partial_value_count = sum(cell.get("status") == "partial_data" for cell in cells)
     completeness = {
@@ -611,8 +619,11 @@ def publication_document(
         "partial": any(cell.get("value") is None or cell.get("status") != "available" for cell in cells)
         or any(item["availability"] != "available" for item in analyses),
     }
-    return {
-        "publication_schema_version": "objective-comparison-publication-1.1",
+    result = {
+        "publication_schema_version": (
+            "objective-comparison-publication-1.2" if solar_cells
+            else "objective-comparison-publication-1.1"
+        ),
         "source": source,
         "criteria": _publication_criteria(document),
         "comparison": document,
@@ -620,6 +631,27 @@ def publication_document(
         "freshness_at_publication": _publication_freshness(document, geometry_rows, analyses),
         "completeness": completeness,
     }
+    if solar_cells:
+        snapshots = solar_analyses or []
+        completeness.update({
+            # analysis_count remains the count of topographic jobs in analyses.
+            "solar_cell_count": len(solar_cells),
+            "solar_snapshot_count": len(snapshots),
+            "solar_evaluation_eligible_count": sum(
+                cell.get("evaluation_eligible") is True and cell.get("evaluation_value") is not None
+                for cell in solar_cells
+            ),
+            "solar_single_cell_warning_count": sum(
+                ((cell.get("quality") or {}).get("representativeness") or {}).get("state") == "single_cell"
+                for cell in solar_cells
+            ),
+        })
+        result.update({
+            "solar_analyses": snapshots,
+            "solar_compatibility": solar_compatibility or {},
+            "preparation_identity": preparation_identity,
+        })
+    return result
 
 
 def _publication_summary(row: dict[str, Any]) -> dict[str, Any]:

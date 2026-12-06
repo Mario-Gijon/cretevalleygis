@@ -1658,3 +1658,111 @@ La comprobación visual autenticada se hizo el 6 de diciembre sobre el borrador 
 ### Preparación de 04C.5C
 
 04C.5C deberá congelar el snapshot solar y su `solar_content_fingerprint` al publicar; volver a validar la firma global de compatibilidad sin consultar el último snapshot de forma silenciosa; extender `gisPublicationClient.js` y `resolveGisIssueSources.js` para producto, algoritmo, elegibilidad y procedencia solar; y probar `issueDrafts/generate.js` frente a versiones incompatibles y ediciones/eliminaciones de geometrías. También deberá conservar publicaciones históricas y permitir la lectura de valores congelados. Hasta completar y revisar ese trabajo, no se publicarán ni finalizarán Issues solares.
+
+## 04C.5C.1 — Publicaciones solares inmutables (backend GIS; DSS aún no consume v1.2)
+
+### Contrato de preparación
+
+Se amplía exclusivamente `/api/issue-preparation/preview` y la publicación de selecciones de drafts. No cambia `/api/objective-comparisons`, el catálogo objetivo general ni la generación DSS. El preview conserva el orden recibido y añade `preparation_format_version: "issue-preparation-sha256-v1"`, `preparation_fingerprint` y `solar_publication_eligibility` (`not_requested`, `eligible` o `blocked`, con motivos). Una consulta de solo criterios tradicionales también devuelve el formato y fingerprint versionados.
+
+El fingerprint es `SHA-256(canonical_json_bytes(identity))`. La canonicalización usa JSON UTF-8, claves ordenadas, separadores compactos y `allow_nan=false`. La identidad vincula el ID del actor autenticado; alternativas ordenadas con proyecto/geometría, `version` recibido, `geometry_revision`, SHA-256 de EWKB PostGIS (`sha256-postgis-ewkb-v1`) y, para polígonos, SHA-256 de GeoJSON coordenada-binary64 solar (`sha256-solar-canonical-geojson-binary64-v1`); criterios ordenados y campos científicos de sus definiciones/versiones; versiones de catálogo; política solar; firmas/estado de elegibilidad global; y por celda solar, UUID exacto, producto, revisión, fingerprint de ejecución/formato, fingerprint de contenido/formato, valor de referencia, valor evaluable, elegibilidad individual/global y estado. Los valores y procedencia tradicionales se enlazan mediante el SHA-256 de su matriz canónica ordenada (`traditional_reviewed_cells_identity`).
+
+No se incluyen nombres traducidos, campos de presentación ni valores redondeados. No se crean timestamps por la petición; los `calculated_at`/`saved_at` históricos que ya son parte de la procedencia tradicional se mantienen en la celda revisada. El fingerprint identifica contenido revisado; no autentica al cliente ni concede acceso. GIS vuelve a validar actor, proyectos, geometrías, snapshots y selección antes de aceptar la publicación.
+
+La interfaz habitual sigue teniendo `publication_available: false` para los cuatro productos solares. El preview sigue siendo solo lectura y no escribe snapshots. Para publicación futura, DSS debe solicitar un preview exacto con sus alternativas y criterios finales, conservar el fingerprint junto a la revisión del draft y enviarlo al servicio GIS. IDs, estadísticas, valores y procedencia suministrados por el cliente no forman parte del contrato de publicación.
+
+### Publicación solar y conflicto
+
+`POST /api/issue-preparation/publications` conserva `draftId`, `draftVersion`, `alternatives` y `criteria`; acepta `preparationFingerprint` solo como SHA-256 minúsculo de 64 hexadecimales. Es obligatorio si hay cualquier criterio solar y no hace falta para selecciones tradicionales. El modelo estricto prohíbe campos extra: una petición no puede introducir `solar_snapshot_id`, `statistics`, valores ni procedencia. Solo se permite el origen de autenticación `dss_service` con su token interno y actor. No se añade ruta pública.
+
+Dentro de una transacción, GIS bloquea proyecto y geometrías seleccionadas con el mecanismo existente, recalcula las celdas tradicionales y resuelve una sola vez todos los criterios solares sobre todas las alternativas de todos los proyectos. La fila `geometry_solar_analyses` es append-only para el rol de aplicación (`SELECT`/`INSERT`, sin `UPDATE`/`DELETE`); por ello el resolvedor no necesita privilegios de bloqueo de filas que exigirían permisos de escritura adicionales. Lee los UUID elegidos en una sola sentencia y el archivador vuelve a leer exclusivamente esos UUID, nunca el “último” análisis. GIS canonicaliza la misma identidad que el preview y compara con `preparationFingerprint` antes de comprobar que cada criterio seleccionado sea completamente evaluable. Cambio desde el preview: HTTP 409 `preparation_changed`, sin escritura; geometría con `version` desactualizada: HTTP 412; criterio solar parcial, sin datos, ausente, incompatible o no evaluable: HTTP 422 `solar_criteria_not_publishable` con criterio/geometría/motivos.
+
+El punto de consistencia es la sentencia del resolvedor dentro de la transacción, después del bloqueo de geometrías. Si un nuevo snapshot se confirma antes de esa sentencia, el resolvedor lo elige y el fingerprint anterior entra en conflicto. Si se guarda después, la publicación mantiene el UUID ya resuelto: no bloquea la inserción de cálculos, no vuelve a elegir “el último” durante el archivado y no afirma que el snapshot siga siendo el más reciente tras el commit. El archivador consulta por esos UUID concretos, comprueba proyecto/geometría/revisión/producto y fingerprints, recalcula el fingerprint de GeoJSON congelado y verifica igualdad exacta entre `cell.value`, `cell.evaluation_value` y `result.statistics.weighted_mean`.
+
+La compatibilidad se evalúa globalmente antes de separar documentos por proyecto. Cada documento conserva la misma identidad conjunta, firmas globales por criterio y la lista ordenada de celdas solares revisadas; no se crea publicación parcial si una alternativa de cualquier proyecto falla. Algoritmos 1.0.1 y 1.0.2 siguen resolviéndose individualmente; una mezcla no produce firma global compatible.
+
+### Documento congelado y recuperación
+
+Las publicaciones tradicionales siguen en `objective-comparison-publication-1.1` y sus IDs UUIDv5 conservan exactamente la identidad previa. Si hay criterios solares, la misma fila JSONB usa `objective-comparison-publication-1.2`, con `solar_analyses`, `solar_compatibility` y `preparation_identity`. El `comparison` mixto usa `issue-preparation-comparison-1.0`; cada celda solar contiene `product_id`, unidad, `value` autorizado, `reference_value` informativo, `evaluation_value`, política, versión, elegibilidad, firma global y `provenance.source_kind: "solar_analysis_snapshot"`.
+
+`solar_analyses` conserva el UUID original, proyecto/geometría/revisión, producto, fuente/edición/plano/periodo/unidad/resolución, esquema/algoritmo, hashes de ejecución/contenido, `calculated_at`/`saved_at` originales y el resultado JSONB completo. Ese resultado mantiene estadísticas binarias sin redondeo, cobertura, calidad, representatividad, avisos, identidad/hash del GeoTIFF y manifiesto, licencia y atribución. No copia rutas privadas ni bytes de raster. `geometry_snapshot_reference` enlaza inequívocamente con la geometría GeoJSON congelada en `comparison.alternatives`; archiva por separado ambos formatos de hash y nunca los compara directamente. Se evita duplicar la geometría completa dentro de cada snapshot.
+
+En `completeness`, `analysis_count` y sus contadores siguen significando únicamente trabajos topográficos de `analyses`. Los documentos 1.2 añaden `solar_cell_count`, `solar_snapshot_count`, `solar_evaluation_eligible_count` y `solar_single_cell_warning_count`; `cell_count` incluye todas las celdas. La cobertura, representatividad y advertencias permanecen dentro de la celda y resultado solares. Un resultado `single_cell` es publicable si satisface la política y conserva su aviso; `partial_data` y `no_data` no se convierten en valores de evaluación.
+
+Las publicaciones se insertan en la tabla existente, todas dentro de la misma transacción; se verifican tamaños para todos los documentos antes del primer `INSERT`. Se conservan 200 alternativas, 100 criterios, 20.000 celdas, 512 KiB por geometría, 2 MiB de geometrías seleccionadas, 6 MiB por publicación/respuesta y máximo combinado de 8 MiB menos margen. No se trunca información. No hay migración nueva. El documento es autónomo para lectura: modificar o borrar la geometría elimina sus snapshots de trabajo por la FK existente, pero no cambia la publicación JSONB; el endpoint de lectura no consulta geometría actual, fila solar, producto PVGIS ni raster.
+
+La identidad de publicaciones tradicionales sigue calculándose con el payload heredado sin el nuevo campo nulo. Para solar, `preparationFingerprint` entra en la identidad determinista. Reintentar el mismo `draftId`/versión y fingerprint devuelve los mismos documentos antes de volver a leer geometrías. Un mismo draft/versión con otra preparación o conjunto de proyectos da 409; una respuesta perdida no crea documentos duplicados. Si falta una parte del conjunto multiproyecto, se informa conflicto. Lectura histórica mantiene autorización por propietario y el servicio sigue verificando su token y actor; no se usan fingerprints como credenciales.
+
+Fragmento de una publicación 1.2 capturada en la integración HTTP/PostGIS desechable con productos PVGIS instalados. Incluye una alternativa de Jaén dentro de una selección de dos proyectos, cuatro criterios solares y uno tradicional. Se muestran los valores y hashes reales de esa ejecución; la base temporal se elimina al terminar QA y no se crea un Issue DSS.
+
+```json
+{
+  "publication_schema_version": "objective-comparison-publication-1.2",
+  "preparation_identity": {
+    "format_version": "issue-preparation-sha256-v1",
+    "fingerprint": "7771f7f307b11939d32977c32b9f1407a7bba0f4db114b3c4e6856be131f7d50"
+  },
+  "solar_compatibility": {
+    "solar-irradiation-mean-pvgis6-sarah3-horizontal-2014-2024": {
+      "state": "compatible",
+      "evaluation_eligible": true,
+      "alternative_count": 2,
+      "snapshot_count": 2,
+      "compatibility_sha256": "bcf86ea2caf2df8aaa1ae629e5ada0a6cc62209714874b9ed30136d235edf019"
+    }
+  },
+  "comparison": {
+    "alternatives": [{
+      "geometry_revision": 1,
+      "cells": [{
+        "criterion_id": "solar-irradiation-mean-pvgis6-sarah3-horizontal-2014-2024",
+        "product_id": "pvgis6.annual_irradiation.sarah3.horizontal.2014-2024",
+        "unit": "kWh/m²/year",
+        "value": 1892.6124267578125,
+        "reference_value": 1892.6124267578125,
+        "evaluation_value": 1892.6124267578125,
+        "evaluation_eligible": true,
+        "provenance": {
+          "source_kind": "solar_analysis_snapshot",
+          "solar_snapshot_id": "4f877d90-448b-4bad-8180-acf5a9873960",
+          "solar_geometry_fingerprint_format": "sha256-solar-canonical-geojson-binary64-v1",
+          "solar_geometry_fingerprint": "cff0bc1dc9e2cd7e33f5f24cc6c7f471d6e512b51f014121efd59611dad1c65f",
+          "solar_execution_fingerprint": "0bf58087a3a354d57738aa6fd0c502553e4524e640889334e92142cfa8c92e61",
+          "solar_content_fingerprint": "dc705c5b278f4fe730c4a6be9fb8ed4c8d94010b9e8a17a631dbe35764549c7b"
+        }
+      }]
+    }]
+  },
+  "solar_analyses": [{
+    "snapshot_id": "4f877d90-448b-4bad-8180-acf5a9873960",
+    "geometry_revision": 1,
+    "product_id": "pvgis6.annual_irradiation.sarah3.horizontal.2014-2024",
+    "algorithm_version": "1.0.2",
+    "geometry_identity": {
+      "postgis_ewkb_fingerprint_format": "sha256-postgis-ewkb-v1",
+      "postgis_ewkb_fingerprint": "fc5d5350ca5a440a4e9724bfef55c2f586f1a3a420f2af4c1151d9c35840c66c",
+      "solar_geojson_fingerprint_format": "sha256-solar-canonical-geojson-binary64-v1",
+      "solar_geojson_fingerprint": "cff0bc1dc9e2cd7e33f5f24cc6c7f471d6e512b51f014121efd59611dad1c65f"
+    },
+    "result": {"statistics": {"weighted_mean": 1892.6124267578125}}
+  }]
+}
+```
+
+La prueba comprueba que la celda, el UUID de procedencia y el snapshot archivado corresponden entre sí y que `value == evaluation_value == result.statistics.weighted_mean`. Las dos publicaciones del conjunto multiproyecto comparten el fingerprint de preparación y la firma global; cada una conserva la alternativa de su proyecto y su propio snapshot.
+
+### Pruebas, mediciones y estado de 04C.5C.2
+
+En el contenedor GIS desechable, **74/74 pruebas unitarias** aprobaron en `test_issue_preparation.py`, `test_solar_objective_criteria.py`, `test_solar_zonal_fingerprints.py`, `test_solar_analysis_persistence_races.py`, `test_solar_catalog.py` y `test_shared_auth.py`. La integración `test_solar_objective_criteria_postgres.py` aprobó **3/3** en PostgreSQL 18/PostGIS 3.7 desechable: selección global entre proyectos, cuatro productos PVGIS reales, elegibilidad parcial/sin datos/ausente/single-cell, reintento idempotente, conflicto al cambiar el snapshot, archivado del UUID exacto ante una inserción concurrente, edición/eliminación geométrica, lectura histórica/autorización y compatibilidad tradicional 1.1 con la identidad UUIDv5 heredada.
+
+El preview de dos alternativas y cinco criterios tardó **46,5 ms** en una ejecución y **110,3 ms** en otra. No es una prueba de carga. Las publicaciones 1.2 multiproyecto con cinco celdas (cuatro solares y una geométrica) ocuparon **78.325 y 80.854 bytes** cada una en la canonicalización JSON usada por el límite HTTP (**159.179 bytes** combinados), frente al máximo combinado de 8 MiB. En PostgreSQL, el almacenamiento JSONB comprimido fue 33.834 y 34.653 bytes.
+
+Se omitieron las suites tradicionales `test_objective_comparison_api_integration.py` y `test_projects_api_integration.py`: una ejecutó una ruta que inició sondeos de análisis topográfico; el contenedor intentó escribir en el directorio raster montado deliberadamente en solo lectura y fue detenido. Ese runner terminó con código 137 y no se cuenta como aprobado. No se repitió porque analiza topografía ajena al contrato solar. La regresión directa de publicación tradicional 1.1 e identidad UUIDv5 sí pasó dentro de la integración PostgreSQL. No se ejecutaron suites frontend ni DSS; no cambió código de esos productos.
+
+Todo QA corrió contra API y PostGIS temporales; los productos PVGIS se montaron en solo lectura. No se aplicaron migraciones, no se escribieron bases, geometrías, snapshots o publicaciones habituales y no se generó ningún Issue DSS. No se reconstruyó ni reinició el backend/frontend habitual.
+
+**Límites:** DSS todavía reconoce y genera con el contrato tradicional. `gisPublicationClient.js` no envía fingerprint ni valida publicación 1.2; `resolveGisIssueSources.js` considera `status/value` y puede buscar una publicación alternativa; `issueDrafts/generate.js` valida definiciones y geometrías tradicionales, no el conjunto solar combinado. La interfaz mantiene criterios solares efímeros y bloquea generar. No se inició 04C.5C.2.
+
+Para 04C.5C.2: (1) guardar selección exacta y fingerprint junto a `IssueDraft.version`; invalidarlo en cualquier cambio de alternativas/criterios/draft y pedir preview exacto en la revisión final; (2) enviar el fingerprint con el `draftId`/versión, tratar 409 actualizando y revisando valores explícitamente y reintentar solo el mismo payload; (3) validar publicación 1.2, `preparation_identity`, firmas conjuntas, UUID/fingerprints y `cell.value == result.statistics.weighted_mean`; exigir `evaluation_eligible === true` y consumir solo `evaluation_value`; (4) en append y replace comprobar compatibilidad en el conjunto final de publicaciones retenidas y nuevas, no solo en el grupo nuevo; nunca sustituir una publicación anterior por otra que casualmente tenga una celda disponible; (5) mantener alternativas manuales sin valores GIS fabricados ni completar estados pendientes; conservar el modo manual de los modelos incompatibles, sin tocar Decision Plugins ni TOPSIS; (6) ampliar «Ver en GIS» para leer `solar_analyses.result` congelado, distinguiendo ese resultado de la cartografía actual.
+
+Este hito no habilita publicación desde la experiencia habitual, no modifica DSS, no reinicia ni reconstruye servicios, no toca migraciones/datos habituales y no fusiona a `main`. Esperar la revisión externa antes de iniciar 04C.5C.2.

@@ -1,8 +1,8 @@
 """Internal solar objective criteria resolved from immutable solar snapshots.
 
-This module deliberately does not register solar criteria in the public
-objective-criteria catalogue. Issue preparation and publication do not yet
-freeze solar values or their compatibility identities.
+Solar definitions remain outside the general objective-comparison catalogue.
+Issue preparation can preview and freeze them under its separate, versioned
+publication contract.
 """
 
 from __future__ import annotations

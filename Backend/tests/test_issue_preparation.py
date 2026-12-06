@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, patch
-from uuid import UUID
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 from fastapi import FastAPI, HTTPException
 
@@ -146,6 +146,7 @@ class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
 
     def test_publication_idempotency_is_bound_to_owner_and_draft_version(self):
         from app.issue_preparation import IssuePublicationSelection, publication_identity
+        from app.objective_comparisons import _fingerprint
 
         point = geometry(PROJECT_A, 1, POINT)
         request = IssuePublicationSelection.model_validate({
@@ -155,11 +156,20 @@ class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
             "criteria": [],
         })
         owner = Principal("owner", "service", "dss_service")
+        legacy_payload = request.model_dump(mode="json", by_alias=True)
+        legacy_payload.pop("preparationFingerprint", None)
+        legacy_fingerprint = _fingerprint({"owner": owner.user_id, "request": legacy_payload})
+        self.assertEqual(publication_identity(owner, request), {
+            PROJECT_A: uuid5(
+                NAMESPACE_URL,
+                f"cretevalley:issue-preparation:{legacy_fingerprint}:{PROJECT_A}",
+            ),
+        })
         self.assertEqual(publication_identity(owner, request), publication_identity(owner, request))
         self.assertNotEqual(publication_identity(owner, request), publication_identity(Principal("other", "service"), request))
         self.assertNotEqual(publication_identity(owner, request), publication_identity(owner, request.model_copy(update={"draft_version": 3})))
 
-    def test_solar_criteria_are_preview_only_in_the_contracts(self):
+    def test_solar_criteria_remain_ui_preview_only_but_have_fingerprinted_publication_contract(self):
         from app.issue_preparation import IssuePublicationSelection
         from app.solar_objective_criteria import SOLAR_OBJECTIVE_CRITERIA
 
@@ -175,6 +185,17 @@ class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
             IssuePublicationSelection.model_validate({
                 **selection_data, "draftId": PROJECT_B, "draftVersion": 1,
             })
+        published = IssuePublicationSelection.model_validate({
+            **selection_data, "draftId": PROJECT_B, "draftVersion": 1,
+            "preparationFingerprint": "a" * 64,
+        })
+        self.assertEqual(published.preparation_fingerprint, "a" * 64)
+        with self.assertRaises(ValueError):
+            IssuePublicationSelection.model_validate({
+                **selection_data, "draftId": PROJECT_B, "draftVersion": 1,
+                "preparationFingerprint": "not-a-sha256",
+                "statistics": {"weighted_mean": 12.0},
+            })
 
         catalog = _preparation_catalog()
         solar = [item for item in catalog["criteria"] if item["category"] == "solar"]
@@ -182,6 +203,107 @@ class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(all(item["preview_available"] and not item["publication_available"] for item in solar))
         self.assertTrue(all(item["dependencies"] == [] for item in solar))
         self.assertNotIn("solar", {item["id"] for item in __import__("app.objective_criteria", fromlist=["catalog_response"]).catalog_response()["categories"]})
+
+    def test_preparation_fingerprint_is_deterministic_and_selection_exact(self):
+        from app.issue_preparation import _preparation_fingerprint, _preparation_fingerprint_payload
+        from app.solar_objective_criteria import SOLAR_OBJECTIVE_CRITERIA
+
+        solar_id = SOLAR_OBJECTIVE_CRITERIA[0].id
+        traditional_id = "geometry-area-ha"
+        references = [
+            {"projectId": PROJECT_A, "geometryId": UUID(int=1), "version": "a" * 64},
+            {"projectId": PROJECT_B, "geometryId": UUID(int=2), "version": "b" * 64},
+        ]
+        selected = IssuePreviewSelection.model_validate({
+            "alternatives": references, "criteria": [traditional_id, solar_id],
+        })
+        comparisons = {
+            PROJECT_A: {"alternatives": [{
+                "geometry_id": str(UUID(int=1)), "geometry_revision": 3,
+                "geometry_fingerprint": "c" * 64, "cells": [{
+                    "criterion_id": traditional_id, "unit": "ha", "status": "available", "value": 0.0,
+                    "quality": None, "provenance": {"geometry_revision": 3},
+                }],
+            }]},
+            PROJECT_B: {"alternatives": [{
+                "geometry_id": str(UUID(int=2)), "geometry_revision": 5,
+                "geometry_fingerprint": "d" * 64, "cells": [{
+                    "criterion_id": traditional_id, "unit": "ha", "status": "available", "value": 2.0,
+                    "quality": None, "provenance": {"geometry_revision": 5},
+                }],
+            }]},
+        }
+
+        def solar_alt(geometry_id, revision, value, snapshot):
+            return {"geometry_id": str(geometry_id), "geometry_revision": revision, "solar_geometry_fingerprint": "e" * 64, "cells": [{
+                "criterion_id": solar_id, "definition_version": "1.0.0",
+                "eligibility_policy_id": "solar-objective-eligibility-1.0", "reference_value": value,
+                "evaluation_value": value, "evaluation_eligible": True, "status": "available", "data_status": "available",
+                "individual_eligibility": {"state": "eligible", "reason": None},
+                "compatibility": {"state": "compatible", "sha256": "f" * 64},
+                "provenance": {"solar_snapshot_id": str(snapshot), "geometry_revision": revision,
+                    "solar_geometry_fingerprint": "e" * 64, "solar_geometry_fingerprint_format": "sha256-solar-canonical-geojson-binary64-v1",
+                    "solar_execution_fingerprint_format": "solar-execution-v1", "solar_execution_fingerprint": "1" * 64,
+                    "solar_content_fingerprint_format": "solar-persistence-content-v1", "solar_content_fingerprint": "2" * 64},
+            }]}
+
+        resolved = {"alternatives": [
+            solar_alt(UUID(int=1), 3, 0.0, UUID(int=11)),
+            solar_alt(UUID(int=2), 5, 14.25, UUID(int=12)),
+        ], "compatibility": {solar_id: {
+            "state": "compatible", "reason": None, "evaluation_eligible": True,
+            "compatibility_sha256": "f" * 64, "alternative_count": 2, "snapshot_count": 2,
+        }}}
+        actor = Principal("owner", "user")
+        identity = _preparation_fingerprint_payload(actor, selected, comparisons, resolved)
+        fingerprint = _preparation_fingerprint(identity)
+        self.assertEqual(fingerprint, _preparation_fingerprint(_preparation_fingerprint_payload(actor, selected, comparisons, resolved)))
+
+        reordered = IssuePreviewSelection.model_validate({
+            "alternatives": list(reversed(references)), "criteria": [traditional_id, solar_id],
+        })
+        reordered_fp = _preparation_fingerprint(_preparation_fingerprint_payload(actor, reordered, comparisons, resolved))
+        self.assertNotEqual(fingerprint, reordered_fp)
+        changed_criteria = IssuePreviewSelection.model_validate({
+            "alternatives": references, "criteria": [solar_id, traditional_id],
+        })
+        changed_fp = _preparation_fingerprint(_preparation_fingerprint_payload(actor, changed_criteria, comparisons, resolved))
+        self.assertNotEqual(fingerprint, changed_fp)
+
+    def test_published_solar_value_uses_evaluation_value_including_zero(self):
+        from app.issue_preparation import _published_solar_cell
+        from app.objective_comparisons import publication_document
+
+        published = _published_solar_cell({
+            "criterion_id": "solar-criterion", "definition_version": "1.0.0",
+            "eligibility_policy_id": "solar-objective-eligibility-1.0", "unit": "kWh/m²/year",
+            "value": 1875.5, "reference_value": 1875.5, "evaluation_value": 0.0,
+            "evaluation_eligible": True, "status": "available", "data_status": "available",
+            "individual_eligibility": {"state": "eligible"}, "compatibility": {"state": "compatible"},
+            "quality": None, "provenance": {"solar_snapshot_id": "sample"},
+        })
+        self.assertEqual(published["value"], 0.0)
+        self.assertEqual(published["evaluation_value"], 0.0)
+        self.assertEqual(published["reference_value"], 1875.5)
+        self.assertEqual(published["provenance"]["source_kind"], "solar_analysis_snapshot")
+
+        comparison = {
+            "schema_version": "issue-preparation-comparison-1.0",
+            "selection": {"alternatives": [{"geometry_id": str(UUID(int=8)), "geometry_revision": 1}], "criteria": ["solar-criterion"]},
+            "criteria": [{"id": "solar-criterion", "definition_version": "1.0.0"}],
+            "alternatives": [{"geometry_id": str(UUID(int=8)), "geometry_revision": 1,
+                "cells": [published]}],
+        }
+        document = publication_document(
+            comparison, {"project_id": str(PROJECT_A)}, {UUID(int=8): {"geometry_revision": 1}}, [],
+            solar_analyses=[{"snapshot_id": "sample"}],
+            solar_compatibility={"solar-criterion": {"state": "compatible"}},
+            preparation_identity={"fingerprint": "a" * 64},
+        )
+        self.assertEqual(document["publication_schema_version"], "objective-comparison-publication-1.2")
+        self.assertEqual(document["completeness"]["analysis_count"], 0)
+        self.assertEqual(document["completeness"]["solar_snapshot_count"], 1)
+        self.assertEqual(document["completeness"]["solar_evaluation_eligible_count"], 1)
 
     def test_missing_solar_snapshot_keeps_catalog_product_identity(self):
         from app.issue_preparation import _compact_solar_cell

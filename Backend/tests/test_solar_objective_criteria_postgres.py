@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import os
 import time
@@ -18,7 +19,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -27,12 +28,19 @@ from psycopg.rows import dict_row
 
 from http_fixture_session import fixture_headers
 from app.auth import Principal
+from app.objective_comparisons import canonical_json_bytes
 from app.solar_analysis_persistence import _analysis_values
 from app.solar_objective_criteria import (
     SOLAR_OBJECTIVE_CRITERIA_BY_ID,
     SolarObjectiveAlternative,
     resolve_solar_objective_criteria,
 )
+from app.issue_preparation import (
+    IssuePublicationSelection,
+    _publication_solar_snapshots,
+    prepare_issue_comparisons,
+)
+from app.solar_objective_criteria import SolarObjectiveAlternative
 from app.solar_zonal_fingerprints import geometry_fingerprint, solar_execution_fingerprint
 from solar_products import PRODUCTS
 
@@ -145,6 +153,92 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(saved["result"], result)
         return saved
 
+    def insert_newer_available_snapshot(self, geometry: dict, product_id: str, original: dict) -> str:
+        synthetic_result = copy.deepcopy(original["result"])
+        original_mean = synthetic_result["statistics"]["weighted_mean"]
+        changed_mean = original_mean + 1.0
+        synthetic_result["statistics"].update({
+            "weighted_mean": changed_mean,
+            "minimum": changed_mean,
+            "maximum": changed_mean,
+            "population_weighted_variance": 0.0,
+            "population_weighted_standard_deviation": 0.0,
+        })
+        execution_fp = solar_execution_fingerprint(geometry["geometry"], product_id, synthetic_result)
+        geometry_fp = geometry_fingerprint(geometry["geometry"])
+        calculated_at = datetime.now(timezone.utc) + timedelta(seconds=3)
+
+        async def insert() -> str:
+            async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as connection:
+                async with connection.transaction():
+                    await connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+                    values = _analysis_values(
+                        geometry_row={
+                            "geometry_id": UUID(geometry["id"]),
+                            "geometry_revision": geometry["geometry_revision"],
+                            "name": geometry["name"],
+                        },
+                        geometry=geometry["geometry"],
+                        product_id=product_id,
+                        result=synthetic_result,
+                        geometry_fp=geometry_fp,
+                        execution_fp=execution_fp,
+                        calculated_at=calculated_at,
+                    )
+                    cursor = await connection.execute(
+                        "INSERT INTO gis.geometry_solar_analyses "
+                        "(geometry_id, geometry_revision, area_name_snapshot, geometry_crs, geometry_snapshot, geometry_fingerprint, "
+                        "product_id, source, plane, period, unit, grid_resolution_degrees, persistence_schema_version, "
+                        "result_schema_version, algorithm_version, data_status, result_payload, execution_fingerprint_format, "
+                        "execution_fingerprint, content_fingerprint, calculated_at) "
+                        "VALUES (%(geometry_id)s, %(geometry_revision)s, %(area_name_snapshot)s, %(geometry_crs)s, %(geometry_snapshot)s, "
+                        "%(geometry_fingerprint)s, %(product_id)s, %(source)s, %(plane)s, %(period)s, %(unit)s, "
+                        "%(grid_resolution_degrees)s, %(persistence_schema_version)s, %(result_schema_version)s, "
+                        "%(algorithm_version)s, %(data_status)s, %(result_payload)s, %(execution_fingerprint_format)s, "
+                        "%(execution_fingerprint)s, %(content_fingerprint)s, %(calculated_at)s) RETURNING id",
+                        values,
+                    )
+                    return str((await cursor.fetchone())["id"])
+
+        return asyncio.run(insert())
+
+    def archive_exact_snapshot_while_newer_is_inserted(
+        self, project: dict, geometry: dict, criterion: str, original: dict,
+    ) -> str:
+        selection = IssuePublicationSelection.model_validate({
+            "draftId": str(uuid4()), "draftVersion": 1,
+            "alternatives": [{
+                "projectId": project["id"], "geometryId": geometry["id"], "version": geometry["version"],
+            }],
+            "criteria": [criterion], "preparationFingerprint": "a" * 64,
+        })
+
+        async def run() -> str:
+            async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as publication_connection:
+                async with publication_connection.transaction():
+                    comparisons = await prepare_issue_comparisons(
+                        publication_connection, Principal(OWNER_ID, "user"),
+                        selection.model_copy(update={"criteria": []}), lock=True,
+                    )
+                    resolved = await resolve_solar_objective_criteria(
+                        publication_connection, Principal(OWNER_ID, "user"),
+                        [SolarObjectiveAlternative(UUID(project["id"]), UUID(geometry["id"]), geometry["geometry_revision"])],
+                        [criterion],
+                    )
+                    # The next snapshot commits after resolution but before the
+                    # publication archiver reads its exact UUID.
+                    newer_id = await asyncio.to_thread(
+                        self.insert_newer_available_snapshot, geometry,
+                        SOLAR_OBJECTIVE_CRITERIA_BY_ID[criterion].product_id, original,
+                    )
+                    archived = await _publication_solar_snapshots(
+                        publication_connection, selection, comparisons, resolved,
+                    )
+                    self.assertNotEqual(newer_id, archived[0]["snapshot_id"])
+                    return archived[0]["snapshot_id"]
+
+        return asyncio.run(run())
+
     def resolve(self, selections: list[tuple[dict, dict]], product_criterion: str) -> dict:
         alternatives = [
             SolarObjectiveAlternative(UUID(project["id"]), UUID(geometry["id"]), geometry["geometry_revision"])
@@ -164,6 +258,56 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
 
         return asyncio.run(run())
 
+    def test_traditional_issue_publication_keeps_legacy_identity_and_document(self) -> None:
+        geometry = self.create_geometry(
+            self.project_a,
+            rectangle(24.72, 35.18, 24.735, 35.195),
+            "Traditional publication compatibility",
+        )
+        request = {
+            "draftId": str(uuid4()),
+            "draftVersion": 1,
+            "alternatives": [{
+                "projectId": self.project_a["id"],
+                "geometryId": geometry["id"],
+                "version": geometry["version"],
+            }],
+            "criteria": ["geometry-area-ha"],
+        }
+        legacy_model = IssuePublicationSelection.model_validate(request)
+        legacy_payload = legacy_model.model_dump(mode="json", by_alias=True)
+        legacy_payload.pop("preparationFingerprint", None)
+        identity = hashlib.sha256(
+            canonical_json_bytes({"owner": OWNER_ID, "request": legacy_payload})
+        ).hexdigest()
+        expected_id = uuid5(
+            NAMESPACE_URL,
+            f"cretevalley:issue-preparation:{identity}:{self.project_a['id']}",
+        )
+        service_headers = {
+            "X-GIS-Service-Token": os.environ["GIS_SERVICE_TOKEN"],
+            "X-GIS-Actor-User": OWNER_ID,
+        }
+
+        status, _, first = http_request(
+            "POST", "/api/issue-preparation/publications", request, headers=service_headers,
+        )
+        self.assertEqual(status, 200, first)
+        self.assertEqual(first["publications"][0]["id"], str(expected_id))
+        read_status, _, document = http_request(
+            "GET", f"/api/objective-comparison-publications/{expected_id}",
+        )
+        self.assertEqual(read_status, 200, document)
+        self.assertEqual(document["publication_schema_version"], "objective-comparison-publication-1.1")
+        self.assertNotIn("solar_analyses", document)
+        self.assertNotIn("preparation_identity", document)
+
+        retry_status, _, retry = http_request(
+            "POST", "/api/issue-preparation/publications", request, headers=service_headers,
+        )
+        self.assertEqual(retry_status, 200, retry)
+        self.assertEqual(retry["publications"][0]["id"], str(expected_id))
+
     def test_persisted_products_partial_no_data_single_cell_and_global_projects(self) -> None:
         sarah = irradiation_product("SARAH3", "horizontal")
         era = irradiation_product("ERA5", "horizontal")
@@ -179,6 +323,18 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
 
         # A second product remains a distinct criterion and is explicitly selected.
         saved_era_a = self.calculate_and_save(self.project_a, a, era)
+        sarah_optimal = irradiation_product("SARAH3", "optimal_surface_tilt")
+        era_optimal = irradiation_product("ERA5", "optimal_surface_tilt")
+        saved_by_geometry_product = {
+            (self.project_a["id"], a["id"], sarah): saved_a,
+            (self.project_a["id"], a["id"], era): saved_era_a,
+            (self.project_b["id"], b["id"], sarah): saved_b,
+        }
+        for project, selected_geometry in ((self.project_a, a), (self.project_b, b)):
+            for product in (sarah, era, sarah_optimal, era_optimal):
+                key = (project["id"], selected_geometry["id"], product)
+                if key not in saved_by_geometry_product:
+                    saved_by_geometry_product[key] = self.calculate_and_save(project, selected_geometry, product)
         era_only = self.create_geometry(self.project_a, geometry_a, "Explicit ERA5 only")
         self.calculate_and_save(self.project_a, era_only, era)
         partial = self.create_geometry(self.project_a, rectangle(-65.05, 0.0, -64.95, 0.05), "Partial SARAH")
@@ -270,6 +426,9 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
         print(f"Issue preparation preview: 2 alternatives, 4 solar + 1 traditional criteria, {preview_elapsed_ms:.1f} ms")
         self.assertEqual(preview_status, 200, issue_preview)
         self.assertEqual(preview_headers.get("Cache-Control"), "no-store")
+        self.assertRegex(issue_preview["preparation_fingerprint"], r"^[0-9a-f]{64}$")
+        self.assertEqual(issue_preview["preparation_format_version"], "issue-preparation-sha256-v1")
+        self.assertTrue(issue_preview["solar_publication_eligibility"]["eligible"])
         self.assertEqual(issue_preview["criteria"], preview_request["criteria"])
         self.assertEqual(set(issue_preview["compatibility"]), set(preview_request["criteria"][:4]))
         self.assertEqual(issue_preview["compatibility"][sarah_criterion]["state"], "compatible")
@@ -282,6 +441,9 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
         self.assertTrue(first_solar["evaluation_eligible"])
         self.assertEqual(first_solar["evaluation_value"], first_solar["reference_value"])
         self.assertEqual([cell["criterion_id"] for cell in issue_by_id[a["id"]]["cells"]], preview_request["criteria"])
+        preview_status_repeat, _, repeated_preview = http_request("POST", "/api/issue-preparation/preview", preview_request)
+        self.assertEqual(preview_status_repeat, 200, repeated_preview)
+        self.assertEqual(repeated_preview["preparation_fingerprint"], issue_preview["preparation_fingerprint"])
 
         unanalysed = self.create_geometry(
             self.project_a, rectangle(24.63, 35.13, 24.64, 35.14), "No saved solar snapshot",
@@ -331,6 +493,177 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
         }, headers={"X-GIS-Service-Token": service_token, "X-GIS-Actor-User": OWNER_ID})
         self.assertEqual(publication_status, 422, publication_response)
         self.assertEqual(asyncio.run(current_write_counts()), counts_before, "preview and rejected solar publication must not write snapshots or publications")
+
+        service_headers = {
+            "X-GIS-Service-Token": service_token,
+            "X-GIS-Actor-User": OWNER_ID,
+        }
+        publication_request = {
+            **preview_request,
+            "draftId": str(uuid4()),
+            "draftVersion": 1,
+            "preparationFingerprint": issue_preview["preparation_fingerprint"],
+        }
+        publication_status, _, publication_response = http_request(
+            "POST", "/api/issue-preparation/publications", publication_request, headers=service_headers,
+        )
+        self.assertEqual(publication_status, 200, publication_response)
+        self.assertEqual(len(publication_response["publications"]), 2)
+        published_ids = [item["id"] for item in publication_response["publications"]]
+        self.assertEqual(len(set(published_ids)), 2)
+        self.assertEqual(asyncio.run(current_write_counts()), (counts_before[0], counts_before[1] + 2))
+
+        publication_documents = {}
+        for published_ref in publication_response["publications"]:
+            read_status, _, document = http_request(
+                "GET", f"/api/objective-comparison-publications/{published_ref['id']}"
+            )
+            self.assertEqual(read_status, 200, document)
+            self.assertEqual(document["publication_schema_version"], "objective-comparison-publication-1.2")
+            self.assertEqual(document["preparation_identity"]["fingerprint"], issue_preview["preparation_fingerprint"])
+            self.assertEqual(document["preparation_identity"]["selection"]["alternatives"].__len__(), 2)
+            self.assertEqual(set(document["solar_compatibility"]), set(preview_request["criteria"][:4]))
+            self.assertTrue(all(item["state"] == "compatible" for item in document["solar_compatibility"].values()))
+            self.assertEqual(document["completeness"]["analysis_count"], 0)
+            self.assertEqual(document["completeness"]["solar_cell_count"], 4)
+            self.assertEqual(document["completeness"]["solar_snapshot_count"], 4)
+            self.assertEqual(document["completeness"]["cell_count"], 5)
+            self.assertEqual(len(document["solar_analyses"]), 4)
+            geometry_doc = document["comparison"]["alternatives"][0]
+            cells = {cell["criterion_id"]: cell for cell in geometry_doc["cells"]}
+            snapshots = {item["criterion_id"]: item for item in document["solar_analyses"]}
+            for solar_criterion in preview_request["criteria"][:4]:
+                cell = cells[solar_criterion]
+                snapshot = snapshots[solar_criterion]
+                self.assertEqual(cell["value"], cell["evaluation_value"])
+                self.assertEqual(cell["provenance"]["solar_snapshot_id"], snapshot["snapshot_id"])
+                self.assertEqual(cell["value"], snapshot["result"]["statistics"]["weighted_mean"])
+                self.assertEqual(cell["unit"], "kWh/m²/year")
+                self.assertEqual(snapshot["geometry_revision"], geometry_doc["geometry_revision"])
+                self.assertEqual(snapshot["geometry_identity"]["postgis_ewkb_fingerprint_format"], "sha256-postgis-ewkb-v1")
+                self.assertEqual(snapshot["geometry_identity"]["solar_geojson_fingerprint_format"], "sha256-solar-canonical-geojson-binary64-v1")
+            publication_documents[published_ref["projectId"]] = document
+
+        retry_status, _, retry = http_request(
+            "POST", "/api/issue-preparation/publications", publication_request, headers=service_headers,
+        )
+        self.assertEqual(retry_status, 200, retry)
+        self.assertEqual([item["id"] for item in retry["publications"]], published_ids)
+        self.assertEqual(asyncio.run(current_write_counts()), (counts_before[0], counts_before[1] + 2))
+
+        # A new current snapshot saved after review changes the fingerprint. The
+        # publication archiver still reads the exact UUID resolved before it.
+        race_preview_request = {
+            "alternatives": preview_request["alternatives"],
+            "criteria": [sarah_criterion],
+        }
+        race_preview_status, _, race_preview = http_request(
+            "POST", "/api/issue-preparation/preview", race_preview_request,
+        )
+        self.assertEqual(race_preview_status, 200, race_preview)
+        archived_id = self.archive_exact_snapshot_while_newer_is_inserted(
+            self.project_a, a, sarah_criterion, saved_a,
+        )
+        self.assertEqual(archived_id, saved_a["id"])
+        stale_publication_status, _, stale_publication = http_request(
+            "POST", "/api/issue-preparation/publications", {
+                **race_preview_request,
+                "draftId": str(uuid4()),
+                "draftVersion": 1,
+                "preparationFingerprint": race_preview["preparation_fingerprint"],
+            }, headers=service_headers,
+        )
+        self.assertEqual(stale_publication_status, 409, stale_publication)
+        self.assertEqual(stale_publication["detail"]["code"], "preparation_changed")
+        self.assertEqual(asyncio.run(current_write_counts())[1], counts_before[1] + 2)
+
+        # A single valid native cell remains publishable with its warning.
+        single_request = {
+            "alternatives": [{"projectId": self.project_a["id"], "geometryId": single["id"], "version": single["version"]}],
+            "criteria": [sarah_criterion],
+        }
+        single_preview_status, _, single_preview = http_request("POST", "/api/issue-preparation/preview", single_request)
+        self.assertEqual(single_preview_status, 200, single_preview)
+        self.assertTrue(single_preview["solar_publication_eligibility"]["eligible"])
+        single_publication_status, _, single_publication = http_request(
+            "POST", "/api/issue-preparation/publications", {
+                **single_request, "draftId": str(uuid4()), "draftVersion": 1,
+                "preparationFingerprint": single_preview["preparation_fingerprint"],
+            }, headers=service_headers,
+        )
+        self.assertEqual(single_publication_status, 200, single_publication)
+        single_document_id = single_publication["publications"][0]["id"]
+        single_read_status, _, single_document = http_request(
+            "GET", f"/api/objective-comparison-publications/{single_document_id}"
+        )
+        self.assertEqual(single_read_status, 200, single_document)
+        self.assertEqual(single_document["completeness"]["solar_single_cell_warning_count"], 1)
+
+        # Partial, no-data, missing and globally incompatible selections remain
+        # previewable but do not write a publication.
+        for blocked_geometry in (partial, no_data, unanalysed):
+            blocked_request = {"alternatives": [{
+                "projectId": self.project_a["id"], "geometryId": blocked_geometry["id"],
+                "version": blocked_geometry["version"],
+            }], "criteria": [sarah_criterion]}
+            blocked_preview_status, _, blocked_preview = http_request("POST", "/api/issue-preparation/preview", blocked_request)
+            self.assertEqual(blocked_preview_status, 200, blocked_preview)
+            blocked_status, _, blocked_response = http_request("POST", "/api/issue-preparation/publications", {
+                **blocked_request, "draftId": str(uuid4()), "draftVersion": 1,
+                "preparationFingerprint": blocked_preview["preparation_fingerprint"],
+            }, headers=service_headers)
+            self.assertEqual(blocked_status, 422, blocked_response)
+            self.assertEqual(blocked_response["detail"]["code"], "solar_criteria_not_publishable")
+
+        incompatible_request = {"alternatives": [
+            {"projectId": self.project_a["id"], "geometryId": a["id"], "version": a["version"]},
+            {"projectId": self.project_a["id"], "geometryId": era_only["id"], "version": era_only["version"]},
+        ], "criteria": [sarah_criterion]}
+        incompatible_preview_status, _, incompatible_preview = http_request(
+            "POST", "/api/issue-preparation/preview", incompatible_request,
+        )
+        self.assertEqual(incompatible_preview_status, 200, incompatible_preview)
+        incompatible_status, _, incompatible_response = http_request("POST", "/api/issue-preparation/publications", {
+            **incompatible_request, "draftId": str(uuid4()), "draftVersion": 1,
+            "preparationFingerprint": incompatible_preview["preparation_fingerprint"],
+        }, headers=service_headers)
+        self.assertEqual(incompatible_status, 422, incompatible_response)
+        self.assertEqual(incompatible_response["detail"]["code"], "solar_criteria_not_publishable")
+
+        # Historical documents do not follow the working geometries or PVGIS.
+        owner_read = publication_documents[self.project_a["id"]]
+        geometry_path = f"/api/projects/{self.project_b['id']}/geometries/{b['id']}"
+        current_status, current_headers, _ = http_request("GET", geometry_path)
+        self.assertEqual(current_status, 200)
+        edit_status, headers, _ = http_request("PATCH", geometry_path, {
+                "name": "Edited after immutable solar publication",
+            }, headers={"If-Match": current_headers["ETag"]})
+        self.assertEqual(edit_status, 200, headers)
+        delete_status, headers, _ = http_request(
+            "GET", f"/api/projects/{self.project_a['id']}/geometries/{a['id']}"
+        )
+        self.assertEqual(delete_status, 200)
+        deleted_geometry_status, _, _ = http_request(
+            "DELETE", f"/api/projects/{self.project_a['id']}/geometries/{a['id']}",
+            headers={"If-Match": headers["ETag"]},
+        )
+        self.assertEqual(deleted_geometry_status, 204)
+        recovered_status, _, recovered = http_request(
+            "GET", f"/api/objective-comparison-publications/{publication_response['publications'][0]['id']}"
+        )
+        self.assertEqual(recovered_status, 200, recovered)
+        self.assertEqual(recovered["preparation_identity"]["fingerprint"], owner_read["preparation_identity"]["fingerprint"])
+        self.assertEqual(recovered["solar_analyses"], owner_read["solar_analyses"])
+        foreign_status, _, _ = http_request(
+            "GET", f"/api/objective-comparison-publications/{publication_response['publications'][0]['id']}",
+            headers=fixture_headers(subject="d" * 24),
+        )
+        self.assertEqual(foreign_status, 404)
+        missing_service_status, _, _ = http_request(
+            "POST", "/api/issue-preparation/publications", publication_request,
+            headers={"X-GIS-Actor-User": OWNER_ID},
+        )
+        self.assertEqual(missing_service_status, 403)
 
         # Current availability is not consulted. The resolver can still read a
         # saved snapshot when source resolution and calculation are forbidden.
