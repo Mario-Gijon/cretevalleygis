@@ -16,6 +16,8 @@ import json
 import os
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from datetime import datetime, timedelta, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -308,6 +310,72 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(retry_status, 200, retry)
         self.assertEqual(retry["publications"][0]["id"], str(expected_id))
 
+    def test_solar_and_traditional_publications_share_draft_version_exclusion(self) -> None:
+        product = irradiation_product("SARAH3", "horizontal")
+        solar_criterion = criterion_id(product)
+        geometry = self.create_geometry(
+            self.project_a, rectangle(-3.795, 37.765, -3.785, 37.775),
+            "Shared solar and traditional publication identity",
+        )
+        self.calculate_and_save(self.project_a, geometry, product)
+        service_headers = {
+            "X-GIS-Service-Token": os.environ["GIS_SERVICE_TOKEN"],
+            "X-GIS-Actor-User": OWNER_ID,
+        }
+        alternative = {"projectId": self.project_a["id"], "geometryId": geometry["id"], "version": geometry["version"]}
+        preview_status, _, preview = http_request("POST", "/api/issue-preparation/preview", {
+            "alternatives": [alternative], "criteria": [solar_criterion, "geometry-area-ha"],
+        }, headers=service_headers)
+        self.assertEqual(preview_status, 200, preview)
+        self.assertTrue(preview["solar_publication_eligibility"]["eligible"])
+
+        def bodies(draft_id: str) -> tuple[dict, dict]:
+            shared = {"draftId": draft_id, "draftVersion": 7, "alternatives": [alternative]}
+            solar = {
+                **shared,
+                "criteria": [solar_criterion, "geometry-area-ha"],
+                "preparationFingerprint": preview["preparation_fingerprint"],
+            }
+            traditional = {**shared, "criteria": ["geometry-area-ha"]}
+            return solar, traditional
+
+        def publish(body: dict):
+            return http_request("POST", "/api/issue-preparation/publications", body, headers=service_headers)
+
+        # Both call orders conflict on the same logical owner/draft/version,
+        # while exact retries of the winner recover its immutable set.
+        for solar_first in (True, False):
+            solar_body, traditional_body = bodies(str(uuid4()))
+            first_body, second_body = (solar_body, traditional_body) if solar_first else (traditional_body, solar_body)
+            first_status, _, first_result = publish(first_body)
+            self.assertEqual(first_status, 200, first_result)
+            second_status, _, second_result = publish(second_body)
+            self.assertEqual(second_status, 409, second_result)
+            self.assertEqual(second_result["detail"]["code"], "publication_set_conflict")
+            retry_status, _, retry = publish(first_body)
+            self.assertEqual(retry_status, 200, retry)
+            self.assertEqual(retry["publications"], first_result["publications"])
+
+        # A barrier starts two real HTTP requests together; the database lock
+        # must allow exactly one mode to publish and make the other conflict.
+        solar_body, traditional_body = bodies(str(uuid4()))
+        start = Barrier(2)
+
+        def concurrent_publish(body: dict):
+            start.wait(timeout=10)
+            return publish(body)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            solar_future = pool.submit(concurrent_publish, solar_body)
+            traditional_future = pool.submit(concurrent_publish, traditional_body)
+            solar_result = solar_future.result(timeout=90)
+            traditional_result = traditional_future.result(timeout=90)
+        outcomes = {"solar": solar_result, "traditional": traditional_result}
+        self.assertEqual(sorted((solar_result[0], traditional_result[0])), [200, 409])
+        loser = next(name for name, result in outcomes.items() if result[0] == 409)
+        loser_result = outcomes[loser][2]
+        self.assertEqual(loser_result["detail"]["code"], "publication_set_conflict")
+
     def test_persisted_products_partial_no_data_single_cell_and_global_projects(self) -> None:
         sarah = irradiation_product("SARAH3", "horizontal")
         era = irradiation_product("ERA5", "horizontal")
@@ -398,7 +466,7 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(catalog_status, 200, preparation_catalog)
         solar_definition = next(item for item in preparation_catalog["criteria"] if item["id"] == sarah_criterion)
         self.assertTrue(solar_definition["preview_available"])
-        self.assertFalse(solar_definition["publication_available"])
+        self.assertTrue(solar_definition["publication_available"])
         preview_request = {
             "alternatives": [
                 {"projectId": self.project_a["id"], "geometryId": a["id"], "version": a["version"]},
@@ -520,6 +588,13 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
             )
             self.assertEqual(read_status, 200, document)
             self.assertEqual(document["publication_schema_version"], "objective-comparison-publication-1.2")
+            comparison_content = dict(document["comparison"])
+            published_comparison_fingerprint = comparison_content.pop("content_fingerprint")
+            self.assertIn("solar_catalog_version", comparison_content)
+            self.assertEqual(
+                hashlib.sha256(canonical_json_bytes(comparison_content)).hexdigest(),
+                published_comparison_fingerprint,
+            )
             self.assertEqual(document["preparation_identity"]["fingerprint"], issue_preview["preparation_fingerprint"])
             self.assertEqual(document["preparation_identity"]["selection"]["alternatives"].__len__(), 2)
             self.assertEqual(set(document["solar_compatibility"]), set(preview_request["criteria"][:4]))

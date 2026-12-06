@@ -200,9 +200,40 @@ class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
         catalog = _preparation_catalog()
         solar = [item for item in catalog["criteria"] if item["category"] == "solar"]
         self.assertEqual(len(solar), 4)
-        self.assertTrue(all(item["preview_available"] and not item["publication_available"] for item in solar))
+        self.assertTrue(all(item["preview_available"] and item["publication_available"] for item in solar))
         self.assertTrue(all(item["dependencies"] == [] for item in solar))
         self.assertNotIn("solar", {item["id"] for item in __import__("app.objective_criteria", fromlist=["catalog_response"]).catalog_response()["categories"]})
+
+    def test_solar_and_traditional_publications_share_the_logical_draft_lock(self):
+        from app.issue_preparation import IssuePublicationSelection, publication_lock_key
+        from app.solar_objective_criteria import SOLAR_OBJECTIVE_CRITERIA
+
+        common = {
+            "draftId": PROJECT_B,
+            "draftVersion": 7,
+            "alternatives": [{"projectId": PROJECT_A, "geometryId": UUID(int=7), "version": "a" * 64}],
+        }
+        traditional = IssuePublicationSelection.model_validate({**common, "criteria": ["geometry-area-ha"]})
+        solar = IssuePublicationSelection.model_validate({
+            **common, "criteria": [SOLAR_OBJECTIVE_CRITERIA[0].id], "preparationFingerprint": "b" * 64,
+        })
+        principal = Principal("owner", "service", "dss_service")
+        self.assertEqual(publication_lock_key(principal, traditional), publication_lock_key(principal, solar))
+        self.assertNotEqual(publication_lock_key(principal, traditional), publication_lock_key(
+            principal, traditional.model_copy(update={"draft_version": 8}),
+        ))
+
+    def test_published_comparison_fingerprint_covers_solar_catalog_version(self):
+        from app.issue_preparation import _comparison_fingerprint
+        from app.objective_comparisons import _fingerprint
+
+        comparison = {"schema_version": "issue-preparation-comparison-1.0", "alternatives": [], "solar_catalog_version": "solar-objective-criteria-1.0.0"}
+        fingerprint = _comparison_fingerprint(comparison)
+        published = {**comparison, "content_fingerprint": fingerprint}
+        self.assertEqual(_comparison_fingerprint(published), fingerprint)
+        without_version = {key: value for key, value in comparison.items() if key != "solar_catalog_version"}
+        self.assertNotEqual(fingerprint, _fingerprint(without_version))
+        self.assertEqual(_comparison_fingerprint(without_version), _fingerprint(without_version))
 
     def test_preparation_fingerprint_is_deterministic_and_selection_exact(self):
         from app.issue_preparation import _preparation_fingerprint, _preparation_fingerprint_payload

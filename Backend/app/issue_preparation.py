@@ -166,8 +166,7 @@ def _preparation_catalog() -> dict[str, Any]:
             **criterion,
             "dependencies": criterion.get("dependencies") or [],
             "preview_available": True,
-            "publication_available": False,
-            "capability_reason": "Solar values are preview-only until GIS publication freezes their snapshots and compatibility identity.",
+            "publication_available": True,
         }
         for criterion in solar["criteria"]
     ]
@@ -381,6 +380,11 @@ def _preparation_fingerprint_payload(
 
 def _preparation_fingerprint(body: dict[str, Any]) -> str:
     return hashlib.sha256(canonical_json_bytes(body)).hexdigest()
+
+
+def _comparison_fingerprint(body: dict[str, Any]) -> str:
+    """Fingerprint final comparison content while excluding its own fingerprint field."""
+    return _fingerprint({key: value for key, value in body.items() if key != "content_fingerprint"})
 
 
 def _solar_publication_eligibility(resolved: dict[str, Any] | None, solar_ids: list[str]) -> dict[str, Any]:
@@ -710,6 +714,15 @@ def publication_identity(principal: Principal, request: IssuePublicationSelectio
     }
 
 
+def publication_lock_key(principal: Principal, request: IssuePublicationSelection) -> int:
+    identity = canonical_json_bytes({
+        "owner": principal.user_id,
+        "draft_id": str(request.draft_id),
+        "draft_version": request.draft_version,
+    })
+    return int.from_bytes(hashlib.sha256(identity).digest()[:8], "big", signed=True)
+
+
 def _draft_publication_result(publication_id: UUID, payload: dict[str, Any]) -> dict[str, Any]:
     source = payload["source"]
     return {
@@ -745,30 +758,20 @@ async def publish_issue_preparation(
     comparison_selection = payload.model_copy(update={"criteria": traditional_ids})
     identities = publication_identity(principal, payload)
     publication_ids = list(identities.values())
-    if solar_ids:
-        lock_identity = canonical_json_bytes({
-            "owner": principal.user_id, "draft_id": str(payload.draft_id), "draft_version": payload.draft_version,
-        })
-        lock_key = int.from_bytes(hashlib.sha256(lock_identity).digest()[:8], "big", signed=True)
-    else:
-        lock_key = int.from_bytes(hashlib.sha256(publication_ids[0].bytes).digest()[:8], "big", signed=True)
+    # Both publication modes serialize on the same logical preparation identity.
+    # Traditional UUIDv5 identities remain byte-for-byte unchanged for retries.
+    lock_key = publication_lock_key(principal, payload)
 
     try:
         async with connection.transaction():
             await connection.execute("SELECT pg_catalog.pg_advisory_xact_lock(%s)", (lock_key,))
-            if solar_ids:
-                existing_cursor = await connection.execute(
-                    "SELECT id, source_project_id, publication_payload FROM gis.objective_comparison_publications "
-                    "WHERE owner_user_id = %s AND source_comparison_id = %s AND source_comparison_version = %s "
-                    "AND publication_payload->'source'->>'kind' = 'issue_preparation'",
-                    (principal.user_id, payload.draft_id, payload.draft_version),
-                )
-            else:
-                existing_cursor = await connection.execute(
-                    "SELECT id, source_project_id, publication_payload FROM gis.objective_comparison_publications "
-                    "WHERE owner_user_id = %s AND id = ANY(%s)",
-                    (principal.user_id, publication_ids),
-                )
+            existing_cursor = await connection.execute(
+                "SELECT id, source_project_id, publication_payload FROM gis.objective_comparison_publications "
+                "WHERE owner_user_id = %s AND ("
+                "(source_comparison_id = %s AND source_comparison_version = %s "
+                "AND publication_payload->'source'->>'kind' = 'issue_preparation') OR id = ANY(%s))",
+                (principal.user_id, payload.draft_id, payload.draft_version, publication_ids),
+            )
             existing = await existing_cursor.fetchall()
             if existing:
                 existing_by_id = {row["id"]: _json_document(row["publication_payload"]) for row in existing}
@@ -848,10 +851,10 @@ async def publish_issue_preparation(
                         for alternative in comparison["alternatives"] for candidate in traditional_ids
                     ):
                         raise HTTPException(status_code=422, detail="The selected criteria must support every geometry type.")
-                    fingerprint = _fingerprint(comparison)
-                    comparison["content_fingerprint"] = fingerprint
                     if solar_ids:
                         comparison["solar_catalog_version"] = SOLAR_OBJECTIVE_CATALOG_VERSION
+                    fingerprint = _comparison_fingerprint(comparison)
+                    comparison["content_fingerprint"] = fingerprint
                     source = {
                         "kind": "issue_preparation",
                         "project_id": str(project_id),
