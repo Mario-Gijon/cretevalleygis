@@ -302,7 +302,8 @@ export function IssueDraftSelector({
 
   const generate = async () => {
     if (!draft || writing.current || !abort.current) return;
-    if (solarSelected && (!draft.preparationReviewed || coverage?.solar_publication_eligibility.eligible !== true)) {
+    if (solarSelected && (!draft.preparationReviewed || coverage?.solar_publication_eligibility.eligible !== true
+      || !/^[a-f0-9]{64}$/.test(coverage?.preparation_fingerprint ?? ""))) {
       setError("Actualiza y confirma un preview solar exacto, completo y compatible antes de generar la selección.");
       return;
     }
@@ -314,7 +315,9 @@ export function IssueDraftSelector({
     setBusy(true);
     setError("");
     try {
-      const updated = await generateSharedIssueDraft(draft, generateMode, abort.current.signal);
+      const updated = await generateSharedIssueDraft(
+        draft, generateMode, abort.current.signal, solarSelected ? coverage?.preparation_fingerprint : undefined,
+      );
       if (abort.current.signal.aborted) return;
       remote.current = updated;
       setDraft(updated);

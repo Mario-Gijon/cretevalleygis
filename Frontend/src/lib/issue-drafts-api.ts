@@ -66,12 +66,15 @@ export function saveSharedIssueSelection(
 }
 
 export function generateSharedIssueDraft(
-  draft: SharedIssueDraft, mode: "append" | "replace", signal?: AbortSignal,
+  draft: SharedIssueDraft, mode: "append" | "replace", signal?: AbortSignal, preparationFingerprint?: string,
 ): Promise<SharedIssueDraft> {
+  if (preparationFingerprint !== undefined && !/^[a-f0-9]{64}$/.test(preparationFingerprint)) {
+    throw new Error("La identidad del preview solar no es válida.");
+  }
   return draftRequest(`${encodeURIComponent(draft.id)}/generate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ version: draft.version, mode }),
+    body: JSON.stringify({ version: draft.version, mode, ...(preparationFingerprint ? { preparationFingerprint } : {}) }),
     signal,
   });
 }
