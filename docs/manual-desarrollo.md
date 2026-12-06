@@ -1766,3 +1766,46 @@ Todo QA corrió contra API y PostGIS temporales; los productos PVGIS se montaron
 Para 04C.5C.2: (1) guardar selección exacta y fingerprint junto a `IssueDraft.version`; invalidarlo en cualquier cambio de alternativas/criterios/draft y pedir preview exacto en la revisión final; (2) enviar el fingerprint con el `draftId`/versión, tratar 409 actualizando y revisando valores explícitamente y reintentar solo el mismo payload; (3) validar publicación 1.2, `preparation_identity`, firmas conjuntas, UUID/fingerprints y `cell.value == result.statistics.weighted_mean`; exigir `evaluation_eligible === true` y consumir solo `evaluation_value`; (4) en append y replace comprobar compatibilidad en el conjunto final de publicaciones retenidas y nuevas, no solo en el grupo nuevo; nunca sustituir una publicación anterior por otra que casualmente tenga una celda disponible; (5) mantener alternativas manuales sin valores GIS fabricados ni completar estados pendientes; conservar el modo manual de los modelos incompatibles, sin tocar Decision Plugins ni TOPSIS; (6) ampliar «Ver en GIS» para leer `solar_analyses.result` congelado, distinguiendo ese resultado de la cartografía actual.
 
 Este hito no habilita publicación desde la experiencia habitual, no modifica DSS, no reinicia ni reconstruye servicios, no toca migraciones/datos habituales y no fusiona a `main`. Esperar la revisión externa antes de iniciar 04C.5C.2.
+
+## 04C.5C.2 — Integración definitiva GIS–DSS de preparación solar
+
+### Preparación exacta y exclusión de publicaciones
+
+DSS conserva en `IssueDraft` los IDs ordenados de alternativas, proyectos y criterios solares aprobados. En la revisión final solicita a GIS un preview con esa selección exacta; el preview del catálogo continúa siendo informativo y no se reutiliza como revisión. GIS calcula `issue-preparation-sha256-v1` y es la autoridad del fingerprint. La interfaz transmite el valor y formato recibidos, invalida respuestas atrasadas al cambiar borrador, sesión o selección y exige una revisión vigente antes de generar. El token de servicio obtiene únicamente el permiso adicional `POST /api/issue-preparation/preview`; los demás permisos y las rutas de publicación siguen acotados.
+
+La generación solar envía `draftId`, `draftVersion`, alternativas, criterios y `preparationFingerprint`. GIS vuelve a validar actor, permisos, geometrías, revisiones y snapshots dentro de la transacción. Un cambio de preparación produce 409; una geometría obsoleta, 412; selección no evaluable/incompatible, 422. Los reintentos idénticos recuperan el resultado publicado. La publicación tradicional sigue sin exigir fingerprint solar.
+
+Los dos modos de publicación usan ahora el mismo advisory lock derivado de propietario + draft + versión. Esto evita que solicitudes tradicionales y solares concurrentes publiquen conjuntos incompatibles. Las identidades UUIDv5 tradicionales no cambian: se conservan recuperación e idempotencia históricas. Las regresiones cubren ambos órdenes, reintentos y una carrera HTTP sincronizada con `Barrier`, no con sleeps.
+
+La comparación solar añade `solar_catalog_version` antes de calcular `content_fingerprint`; el hash cubre el contenido final salvo su propio campo. Una regresión reconstruye el hash de la publicación 1.2. No se recalculan publicaciones antiguas.
+
+### Contrato 1.2, persistencia y lectura histórica
+
+El validador DSS admite estrictamente las publicaciones tradicionales 1.1 y solares 1.2, rechaza versiones desconocidas y comprueba identidad del proyecto/publicación, selección y preparación comunes, geometrías congeladas, criterios y productos, elegibilidad/cobertura, algoritmo, unidades, procedencia y relaciones exactas entre celda y snapshot. Recupera los documentos completos mediante la API autorizada; el resumen de la operación de publicación no se trata como documento íntegro. La validación interoperable compara las identidades y relaciones emitidas por GIS; no reconstruye en JavaScript los fingerprints canónicos Python. La explicación textual de tolerancia geométrica se excluye de la identidad de compatibilidad que GIS calcula con sus campos numéricos.
+
+La fuente de cada celda solar es inequívoca y queda enlazada al UUID exacto del snapshot, geometría/revisión, producto y fingerprints. Solo un `evaluation_value` finito con `evaluation_eligible: true` se incorpora como dato objetivo. Los valores solares nuevos y retenidos se validan sobre el conjunto final de `append`/`replace`; si hay incompatibilidad se detiene la operación. Las alternativas manuales permanecen y no reciben una medición GIS inventada. El catálogo marca publicables los cuatro criterios autorizados porque la ruta completa ya está protegida por revisión y validación backend.
+
+La lectura histórica devuelve por alternativa `solarAnalysisSnapshots` desde el JSON de publicación inmutable 1.2. No consulta la geometría de trabajo, snapshots vivos, raster ni catálogo PVGIS; alterar o eliminar la geometría de origen no modifica el resultado archivado. El panel existente conserva un solo acceso «Ver en GIS» y distingue el resultado publicado de la cartografía actual.
+
+### Validación y límites visuales
+
+| Área | Evidencia |
+| --- | --- |
+| GIS Python | 80 pruebas focalizadas aprobadas, incluidas las regresiones HTTP/PostGIS de exclusión mixta, fingerprints y publicación 1.2. |
+| Regresiones HTTP/PostGIS previas bloqueadas | `test_projects_api_integration.py`: 20/20; `test_objective_comparison_api_integration.py`: 2/2, ambas con PostGIS desechable y salidas topográficas escribibles efímeras. |
+| GIS frontend | Prueba del cliente de preparación 4/4, `npm run typecheck` y `npm run build` aprobados; la build mantiene su aviso de chunks grandes. |
+| DSS | Suite backend completa: 116 archivos aprobados, 1 omitido; 1.145 pruebas aprobadas, 1 omitida. |
+| Integración HTTP integral | 1/1 aprobada contra GIS/PostGIS y DSS/MongoDB desechables: snapshots PVGIS reales, revisión y publicación, generación, Issue sintético idempotente, persistencia de procedencia, lectura histórica tras eliminar geometría y controles de owner/expert/stranger. Correo desactivado; la alternativa manual quedó sin valor solar. |
+| Navegador | Se inspeccionó el panel solar GIS en un proyecto QA sintético autenticado. No se ejecutó en navegador la secuencia completa de revisión/publicación: no había snapshot guardado en esa revisión y la sesión local apunta al almacén normal. No se cambió ese proyecto ni se simuló la evidencia. La integración HTTP anterior cubre esa secuencia en datos desechables. |
+
+El escenario HTTP finaliza el Issue sintético en MongoDB efímero con un modelo TOPSIS configurado para `numericContinuous`; verifica la matriz y la procedencia persistidas. No ejecuta la evaluación matemática normal. No se toca TOPSIS ni Decision Plugins. Ningún correo sale del entorno de prueba.
+
+El código GIS parte del HEAD `1d65cfca86f11facb417b7b7cf9ffbeeb8c53ca4` en `feat/gis-dss-integration`; DSS parte de `e7cd57345481d34d1898e67c934f94282efd152b`. Se mantiene sin cambios el trabajo previo ajeno en `Frontend/src/components/DrawingToolbar.tsx`. Las pruebas e integración se ejecutaron con bases temporales; no hubo migraciones PostgreSQL, conversiones MongoDB, modificaciones de Issues habituales, cambios de `.env` o secretos, ni operaciones sobre volúmenes raster.
+
+### Despliegue local coordinado
+
+Se reconstruyeron y recrearon DSS `backend`/`frontend` desde `docker-compose.dev.yml`; después, GIS `backend`/`frontend` desde `compose.yaml`. Ambos despliegues usaron `--no-deps`; DSS se reinició primero, cuando ya validaba el contrato GIS 1.2. PostGIS, QGIS Server, QWC2, MongoDB, servicios de modelos y volúmenes permanecieron activos. No se aplicaron migraciones. Verificación posterior: GIS `/health` 200, `/health/database` 200 y frontend 5177 200; DSS `/api/health` 200 y frontend 5173 200. Las dos bases de datos habituales quedaron fuera de las pruebas.
+
+Al cerrar QA se detuvieron y retiraron únicamente los contenedores `gis-api` y `postgis` del proyecto temporal `cvsolarqa`; su PostGIS era `tmpfs`. No se ejecutó `down -v`, no se borró ningún volumen y el volumen externo de productos PVGIS se conservó.
+
+04C.5C.2 queda preparado para revisión externa. 04C.6 no se inicia hasta recibirla.
