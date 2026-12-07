@@ -24,6 +24,7 @@ export type TerrainTextureRequest =
   | { id: "sentinel2024"; opacity: number }
   | { id: "pnoa"; opacity: number }
   | { id: "nasa"; opacity: number; product: NasaGibsProductId; date: string }
+  | { id: "solar"; opacity: number; productId: string; serviceUrl: string; layerName: string; title: string; attribution: string }
   | { id: "geographic-overlay"; opacity: number; overlay: GeographicOverlayId };
 
 export type TerrainTextureResult = {
@@ -202,6 +203,8 @@ export async function buildTerrainMapTexture(
   const extent = modelMercatorExtent(model);
   const cacheKey = request.id === "nasa"
     ? `nasa:${request.product}:${request.date}:${extent.map((value) => Math.round(value)).join(":")}`
+    : request.id === "solar"
+      ? `solar:${request.productId}:${request.serviceUrl}:${request.layerName}:${extent.map((value) => Math.round(value)).join(":")}`
     : request.id === "geographic-overlay"
       ? `geographic:${request.overlay}:${extent.map((value) => Math.round(value)).join(":")}`
       : `${request.id}:${extent.map((value) => Math.round(value)).join(":")}`;
@@ -215,6 +218,8 @@ export async function buildTerrainMapTexture(
     } else if (request.id === "nasa") {
       const urls = buildGibsTileUrls(request.product, request.date);
       raster = await xyzCanvas(extent, NASA_GIBS_PRODUCTS[request.product].maxZoom, urls, signal, true);
+    } else if (request.id === "solar") {
+      raster = { canvas: await wmsCanvas(request.serviceUrl, [request.layerName], extent, signal), extent, partialCoverage: false };
     } else {
       raster = {
         canvas: await wmsCanvas("/qgis/ogc/world", [...GEOGRAPHIC_OVERLAYS[request.overlay].layers], extent, signal),
@@ -229,10 +234,12 @@ export async function buildTerrainMapTexture(
   const attribution = request.id === "sentinel2024" ? HIGH_RESOLUTION_IMAGERY.sentinel2024.attribution
     : request.id === "pnoa" ? HIGH_RESOLUTION_IMAGERY.pnoa.attribution
       : request.id === "nasa" ? SATELLITE_IMAGERY_SOURCES[request.product].attribution
+        : request.id === "solar" ? request.attribution
         : '<a href="https://www.naturalearthdata.com/" target="_blank" rel="noreferrer">Natural Earth</a> · QGIS Server local';
   const label = request.id === "sentinel2024" ? HIGH_RESOLUTION_IMAGERY.sentinel2024.title
     : request.id === "pnoa" ? HIGH_RESOLUTION_IMAGERY.pnoa.title
       : request.id === "nasa" ? `${SATELLITE_IMAGERY_SOURCES[request.product].title} · ${request.date}`
+        : request.id === "solar" ? request.title
         : `${GEOGRAPHIC_OVERLAYS[request.overlay].title} · Natural Earth`;
   return { id: request.id, canvas: raster.canvas, mercatorExtent: raster.extent, attribution, label, partialCoverage: raster.partialCoverage };
 }

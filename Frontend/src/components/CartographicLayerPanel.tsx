@@ -152,6 +152,12 @@ type IsolatedProps = {
     onNasaDateChange: (date: NasaGibsDateSelection) => void;
     onNasaRetry: () => void;
     onNasaOpacityChange: (opacity: number) => void;
+    solarProduct: SolarProduct | null;
+    solarVisible: boolean;
+    solarOpacity: number;
+    solarStatus: "idle" | "loading" | "available" | "partial" | "unavailable" | "no-observations" | "error";
+    onSolarVisibleChange: (visible: boolean) => void;
+    onSolarOpacityChange: (opacity: number) => void;
     overlayVisibility: GeographicOverlayVisibility;
     overlayOpacities: Record<GeographicOverlayId, number>;
     overlayStatus: Record<GeographicOverlayId, "idle" | "loading" | "available" | "partial" | "unavailable" | "no-observations" | "error">;
@@ -518,19 +524,22 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
     ? layers.imageryVisible
     : id === "nasa-observation"
       ? layers.nasaVisible
+      : id === SOLAR_CARTOGRAPHIC_LAYER_ID
+        ? layers.solarVisible
         : id === GLOBAL_CONTOUR_LAYER.id
         ? layers.contoursVisible
         : id.startsWith("geographic:") ? layers.overlayVisibility[id.slice(11) as GeographicOverlayId] : false;
   const setVisible = (id: CartographicLayerId, value: boolean) => {
     if (id === "high-resolution-imagery") layers.onImageryVisibleChange(value);
     else if (id === "nasa-observation") layers.onNasaVisibleChange(value);
+    else if (id === SOLAR_CARTOGRAPHIC_LAYER_ID) layers.onSolarVisibleChange(value);
     else if (id === GLOBAL_CONTOUR_LAYER.id) layers.onContoursVisibleChange(value);
     else if (id.startsWith("geographic:")) layers.onOverlayVisibilityChange(id.slice(11) as GeographicOverlayId, value);
   };
   const activeLayers = layers.layerOrder.filter((id) =>
     id === "high-resolution-imagery" || id === "nasa-observation"
       ? visible(id)
-      : (id === GLOBAL_CONTOUR_LAYER.id || id.startsWith("geographic:")) && visible(id));
+      : (id === SOLAR_CARTOGRAPHIC_LAYER_ID || id === GLOBAL_CONTOUR_LAYER.id || id.startsWith("geographic:")) && visible(id));
   const renderOpacity = (label: string, id: string, value: number, onChange: (value: number) => void) => (
     <label className="topographic-opacity" htmlFor={id}>
       <span>{label}</span><output>{value}%</output>
@@ -541,6 +550,27 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
     : status === "available" ? "Imagen disponible" : status === "partial" ? "Cobertura parcial"
       : status === "unavailable" ? "Zona sin cobertura" : status === "no-observations" ? "Fecha sin observaciones" : status === "error" ? "Error al descargar" : "Desactivada";
   const renderSettings = (id: CartographicLayerId) => {
+    if (id === SOLAR_CARTOGRAPHIC_LAYER_ID) {
+      const product = layers.solarProduct;
+      const legend = product?.cartographic.legend;
+      return <div className="layer-active-settings">
+        {product && <>
+          <strong className="map-source-attribution">{product.title}</strong>
+          <span className="map-source-attribution">{product.source} · {product.plane === "horizontal" ? "Horizontal" : "Inclinación óptima"} · {legend?.unit ?? product.catalog_unit}</span>
+          <span className="map-source-attribution">{product.attribution}</span>
+        </>}
+        <span className="topography-state" role="status">{statusLabel(layers.solarStatus)}</span>
+        {legend && <div className="solar-legend" aria-label={`Leyenda: ${solarUnitLabel(legend.unit)}`}>
+          <span className="elevation-legend-title">Irradiación · {solarUnitLabel(legend.unit)}</span>
+          <i className="solar-legend__band" style={{ background: solarLegendGradient(legend) }} aria-hidden="true" />
+          <div className="solar-legend__values">
+            {legend.stops.map((stop, index) => <span key={stop.value} aria-label={`${solarNumber.format(stop.value)} ${solarUnitLabel(legend.unit)}`} style={{ left: `${solarLegendStopPosition(legend, stop)}%`, top: `${index % 2 ? 10 : 0}px` }}>{solarNumber.format(stop.value)}</span>)}
+          </div>
+          <InfoTip label="Interpretación de la capa solar">La leyenda reproduce los valores y colores publicados; NoData es transparente. La capa es una presentación visual y no sustituye los resultados del análisis.</InfoTip>
+        </div>}
+        {renderOpacity("Opacidad", "isolated-solar-opacity", layers.solarOpacity, layers.onSolarOpacityChange)}
+      </div>;
+    }
     if (id === "high-resolution-imagery") return <div className="layer-active-settings">
       <label className="exploration-elevation-mode" htmlFor="isolated-imagery-mode"><span>Fuente</span>
         <select id="isolated-imagery-mode" value={layers.imageryMode} onChange={(event) => layers.onImageryModeChange(event.currentTarget.value as HighResolutionImageryMode)}>
@@ -592,35 +622,54 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
   };
   const title = (id: CartographicLayerId) => id === "high-resolution-imagery" ? "Satélite"
     : id === "nasa-observation" ? "NASA"
+      : id === SOLAR_CARTOGRAPHIC_LAYER_ID ? "Energía solar"
       : id === GLOBAL_CONTOUR_LAYER.id ? GLOBAL_CONTOUR_LAYER.title
       : id.startsWith("geographic:") ? GEOGRAPHIC_OVERLAYS[id.slice(11) as GeographicOverlayId].title : "Capa";
 
   return <div className="cartographic-layer-panel cartographic-layer-panel--isolated">
     <section className="layer-section isolated-base-layer-section" aria-labelledby="isolated-base-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="isolated-base-layers-title">MAPAS BASE</h2>
-        <InfoTip label="Representación base del terreno">El modelo 3D es el fondo cartográfico. Los temas de terreno son excluyentes y conservan la misma geometría.</InfoTip>
+        <InfoTip label="Mapa base del modelo">La superficie del modelo de terreno forma la base de esta escena 3D.</InfoTip>
       </div>
-      <div className="isolated-terrain-theme-options" role="group" aria-label="Representación base del terreno">
-        {([[
-          "natural", "Natural", true,
-        ], ["elevation", "Elevación", true], ["hillshade", "Sombreado", true], ["slope", "Pendientes", layers.thematicAvailability.slope], ["aspect", "Orientación", layers.thematicAvailability.aspect]] as Array<[TerrainModelTheme, string, boolean]>).map(([theme, label, available]) => <button key={theme} type="button" disabled={!available} aria-pressed={layers.terrainTheme === theme} title={available ? label : `${label}: sin muestras válidas en este modelo`} onClick={() => layers.onTerrainThemeChange(theme)}>{label}</button>)}
+      <div className="isolated-base-map-note">
+        <strong>Modelo de terreno 3D</strong>
+        <span>Los mapas base del visor principal usan estilos cartográficos 2D y no se pueden aplicar como textura a esta malla.</span>
       </div>
     </section>
     <section className="layer-section visual-layer-section" aria-labelledby="isolated-visual-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="isolated-visual-layers-title">CAPAS VISUALES</h2>
-        <InfoTip label="Capas visuales">Las imágenes se combinan con el modelo y respetan su recorte. Cada fuente se puede ajustar por separado.</InfoTip>
+        <InfoTip label="Capas visuales">El estilo del terreno es excluyente; las imágenes y publicaciones disponibles se superponen sobre el modelo.</InfoTip>
       </div>
-      <div className="visual-layer-grid">
-        {([
-          ["high-resolution-imagery", "Satélite", layers.imagerySource ? HIGH_RESOLUTION_IMAGERY[layers.imagerySource].title : "PNOA / Sentinel-2"],
-          ["nasa-observation", "NASA", layers.nasaProduct === "viirs" ? "VIIRS · 375 m" : "MODIS · 250 m"],
-        ] as Array<[CartographicLayerId, string, string]>).map(([id, label, subtitle]) => <div className="visual-layer-card-wrap" key={id}>
-          <button type="button" className={"visual-layer-card" + (visible(id) ? " is-active" : "")} aria-pressed={visible(id)} aria-label={(visible(id) ? "Desactivar " : "Activar ") + label} onClick={() => setVisible(id, !visible(id))}>
-            <span className={"base-map-preview base-map-preview--" + (id === "nasa-observation" ? "nasa" : "satellite")} aria-hidden="true" />
-            <span className="visual-layer-card__copy"><strong>{label}</strong><small>{subtitle}</small></span><span className="visual-layer-card__state" aria-hidden="true">{visible(id) ? "●" : ""}</span>
-          </button>
-          <InfoTip label={`Información de ${label}`}>{id === "nasa-observation" ? "Imagen diaria de observación terrestre, sujeta a huecos por nubes y cobertura orbital." : "Imagen satelital recortada al modelo. No sustituye los datos originales para análisis."}</InfoTip>
-        </div>)}
+      <div className="isolated-terrain-visual-style">
+        <div className="layer-section-heading">
+          <strong>Representación del terreno</strong>
+          <span className="panel-description">Una opción</span>
+        </div>
+        <div className="isolated-terrain-theme-options" role="group" aria-label="Representación visual del terreno">
+          {([
+            ["natural", "Relieve natural", true],
+            ["elevation", TOPOGRAPHIC_LAYERS.elevation.title, true],
+            ["hillshade", TOPOGRAPHIC_LAYERS.hillshade.title, true],
+            ["slope", TOPOGRAPHIC_LAYERS.slope.title, layers.thematicAvailability.slope],
+            ["aspect", TOPOGRAPHIC_LAYERS.aspect.title, layers.thematicAvailability.aspect],
+          ] as Array<[TerrainModelTheme, string, boolean]>).map(([theme, label, available]) => <button key={theme} type="button" disabled={!available} aria-pressed={layers.terrainTheme === theme} title={available ? label : `${label}: sin muestras válidas en este modelo`} onClick={() => layers.onTerrainThemeChange(theme)}>{label}</button>)}
+        </div>
+      </div>
+      <div className="isolated-terrain-visual-style">
+        <div className="layer-section-heading"><strong>Imágenes y energía solar</strong></div>
+        <div className="visual-layer-grid">
+          {([
+            ["high-resolution-imagery", "Satélite", layers.imagerySource ? HIGH_RESOLUTION_IMAGERY[layers.imagerySource].title : "PNOA / Sentinel-2"],
+            ["nasa-observation", "NASA", layers.nasaProduct === "viirs" ? "VIIRS · 375 m" : "MODIS · 250 m"],
+            [SOLAR_CARTOGRAPHIC_LAYER_ID, "Energía solar", layers.solarProduct?.title ?? "Sin publicación cartográfica disponible"],
+          ] as Array<[CartographicLayerId, string, string]>).map(([id, label, subtitle]) => <div className="visual-layer-card-wrap" key={id}>
+            <button type="button" className={"visual-layer-card" + (visible(id) ? " is-active" : "")} aria-pressed={visible(id)} aria-label={(visible(id) ? "Desactivar " : "Activar ") + label} disabled={id === SOLAR_CARTOGRAPHIC_LAYER_ID && !layers.solarProduct?.cartographic.available} onClick={() => setVisible(id, !visible(id))}>
+              <span className={"base-map-preview base-map-preview--" + (id === "nasa-observation" ? "nasa" : id === SOLAR_CARTOGRAPHIC_LAYER_ID ? "solar" : "satellite")} aria-hidden="true" />
+              <span className="visual-layer-card__copy"><strong>{label}</strong><small>{subtitle}</small></span><span className="visual-layer-card__state" aria-hidden="true">{visible(id) ? "●" : ""}</span>
+            </button>
+            <InfoTip label={`Información de ${label}`}>{id === "nasa-observation" ? "Imagen diaria de observación terrestre, sujeta a huecos por nubes y cobertura orbital." : id === SOLAR_CARTOGRAPHIC_LAYER_ID ? "Publicación cartográfica anual; se puede superponer al relieve cuando el catálogo la marca como disponible." : "Imagen satelital recortada al modelo. No sustituye los datos originales para análisis."}</InfoTip>
+          </div>)}
+        </div>
       </div>
     </section>
     <section className="layer-section geographic-layer-section" aria-labelledby="isolated-geographic-layers-title">

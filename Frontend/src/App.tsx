@@ -1194,13 +1194,15 @@ export default function App() {
     nasaVisible: satelliteImageryVisible,
     nasaProduct: satelliteImagerySourceId,
     nasaDate: requestedObservationDate,
+    solarVisible: solarPreferences.visible,
+    solarOpacity: solarPreferences.opacity,
     cartographyVisible: baseMap === "qgis" || Object.values(overlayVisibility).some(Boolean),
     geographicVisibility: overlayVisibility,
     imageryOpacity: highResolutionImageryOpacity,
     nasaOpacity: satelliteImageryOpacity,
     cartographyOpacity: 85,
     geographicOpacities: overlayOpacities,
-  }), [baseMap, effectiveObservationDate, highResolutionImageryMode, highResolutionImageryOpacity, highResolutionImageryVisible, overlayOpacities, overlayVisibility, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible]);
+  }), [baseMap, effectiveObservationDate, highResolutionImageryMode, highResolutionImageryOpacity, highResolutionImageryVisible, overlayOpacities, overlayVisibility, satelliteImageryOpacity, satelliteImagerySourceId, satelliteImageryVisible, solarPreferences.opacity, solarPreferences.visible]);
   const navigateIsolatedTerrain = useCallback((id: string) => {
     const area = areaElements.find((item) => item.id === id);
     const analysis = area ? terrainAnalysis.analyses[area.id] : undefined;
@@ -2886,6 +2888,7 @@ export default function App() {
             navigationPosition={isolatedTerrainNavigationIndex >= 0 ? { current: isolatedTerrainNavigationIndex + 1, total: isolatedTerrainNavigationItems.length } : null}
             onNavigate={navigateIsolatedTerrain}
             imagePreferences={isolatedTerrainImagePreferences}
+            solarProduct={selectedSolarProduct}
             cartographicLayerOrder={cartographicLayerOrder}
             onMoveCartographicLayer={moveCartographicLayer}
             onReorderCartographicLayer={reorderCartographicLayer}
@@ -2911,6 +2914,7 @@ export default function App() {
             navigationPosition={dssTerrainNavigationIndex >= 0 ? { current: dssTerrainNavigationIndex + 1, total: dssTerrainNavigationItems.length } : null}
             onNavigate={(id) => dssIssueModelNavigatorRef.current?.(id)}
             imagePreferences={isolatedTerrainImagePreferences}
+            solarProduct={selectedSolarProduct}
             cartographicLayerOrder={cartographicLayerOrder}
             onMoveCartographicLayer={moveCartographicLayer}
             onReorderCartographicLayer={reorderCartographicLayer}
