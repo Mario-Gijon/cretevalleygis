@@ -202,7 +202,7 @@ function ActiveLayerDragHandle({
   label: string;
   isDragging: boolean;
   onDragStart: () => void;
-  onDragEnd: () => void;
+  onDragEnd: (event: DragEvent<HTMLSpanElement>) => void;
 }) {
   return <span
     className="active-layer-drag-handle"
@@ -244,6 +244,9 @@ function useActiveLayerReordering(
   const listRef = useRef<HTMLDivElement>(null);
   const draggingRef = useRef<CartographicLayerId | null>(null);
   const dragStartOrderRef = useRef<CartographicLayerId[] | null>(null);
+  const previewOrderRef = useRef<CartographicLayerId[] | null>(null);
+  const validDropTargetRef = useRef<CartographicLayerId | null>(null);
+  const dragStartRowCentersRef = useRef(new Map<CartographicLayerId, number>());
   const dropCommittedRef = useRef(false);
   const previousRectsRef = useRef(new Map<CartographicLayerId, DOMRect>());
   const animationsRef = useRef(new Map<CartographicLayerId, Animation>());
@@ -298,13 +301,50 @@ function useActiveLayerReordering(
   useEffect(() => {
     if (dropCommittedRef.current && previewOrder && sameLayerOrder(activeLayers, previewOrder)) {
       dropCommittedRef.current = false;
+      previewOrderRef.current = null;
+      validDropTargetRef.current = null;
+      dragStartRowCentersRef.current.clear();
       setPreviewOrder(null);
+      setDropTarget(null);
     }
   }, [activeLayers, previewOrder]);
 
+  const getStableDropTarget = (clientY: number) => {
+    const list = listRef.current;
+    const startOrder = dragStartOrderRef.current;
+    const draggingId = draggingRef.current;
+    if (!list || !startOrder || !draggingId) return null;
+
+    const pointerY = clientY - list.getBoundingClientRect().top;
+    let nearestId: CartographicLayerId | null = null;
+    let nearestDistance = Number.POSITIVE_INFINITY;
+    startOrder.forEach((id) => {
+      if (id === draggingId) return;
+      const center = dragStartRowCentersRef.current.get(id);
+      if (center === undefined) return;
+      const distance = Math.abs(pointerY - center);
+      if (distance < nearestDistance) {
+        nearestId = id;
+        nearestDistance = distance;
+      }
+    });
+    return nearestId;
+  };
+
   const startDragging = (id: CartographicLayerId) => {
+    const list = listRef.current;
+    const listTop = list?.getBoundingClientRect().top ?? 0;
+    const rowCenters = new Map<CartographicLayerId, number>();
+    list?.querySelectorAll<HTMLElement>("[data-layer-id]").forEach((card) => {
+      const layerId = card.dataset.layerId as CartographicLayerId;
+      const rect = card.getBoundingClientRect();
+      rowCenters.set(layerId, rect.top + rect.height / 2 - listTop);
+    });
     draggingRef.current = id;
     dragStartOrderRef.current = [...activeLayers];
+    previewOrderRef.current = [...activeLayers];
+    validDropTargetRef.current = null;
+    dragStartRowCentersRef.current = rowCenters;
     dropCommittedRef.current = false;
     setPreviewOrder([...activeLayers]);
     setDropTarget(null);
@@ -316,34 +356,93 @@ function useActiveLayerReordering(
     if (!draggingId || !startOrder || !activeLayers.includes(draggingId) || !activeLayers.includes(id)) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "move";
-    if (id === draggingId) {
-      setDropTarget(null);
-      setPreviewOrder((current) => sameLayerOrder(current ?? activeLayers, startOrder) ? current : [...startOrder]);
-      return;
-    }
-    setDropTarget((current) => current === id ? current : id);
-    const next = moveLayerInPreview(startOrder, draggingId, id);
+    if (id === draggingId && !validDropTargetRef.current) return;
+
+    const targetId = getStableDropTarget(event.clientY) ?? validDropTargetRef.current ?? id;
+    if (targetId === draggingId) return;
+    validDropTargetRef.current = targetId;
+    setDropTarget((current) => current === targetId ? current : targetId);
+    const next = moveLayerInPreview(startOrder, draggingId, targetId);
+    previewOrderRef.current = next;
     setPreviewOrder((current) => sameLayerOrder(current ?? activeLayers, next) ? current : next);
   };
   const dropOn = (id: CartographicLayerId, event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
     const draggingId = draggingRef.current;
-    if (!draggingId || draggingId === id) {
+    const startOrder = dragStartOrderRef.current;
+    if (!draggingId || !startOrder) {
       draggingRef.current = null;
       dropCommittedRef.current = false;
+      previewOrderRef.current = null;
+      validDropTargetRef.current = null;
       setPreviewOrder(null);
       setDropTarget(null);
       return;
     }
+
+    const stableTarget = getStableDropTarget(event.clientY);
+    const targetId = validDropTargetRef.current
+      ? stableTarget ?? validDropTargetRef.current
+      : id === draggingId ? null : stableTarget ?? id;
+    const confirmedOrder = targetId
+      ? moveLayerInPreview(startOrder, draggingId, targetId)
+      : startOrder;
+    if (!targetId || targetId === draggingId || sameLayerOrder(startOrder, confirmedOrder)) {
+      dropCommittedRef.current = false;
+      previewOrderRef.current = null;
+      validDropTargetRef.current = null;
+      setPreviewOrder(null);
+      setDropTarget(null);
+      return;
+    }
+
     dropCommittedRef.current = true;
+    previewOrderRef.current = confirmedOrder;
+    validDropTargetRef.current = targetId;
+    setPreviewOrder(confirmedOrder);
     setDropTarget(null);
-    onReorderLayer(draggingId, id);
+    onReorderLayer(draggingId, targetId);
   };
-  const endDragging = () => {
+  const endDragging = (event: DragEvent<HTMLElement>) => {
+    const draggingId = draggingRef.current;
+    const targetId = validDropTargetRef.current;
+    const startOrder = dragStartOrderRef.current;
+    const provisionalOrder = previewOrderRef.current;
+    const listRect = listRef.current?.getBoundingClientRect();
+    const releasedWithinList = !!listRect
+      && event.clientX >= listRect.left
+      && event.clientX <= listRect.right
+      && event.clientY >= listRect.top
+      && event.clientY <= listRect.bottom;
+    const stableTarget = targetId && releasedWithinList ? getStableDropTarget(event.clientY) : null;
+    const confirmedTarget = stableTarget ?? targetId;
+    const confirmedOrder = draggingId && startOrder && confirmedTarget
+      ? moveLayerInPreview(startOrder, draggingId, confirmedTarget)
+      : provisionalOrder;
+    if (
+      !dropCommittedRef.current
+      && (event.dataTransfer.dropEffect === "move" || releasedWithinList)
+      && draggingId
+      && confirmedTarget
+      && startOrder
+      && confirmedOrder
+      && !sameLayerOrder(startOrder, confirmedOrder)
+    ) {
+      dropCommittedRef.current = true;
+      previewOrderRef.current = confirmedOrder;
+      validDropTargetRef.current = confirmedTarget;
+      setPreviewOrder(confirmedOrder);
+      setDropTarget(null);
+      onReorderLayer(draggingId, confirmedTarget);
+    }
+
     draggingRef.current = null;
     setDragging(null);
     dragStartOrderRef.current = null;
+    dragStartRowCentersRef.current.clear();
     if (!dropCommittedRef.current) {
+      previewOrderRef.current = null;
+      validDropTargetRef.current = null;
       setPreviewOrder(null);
       setDropTarget(null);
     }
