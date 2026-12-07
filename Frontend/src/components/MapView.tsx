@@ -1346,8 +1346,6 @@ export default function MapView({
     const opacity = highResolutionImageryOpacity / 100;
     primary.setOpacity(opacity);
     pending.setOpacity(opacity);
-    primary.setZIndex(14);
-    pending.setZIndex(14.01);
 
     if (!highResolutionImageryVisible) {
       primary.setVisible(false);
