@@ -193,6 +193,33 @@ export function InfoTip({ label, children }: { label: string; children: ReactNod
   </details>;
 }
 
+function ActiveLayerDragHandle({
+  label,
+  isDragging,
+  onDragStart,
+  onDragEnd,
+}: {
+  label: string;
+  isDragging: boolean;
+  onDragStart: () => void;
+  onDragEnd: () => void;
+}) {
+  return <span
+    className="active-layer-drag-handle"
+    draggable
+    data-dragging={isDragging}
+    onPointerDown={(event) => event.stopPropagation()}
+    onClick={(event) => { event.preventDefault(); event.stopPropagation(); }}
+    onDragStart={(event) => {
+      event.stopPropagation();
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", label);
+      onDragStart();
+    }}
+    onDragEnd={onDragEnd}
+  ><GripVertical size={13} aria-hidden="true" /></span>;
+}
+
 function elevationGradient(stops: readonly { valueM: number; color: string }[], minimum: number, maximum: number): string {
   const span = maximum - minimum || 1;
   return "linear-gradient(90deg, " + stops.map((stop) =>
@@ -503,9 +530,9 @@ export function CartographicLayerPanel(props: Props) {
     <section className="layer-section active-layer-order" aria-labelledby="active-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
       {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <>
-        <div className="active-layer-list">{activeLayers.map((id, index) => <div key={id} className="active-layer-card" draggable onDragStart={() => setDragging(id)} onDragOver={(event) => event.preventDefault()} onDrop={() => { if (dragging && dragging !== id) props.onReorderLayer(dragging, id); setDragging(null); }} onDragEnd={() => setDragging(null)}>
+        <div className="active-layer-list">{activeLayers.map((id, index) => <div key={id} className="active-layer-card" onDragOver={(event) => event.preventDefault()} onDrop={() => { if (dragging && dragging !== id) props.onReorderLayer(dragging, id); setDragging(null); }}>
           <details className="active-layer-accordion">
-            <summary><GripVertical size={13} aria-hidden="true" /><span>{activeLabel(id)}</span></summary>
+            <summary><ActiveLayerDragHandle label={activeLabel(id)} isDragging={dragging === id} onDragStart={() => setDragging(id)} onDragEnd={() => setDragging(null)} /><span>{activeLabel(id)}</span></summary>
             {renderSettings(id)}
           </details>
           <div className="active-layer-actions">
@@ -684,8 +711,8 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
     </section>
     <section className="layer-section active-layer-order" aria-labelledby="isolated-active-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="isolated-active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
-      {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list">{activeLayers.map((id, index) => <div key={id} className="active-layer-card" draggable onDragStart={() => setDragging(id)} onDragOver={(event) => event.preventDefault()} onDrop={() => { if (dragging && dragging !== id) layers.onReorderLayer(dragging, id); setDragging(null); }} onDragEnd={() => setDragging(null)}>
-        <details className="active-layer-accordion"><summary><GripVertical size={13} aria-hidden="true" /><span>{title(id)}</span></summary>{renderSettings(id)}</details>
+      {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list">{activeLayers.map((id, index) => <div key={id} className="active-layer-card" onDragOver={(event) => event.preventDefault()} onDrop={() => { if (dragging && dragging !== id) layers.onReorderLayer(dragging, id); setDragging(null); }}>
+        <details className="active-layer-accordion"><summary><ActiveLayerDragHandle label={title(id)} isDragging={dragging === id} onDragStart={() => setDragging(id)} onDragEnd={() => setDragging(null)} /><span>{title(id)}</span></summary>{renderSettings(id)}</details>
         <div className="active-layer-actions"><Switch checked={visible(id)} onCheckedChange={(value) => setVisible(id, value)} aria-label={"Desactivar " + title(id)} />
           <Button variant="ghost" size="icon" aria-label={"Bajar " + title(id)} disabled={index === 0} onClick={() => { const neighbor = activeLayers[index - 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronDown size={14} /></Button>
           <Button variant="ghost" size="icon" aria-label={"Subir " + title(id)} disabled={index === activeLayers.length - 1} onClick={() => { const neighbor = activeLayers[index + 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronUp size={14} /></Button>

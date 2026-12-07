@@ -6269,8 +6269,9 @@ button {
 .active-layer-order { margin-top: 0; padding-top: 0; border-top: 0; }
 .active-layer-list { display: grid; gap: 5px; }
 .active-layer-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 3px; min-width: 0; padding: 4px 5px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); color: var(--muted); }
-.active-layer-card:active { cursor: grabbing; }
 .active-layer-accordion { min-width: 0; }
+.active-layer-drag-handle { display: inline-flex; flex: 0 0 auto; align-items: center; cursor: grab; }
+.active-layer-drag-handle:active, .active-layer-drag-handle[data-dragging="true"] { cursor: grabbing; }
 .active-layer-accordion > summary { display: flex; min-height: 28px; align-items: center; gap: 5px; color: var(--text); font-size: 10px; font-weight: 600; cursor: pointer; list-style: none; }
 .active-layer-accordion > summary::-webkit-details-marker, .active-layer-accordion > summary::marker { display: none; content: ""; }
 .active-layer-accordion > summary::after { margin-left: auto; color: var(--muted); content: "+"; }
