@@ -142,6 +142,7 @@ export type AreaAnalysisState = {
     geometryRevision?: number;
     resultFingerprint?: string;
     compatible?: boolean;
+    errorCode?: string;
     errorMessage?: string;
     modelAvailability?: "available" | "unavailable" | "incompatible" | "unknown" | "no_valid_data";
     modelUnavailableReason?: string;

@@ -92,6 +92,7 @@ import { useSolarProducts } from "@/hooks/useSolarProducts";
 import { useSolarAnalysis } from "@/hooks/useSolarAnalysis";
 import { useSolarAnalysisPersistence } from "@/hooks/useSolarAnalysisPersistence";
 import { createSolarAnalysisIdentity, solarRequestGeometry, type SolarAnalysisIdentity } from "@/lib/solar-zonal-analysis";
+import { terrainRequestGeometry } from "@/lib/terrain-analysis-geometry";
 import { readSolarMapPreferences, SOLAR_PREFERENCE_KEYS, type SolarMapPreferences } from "@/lib/solar-map-preferences";
 import { selectSolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
 import { isNasaGibsProductId, NASA_GIBS_PRODUCT_IDS, type NasaGibsDateSelection, type NasaGibsProductId } from "@/lib/nasa-gibs";
@@ -1133,6 +1134,9 @@ export default function App() {
   const selectedSolarGeometry = selectedElement?.geometry.kind === "Area"
     ? solarRequestGeometry(selectedElement.geoJsonGeometry, selectedPersistentIdentity)
     : undefined;
+  const selectedTerrainGeometry = selectedElement?.geometry.kind === "Area"
+    ? terrainRequestGeometry(selectedElement.geoJsonGeometry, selectedPersistentIdentity)
+    : undefined;
   const selectedPersistentContext = selectedPersistentIdentity ? {
     projectId: selectedPersistentIdentity.projectId,
     geometryId: selectedPersistentIdentity.geometryId,
@@ -1241,10 +1245,13 @@ export default function App() {
     const projectId = projectCatalog.activeProjectId;
     const identity = geometryPersistence.analysisIdentityFor(areaId, projectId);
     if (!projectId || !identity?.eligible) return undefined;
+    const canonicalGeometry = terrainRequestGeometry(undefined, identity);
+    if (!canonicalGeometry) return undefined;
     return {
       projectId: identity.projectId,
       geometryId: identity.geometryId,
       geometryRevision: identity.geometryRevision,
+      canonicalGeometry,
       isCurrent: () => geometryPersistence.isAnalysisIdentityCurrent(areaId, projectId, identity),
     };
   }, [geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, projectCatalog.activeProjectId]);
@@ -2354,12 +2361,12 @@ export default function App() {
               setAreaPanelView("list");
             }}
             onAnalyzeArea={() => {
-              if (selectedElement.geometry.kind !== "Area" || !selectedElement.geoJsonGeometry) return;
+              if (selectedElement.geometry.kind !== "Area" || !selectedTerrainGeometry) return;
               void terrainAnalysis.analyzeArea(
                 selectedElement.id,
                 selectedElement.name,
                 selectedElement.geometryRevision,
-                selectedElement.geoJsonGeometry,
+                selectedTerrainGeometry,
                 persistentExecutionForArea(selectedElement.id),
               );
             }}

@@ -12,6 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { ASPECT_CLASSES, ASPECT_FLAT_COLOR, SLOPE_CLASSES } from "@/lib/exploration-terrain";
 import type { AreaAnalysisHydration, AreaAnalysisState, TerrainAnalysisResultResponse, TerrainVariableAnalysis } from "@/lib/terrain-analysis";
+import { PERSISTED_TERRAIN_GEOMETRY_MISMATCH } from "@/lib/terrain-analysis-geometry";
 import {
   adaptPersistentAnalysis,
   getPersistentAnalysis,
@@ -304,6 +305,7 @@ function PersistentAnalysisHistory({ context }: { context: PersistentAnalysisCon
 
 export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, onResume, persistenceContext, persistenceHint, hydration, onRetryHydration, onRetryPersistence }: TerrainAnalysisPanelProps) {
   const busy = analysis?.state === "submitting" || analysis?.state === "running";
+  const needsGeometryRecalculation = analysis?.persistence?.errorCode === PERSISTED_TERRAIN_GEOMETRY_MISMATCH;
   const hasIncompatiblePersistentResult = analysis?.state === "completed"
     && analysis.result?.persistent !== undefined
     && analysis.result.persistent.compatible_with_current_analysis === false;
@@ -348,7 +350,15 @@ export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, o
       {analysis?.persistence?.state === "saving" && <p className="analysis-persistence-badge" role="status"><LoaderCircle size={13} className="spinner" aria-hidden="true" /> Guardando resultado…</p>}
       {analysis?.persistence?.state === "saved" && <p className="analysis-persistence-badge">Resultado guardado</p>}
       {analysis?.persistence?.state === "recovered" && <p className="analysis-persistence-badge">Resultado recuperado</p>}
-      {analysis?.persistence?.state === "error" && <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>El resultado está calculado, pero no se guardó. {analysis.persistence.errorMessage}</span>{onRetryPersistence && <Button variant="ghost" size="small" onClick={() => onRetryPersistence("retry")}>Reintentar guardado</Button>}</div>}
+      {analysis?.persistence?.state === "error" && <div className="analysis-notice analysis-notice--warning" role="alert">
+        <AlertCircle size={15} aria-hidden="true" />
+        <span>{needsGeometryRecalculation
+          ? analysis.persistence.errorMessage
+          : `El resultado está calculado, pero no se guardó. ${analysis.persistence.errorMessage ?? ""}`}</span>
+        {needsGeometryRecalculation
+          ? <Button variant="ghost" size="small" disabled={batchBusy} onClick={onAnalyze}>Recalcular análisis</Button>
+          : onRetryPersistence && <Button variant="ghost" size="small" onClick={() => onRetryPersistence("retry")}>Reintentar guardado</Button>}
+      </div>}
       {analysis?.persistence?.state === "uncertain" && <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>No se pudo confirmar el guardado. Comprueba el historial antes de reenviar.</span>{onRetryPersistence && <Button variant="ghost" size="small" onClick={() => onRetryPersistence("check")}>Comprobar guardado</Button>}</div>}
       {analysis?.result?.persistent?.compatible_with_current_analysis === false && <div className="analysis-notice analysis-notice--warning" role="status"><AlertCircle size={15} aria-hidden="true" /><span>Resultado de una versión analítica anterior. Consulta sus valores, pero no se usará en la comparación vigente.</span></div>}
       {analysis?.state === "error" && (
