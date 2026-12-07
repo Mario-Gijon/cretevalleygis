@@ -927,7 +927,11 @@ export default function App() {
         if (candidate === "high-resolution-imagery") return highResolutionImageryVisible;
         if (candidate === "nasa-observation") return satelliteImageryVisible;
         if (candidate === "solar-irradiation") return !isolated && viewMode === "2d" && solarPreferences.visible;
-        if (candidate.startsWith("topography:")) return !isolated && viewMode === "2d" && topographicVisibility[candidate.slice(11) as TopographicLayerId];
+        if (candidate.startsWith("topography:")) {
+          const topographicId = candidate.slice(11) as TopographicLayerId;
+          return !isolated && topographicVisibility[topographicId]
+            && (viewMode === "2d" || viewMode === "3d" && topographicId === "hillshade");
+        }
         if (candidate === "geographic:contours") return contoursVisible;
         if (candidate.startsWith("geographic:")) return (isolated || viewMode === "2d") && overlayVisibility[candidate.slice(11) as GeographicOverlayId];
         return false;
@@ -2576,6 +2580,8 @@ export default function App() {
                 pitch={terrainCamera?.pitch ?? 58}
                 styleId={terrain3DStyle}
                 cartographicLayerOrder={cartographicLayerOrder}
+                topographicVisibility={topographicVisibility}
+                topographicOpacities={topographicOpacities}
                 contoursVisible={contoursVisible}
                 contourInterval={contourInterval}
                 contourOpacity={contourOpacity}

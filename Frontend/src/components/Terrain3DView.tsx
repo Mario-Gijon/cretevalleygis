@@ -23,6 +23,7 @@ import type { CartographicLayerId } from "@/lib/cartographic-layers";
 import { buildGibsTileUrls, gibsTileCoordinate, inspectNasaGibsTile, nasaOpacityRatio, NASA_GIBS_PRODUCTS, type NasaGibsProductId, type NasaGibsTileCoverage } from "@/lib/nasa-gibs";
 import { subscribeTerrariumDemTiles, TERRARIUM_DEM_TILE_TEMPLATE, type TerrariumDemTileEvent } from "@/lib/terrarium-dem-protocol";
 import { EXPLORATION_TERRAIN } from "@/lib/exploration-terrain";
+import type { TopographicOpacity, TopographicVisibility } from "@/lib/topographic-layers";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import type { Feature, FeatureCollection, Geometry } from "geojson";
 import { loadGlobalContourCollections } from "@/lib/global-terrain-contour-source";
@@ -42,6 +43,8 @@ type Terrain3DViewProps = {
   pitch: number;
   styleId: OpenFreeMapId;
   cartographicLayerOrder: CartographicLayerId[];
+  topographicVisibility: TopographicVisibility;
+  topographicOpacities: TopographicOpacity;
   contoursVisible: boolean;
   contourInterval: GlobalContourInterval;
   contourOpacity: number;
@@ -204,6 +207,8 @@ export default function Terrain3DView({
   pitch,
   styleId,
   cartographicLayerOrder,
+  topographicVisibility,
+  topographicOpacities,
   contoursVisible,
   contourInterval,
   contourOpacity,
@@ -243,6 +248,8 @@ export default function Terrain3DView({
   const contourSettingsRef = useRef({ visible: contoursVisible, interval: contourInterval, opacity: contourOpacity,
     majorLines: contourMajorLines, labels: contourLabels, width: contourLineWidth, color: contourLineColor });
   const contourStatusRef = useRef(onContourStatusChange);
+  const topographicVisibilityRef = useRef(topographicVisibility);
+  const topographicOpacitiesRef = useRef(topographicOpacities);
   const refreshContoursRef = useRef<(() => void) | null>(null);
   const satelliteImageryVisibleRef = useRef(satelliteImageryVisible);
   const satelliteImageryOpacityRef = useRef(satelliteImageryOpacity);
@@ -270,6 +277,8 @@ export default function Terrain3DView({
   onSelectElementRef.current = onSelectElement;
   geometryCollectionRef.current = geometryCollection;
   cartographicLayerOrderRef.current = cartographicLayerOrder;
+  topographicVisibilityRef.current = topographicVisibility;
+  topographicOpacitiesRef.current = topographicOpacities;
   contourSettingsRef.current = { visible: contoursVisible, interval: contourInterval, opacity: contourOpacity,
     majorLines: contourMajorLines, labels: contourLabels, width: contourLineWidth, color: contourLineColor };
   contourStatusRef.current = onContourStatusChange;
@@ -356,6 +365,17 @@ export default function Terrain3DView({
     const emptyContours: FeatureCollection = { type: "FeatureCollection", features: [] };
     const reportContourStatus = (status: "disabled" | "loading" | "available" | "partial" | "no-data" | "error", resolution: string | null) => {
       contourStatusRef.current(status, resolution);
+    };
+    const applyHillshadeSettings = () => {
+      if (!map.isStyleLoaded() || !map.getLayer(HILLSHADE_LAYER_ID)) return;
+      const opacity = topographicOpacitiesRef.current.hillshade;
+      const shadow = themeRef.current === "dark" ? "#17212c" : "#394637";
+      const highlight = themeRef.current === "dark" ? "#d4d2c2" : "#f4f1df";
+      map.setLayoutProperty(HILLSHADE_LAYER_ID, "visibility", topographicVisibilityRef.current.hillshade ? "visible" : "none");
+      map.setPaintProperty(HILLSHADE_LAYER_ID, "hillshade-exaggeration", opacity / 100);
+      map.setPaintProperty(HILLSHADE_LAYER_ID, "hillshade-shadow-color", shadow);
+      map.setPaintProperty(HILLSHADE_LAYER_ID, "hillshade-highlight-color", highlight);
+      map.setPaintProperty(HILLSHADE_LAYER_ID, "hillshade-accent-color", shadow);
     };
     const applyContourSettings = () => {
       if (!map.isStyleLoaded() || !map.getLayer(CONTOUR_LINE_LAYER_ID)) return;
@@ -507,10 +527,11 @@ export default function Terrain3DView({
         if (!anchor) return;
         const order = cartographicLayerOrderRef.current;
         const overlays = [
+          { id: "topography:hillshade" as CartographicLayerId, layerIds: [HILLSHADE_LAYER_ID] },
           { id: "nasa-observation" as const, layerIds: [SATELLITE_LAYER_ID] },
           { id: "high-resolution-imagery" as const, layerIds: [HIGH_RES_LAYER_ID] },
           { id: "geographic:contours" as CartographicLayerId, layerIds: [CONTOUR_LINE_LAYER_ID, CONTOUR_LABEL_LAYER_ID] },
-        ].sort((left, right) => order.indexOf(left.id) - order.indexOf(right.id));
+        ].sort((left, right) => order.indexOf(right.id) - order.indexOf(left.id));
         overlays.forEach(({ layerIds }) => {
           layerIds.forEach((layerId) => { if (map.getLayer(layerId)) map.moveLayer(layerId, anchor); });
         });
@@ -631,15 +652,18 @@ export default function Terrain3DView({
             id: HILLSHADE_LAYER_ID,
             type: "hillshade",
             source: TERRAIN_SOURCE_ID,
+            layout: { visibility: topographicVisibilityRef.current.hillshade ? "visible" : "none" },
             paint: {
-              "hillshade-exaggeration": 0.28,
+              "hillshade-exaggeration": topographicOpacitiesRef.current.hillshade / 100,
               "hillshade-shadow-color": themeRef.current === "dark" ? "#17212c" : "#394637",
               "hillshade-highlight-color": themeRef.current === "dark" ? "#d4d2c2" : "#f4f1df",
+              "hillshade-accent-color": themeRef.current === "dark" ? "#17212c" : "#394637",
               "hillshade-illumination-direction": EXPLORATION_TERRAIN.sunAzimuthDegrees,
               "hillshade-illumination-anchor": "map",
             },
           }, map.getLayer(GEOMETRY_FILL_LAYER_ID)?.id ?? firstSymbolLayer?.id);
         }
+        applyHillshadeSettings();
         if (!map.getSource(CONTOUR_SOURCE_ID)) {
           map.addSource(CONTOUR_SOURCE_ID, {
             type: "geojson",
@@ -818,7 +842,8 @@ export default function Terrain3DView({
     refreshContoursRef.current?.();
   }, [cartographicLayerOrder, satelliteImageryOpacity, satelliteImageryRetryRevision, satelliteImagerySourceId, satelliteImageryVisible, satelliteObservationDate,
     highResolutionImageryVisible, highResolutionImageryOpacity, highResolutionImagerySource,
-    contoursVisible, contourInterval, contourOpacity, contourMajorLines, contourLabels, contourLineWidth, contourLineColor, theme]);
+    contoursVisible, contourInterval, contourOpacity, contourMajorLines, contourLabels, contourLineWidth, contourLineColor,
+    topographicVisibility, topographicOpacities, theme]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -845,9 +870,15 @@ export default function Terrain3DView({
   useEffect(() => {
     const map = mapRef.current;
     if (!map?.getLayer(HILLSHADE_LAYER_ID)) return;
-    map.setPaintProperty(HILLSHADE_LAYER_ID, "hillshade-shadow-color", theme === "dark" ? "#17212c" : "#394637");
-    map.setPaintProperty(HILLSHADE_LAYER_ID, "hillshade-highlight-color", theme === "dark" ? "#d4d2c2" : "#f4f1df");
-  }, [theme]);
+    const opacity = topographicOpacities.hillshade;
+    const shadow = theme === "dark" ? "#17212c" : "#394637";
+    const highlight = theme === "dark" ? "#d4d2c2" : "#f4f1df";
+    map.setLayoutProperty(HILLSHADE_LAYER_ID, "visibility", topographicVisibility.hillshade ? "visible" : "none");
+    map.setPaintProperty(HILLSHADE_LAYER_ID, "hillshade-exaggeration", opacity / 100);
+    map.setPaintProperty(HILLSHADE_LAYER_ID, "hillshade-shadow-color", shadow);
+    map.setPaintProperty(HILLSHADE_LAYER_ID, "hillshade-highlight-color", highlight);
+    map.setPaintProperty(HILLSHADE_LAYER_ID, "hillshade-accent-color", shadow);
+  }, [theme, topographicOpacities.hillshade, topographicVisibility.hillshade]);
 
   useEffect(() => {
     const map = mapRef.current;

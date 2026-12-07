@@ -1506,7 +1506,7 @@ export default function MapView({
     const layers = baseLayersRef.current;
     if (!layers) return;
     const indexById = new globalThis.Map(cartographicLayerOrder.map((id, index) => [id, index] as const));
-    const order = (id: CartographicLayerId) => 10 + (indexById.get(id) ?? cartographicLayerOrder.length);
+    const order = (id: CartographicLayerId) => 90 - (indexById.get(id) ?? cartographicLayerOrder.length);
     layers.highResolutionImagery.setZIndex(order("high-resolution-imagery"));
     layers.highResolutionImageryPending.setZIndex(order("high-resolution-imagery") + 0.01);
     layers.nasaObservation.setZIndex(order("nasa-observation"));

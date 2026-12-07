@@ -503,7 +503,7 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
   };
   const visibleForMode = (id: CartographicLayerId) => mode === "2d"
     ? isVisible(id)
-    : id === "high-resolution-imagery" || id === "nasa-observation" || id === GLOBAL_CONTOUR_LAYER.id ? isVisible(id) : false;
+    : id === "high-resolution-imagery" || id === "nasa-observation" || id === GLOBAL_CONTOUR_LAYER.id || id === "topography:hillshade" ? isVisible(id) : false;
   const activeLayers = props.layerOrder.filter((id) => visibleForMode(id));
   const layerReorder = useActiveLayerReordering(activeLayers, props.onReorderLayer);
   const latestAvailableIndex = props.nasaDates.length - 1;
@@ -692,12 +692,14 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
       subtitle: props.solarSelectedProduct ? `${props.solarSource} · ${props.solarPlane === "horizontal" ? "Horizontal" : "Óptima"}` : props.solarCatalog.status === "loading" ? "Consultando catálogo" : "No disponible",
       info: "Irradiación anual publicada como capa cartográfica; no se utiliza como criterio analítico.",
     }] : []),
-    ...layerNames.filter(() => mode === "2d").map((id) => ({
+    ...layerNames.filter((id) => mode === "2d" || id === "hillshade").map((id) => ({
       id: ("topography:" + id) as CartographicLayerId,
       title: TOPOGRAPHIC_LAYERS[id].title,
       preview: "terrain-" + id,
       subtitle: id === "hillshade" ? "Sombreado" : id === "elevation" ? "Metros" : id === "slope" ? "Porcentaje" : "Azimut",
-      info: TOPOGRAPHIC_LAYERS[id].description + " · Mapzen Terrain Tiles.",
+      info: mode === "3d"
+        ? "Sombreado derivado del mismo DEM que forma el terreno. La intensidad controla hillshade-exaggeration; MapLibre no ofrece opacidad independiente para esta capa. El visor global 3D tampoco colorea el DEM por elevación ni calcula pendientes u orientación."
+        : TOPOGRAPHIC_LAYERS[id].description + " · Mapzen Terrain Tiles.",
     })),
   ];
 
@@ -772,8 +774,8 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
           </details>
           <div className="active-layer-actions">
             <Switch checked={isVisible(id)} onCheckedChange={(visible) => setVisible(id, visible)} aria-label={"Desactivar " + activeLabel(id)} />
-            <Button variant="ghost" size="icon" aria-label={"Bajar " + activeLabel(id)} disabled={index === 0} onClick={() => props.onMoveLayer(id, -1)}><ChevronDown size={14} /></Button>
-            <Button variant="ghost" size="icon" aria-label={"Subir " + activeLabel(id)} disabled={index === activeLayers.length - 1} onClick={() => props.onMoveLayer(id, 1)}><ChevronUp size={14} /></Button>
+            <Button variant="ghost" size="icon" aria-label={"Bajar " + activeLabel(id)} disabled={index === activeLayers.length - 1} onClick={() => props.onMoveLayer(id, 1)}><ChevronDown size={14} /></Button>
+            <Button variant="ghost" size="icon" aria-label={"Subir " + activeLabel(id)} disabled={index === 0} onClick={() => props.onMoveLayer(id, -1)}><ChevronUp size={14} /></Button>
           </div>
         </div>)}</div>
       </>}
@@ -949,8 +951,8 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
       {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
         <details className="active-layer-accordion"><summary><ActiveLayerDragHandle label={title(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{title(id)}</span></summary>{renderSettings(id)}</details>
         <div className="active-layer-actions"><Switch checked={visible(id)} onCheckedChange={(value) => setVisible(id, value)} aria-label={"Desactivar " + title(id)} />
-          <Button variant="ghost" size="icon" aria-label={"Bajar " + title(id)} disabled={index === 0} onClick={() => { const neighbor = layerReorder.orderedLayers[index - 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronDown size={14} /></Button>
-          <Button variant="ghost" size="icon" aria-label={"Subir " + title(id)} disabled={index === layerReorder.orderedLayers.length - 1} onClick={() => { const neighbor = layerReorder.orderedLayers[index + 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronUp size={14} /></Button>
+          <Button variant="ghost" size="icon" aria-label={"Bajar " + title(id)} disabled={index === layerReorder.orderedLayers.length - 1} onClick={() => { const neighbor = layerReorder.orderedLayers[index + 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronDown size={14} /></Button>
+          <Button variant="ghost" size="icon" aria-label={"Subir " + title(id)} disabled={index === 0} onClick={() => { const neighbor = layerReorder.orderedLayers[index - 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronUp size={14} /></Button>
         </div>
       </div>)}</div>}
     </section>

@@ -32,5 +32,6 @@ export function normalizeIsolatedTopographicPreferences(
 }
 
 export function cartographicLayerRenderOrder(order: readonly CartographicLayerId[], id: CartographicLayerId): number {
-  return 1.2 + Math.max(0, order.indexOf(id)) * 0.01;
+  const index = order.indexOf(id);
+  return 1.2 + (index < 0 ? 0 : order.length - index) * 0.01;
 }

@@ -994,6 +994,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       for (const textureGroup of Object.values(textureGroupsRef.current)) {
         textureGroup?.traverse((child) => {
           if (!(child instanceof THREE.Mesh)) return;
+          if (!textureGroup.name.startsWith("topography:")) child.geometry.dispose();
           const materials = Array.isArray(child.material) ? child.material : [child.material];
           materials.forEach((overlayMaterial) => {
             if (overlayMaterial instanceof THREE.MeshBasicMaterial || overlayMaterial instanceof THREE.MeshStandardMaterial) overlayMaterial.map?.dispose();
@@ -1098,6 +1099,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
         terrainGroup.remove(old);
         old.traverse((child) => {
           if (!(child instanceof THREE.Mesh)) return;
+          child.geometry.dispose();
           const materials = Array.isArray(child.material) ? child.material : [child.material];
           materials.forEach((material) => {
             if (material instanceof THREE.MeshBasicMaterial) material.map?.dispose();
@@ -1133,7 +1135,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
         if (!active || controller.signal.aborted || textureControllersRef.current[id] !== controller) return;
         const texture = new THREE.CanvasTexture(result.canvas);
         texture.flipY = true;
-        texture.channel = 2;
+        texture.channel = 0;
         texture.colorSpace = THREE.SRGBColorSpace;
         texture.wrapS = THREE.ClampToEdgeWrapping;
         texture.wrapT = THREE.ClampToEdgeWrapping;
@@ -1151,7 +1153,8 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
           const data = variants[extent].data;
           const geometry = overlayGeometriesRef.current[extent];
           if (!data || data.triangleCount === 0 || !geometry) continue;
-          if (!geometry.getAttribute("uv2")) geometry.setAttribute("uv2", new THREE.BufferAttribute(terrainTextureUvForMesh(model, data, result.mercatorExtent), 2));
+          const projectedGeometry = geometry.clone();
+          projectedGeometry.setAttribute("uv", new THREE.BufferAttribute(terrainTextureUvForMesh(model, data, result.mercatorExtent), 2));
           const material = new THREE.MeshBasicMaterial({
             map: texture,
             transparent: true,
@@ -1164,7 +1167,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
             side: THREE.FrontSide,
             toneMapped: false,
           });
-          const overlay = new THREE.Mesh(geometry, material);
+          const overlay = new THREE.Mesh(projectedGeometry, material);
           overlay.name = `${id} ${extent} texture`;
           const stackLayerId: CartographicLayerId = id === "imagery" ? "high-resolution-imagery" : id === "nasa" ? "nasa-observation" : id === "solar" ? SOLAR_CARTOGRAPHIC_LAYER_ID : id;
           overlay.renderOrder = cartographicLayerRenderOrder(cartographicLayerOrderRef.current, stackLayerId);
@@ -1189,7 +1192,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
         delete textureRequestKeysRef.current[id];
         setTextureStatus((current) => ({
           ...current,
-          [id]: id === "nasa" && reason instanceof TerrainTextureNoCoverageError ? "unavailable" : "error",
+          [id]: id === "nasa" && reason instanceof TerrainTextureNoCoverageError ? "no-observations" : "error",
         }));
       }
     };

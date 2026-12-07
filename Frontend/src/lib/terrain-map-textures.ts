@@ -109,6 +109,38 @@ function nasaTileContainsData(bitmap: ImageBitmap): boolean {
   }
 }
 
+function nasaModelCoverageRatio(
+  canvas: HTMLCanvasElement,
+  tileExtent: [number, number, number, number],
+  modelExtent: [number, number, number, number],
+): number | null {
+  const width = tileExtent[2] - tileExtent[0];
+  const height = tileExtent[3] - tileExtent[1];
+  if (!(width > 0) || !(height > 0)) return null;
+  const sourceX = Math.max(0, (modelExtent[0] - tileExtent[0]) / width * canvas.width);
+  const sourceY = Math.max(0, (tileExtent[3] - modelExtent[3]) / height * canvas.height);
+  const sourceWidth = Math.min(canvas.width - sourceX, (modelExtent[2] - modelExtent[0]) / width * canvas.width);
+  const sourceHeight = Math.min(canvas.height - sourceY, (modelExtent[3] - modelExtent[1]) / height * canvas.height);
+  if (!(sourceWidth > 0) || !(sourceHeight > 0)) return null;
+  const sample = document.createElement("canvas");
+  sample.width = 32;
+  sample.height = 32;
+  const context = sample.getContext("2d", { willReadFrequently: true });
+  if (!context) return null;
+  try {
+    context.drawImage(canvas, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, sample.width, sample.height);
+    const pixels = context.getImageData(0, 0, sample.width, sample.height).data;
+    let dataPixels = 0;
+    const pixelCount = pixels.length / 4;
+    for (let index = 0; index < pixels.length; index += 4) {
+      if (Math.max(pixels[index], pixels[index + 1], pixels[index + 2]) > 12) dataPixels += 1;
+    }
+    return dataPixels / pixelCount;
+  } catch {
+    return null;
+  }
+}
+
 async function xyzCanvas(
   extent: [number, number, number, number],
   maxZoom: number,
@@ -160,7 +192,9 @@ async function xyzCanvas(
       const failure = settled.find((result) => result.status === "rejected");
       throw failure?.status === "rejected" ? failure.reason : new Error("No se pudo consultar la fuente NASA GIBS.");
     }
-    return { canvas, extent: layout.extent, partialCoverage: coverage === "partial" };
+    const modelCoverage = nasaModelCoverageRatio(canvas, layout.extent, extent);
+    if (modelCoverage !== null && modelCoverage < 0.005) throw new TerrainTextureNoCoverageError();
+    return { canvas, extent: layout.extent, partialCoverage: coverage === "partial" || modelCoverage !== null && modelCoverage < 0.995 };
   }
   if (coveredTiles === 0) throw new Error("La fuente no devolvió teselas disponibles para esta fecha y cobertura.");
   return { canvas, extent: layout.extent, partialCoverage: coveredTiles < settled.length };
