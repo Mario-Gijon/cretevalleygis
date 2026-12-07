@@ -364,6 +364,51 @@
   pointer-events: none;
 }
 
+.isolated-terrain-attribution {
+  position: absolute;
+  z-index: 4;
+  bottom: 10px;
+  left: 12px;
+}
+
+.isolated-terrain-attribution .layer-info > summary {
+  width: 27px;
+  height: 27px;
+  border-color: var(--border-strong);
+  background: var(--surface-raised);
+  box-shadow: 0 2px 8px rgb(5 41 76 / 16%);
+}
+
+.isolated-terrain-attribution .layer-info[open] > span[role="tooltip"] {
+  position: fixed;
+  top: auto;
+  right: auto;
+  bottom: 48px;
+  left: 16px;
+  width: min(360px, calc(100vw - 32px));
+  max-height: min(45vh, 300px);
+  overflow: auto;
+  font-size: 11px;
+}
+
+.isolated-terrain-info .layer-info[open] > span[role="tooltip"] {
+  position: fixed;
+  z-index: 1000;
+  top: auto;
+  right: 24px;
+  bottom: 18px;
+  width: min(340px, calc(100vw - 40px));
+  max-height: min(45vh, 320px);
+  overflow: auto;
+  font-size: 11px;
+}
+
+.isolated-terrain-shape-control > span {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .isolated-terrain-state {
   position: absolute;
   z-index: 2;

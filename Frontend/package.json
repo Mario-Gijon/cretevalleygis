@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "test:terrain-model": "node --experimental-strip-types scripts/test-terrain-model-mesh.mjs",
+    "test:isolated-terrain-layers": "node --experimental-strip-types scripts/test-isolated-terrain-layers.mjs",
     "test:global-terrain-contours": "node --experimental-strip-types scripts/test-global-terrain-contours.mjs",
     "test:terrain-coordinate-projection": "node --experimental-strip-types scripts/test-terrain-coordinate-projection.mjs",
     "test:high-resolution-imagery": "node --experimental-strip-types scripts/test-high-resolution-imagery.mjs",
