@@ -6268,7 +6268,9 @@ button {
 .active-layer-count { display: inline-flex; min-width: 19px; height: 19px; align-items: center; justify-content: center; border-radius: 10px; background: var(--accent-soft); color: var(--cv-blue); font-size: 9px; font-weight: 700; }
 .active-layer-order { margin-top: 0; padding-top: 0; border-top: 0; }
 .active-layer-list { display: grid; gap: 5px; }
-.active-layer-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 3px; min-width: 0; padding: 4px 5px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); color: var(--muted); }
+.active-layer-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 3px; min-width: 0; padding: 4px 5px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-raised); color: var(--muted); transition: box-shadow 180ms ease, border-color 180ms ease, background-color 180ms ease; }
+.active-layer-card[data-dragging="true"] { position: relative; z-index: 1; pointer-events: none; border-color: var(--cv-blue); background: var(--surface-raised); box-shadow: 0 7px 18px rgb(5 41 76 / 24%); }
+.active-layer-card[data-drop-target="true"] { border-color: var(--cv-blue); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--cv-blue); }
 .active-layer-accordion { min-width: 0; }
 .active-layer-drag-handle { display: inline-flex; flex: 0 0 auto; align-items: center; cursor: grab; }
 .active-layer-drag-handle:active, .active-layer-drag-handle[data-dragging="true"] { cursor: grabbing; }
@@ -6283,6 +6285,7 @@ button {
 .active-layer-actions .layer-switch[data-state="checked"] .layer-switch__thumb { transform: translateX(20px); }
 .layer-active-settings { display: grid; gap: 8px; padding: 8px 2px 3px; border-top: 1px solid var(--border); }
 .layer-active-settings > .layer-info { justify-self: end; }
+@media (prefers-reduced-motion: reduce) { .active-layer-card { transition: none; } }
 .geographic-layer-section { padding-top: 8px; border-top: 1px solid var(--border); }
 .visual-layer-section { min-width: 0; }
 .base-map-preview--nasa { background: radial-gradient(ellipse at 30% 50%, #75977a 0 15%, transparent 16%), radial-gradient(ellipse at 66% 38%, #82918a 0 14%, transparent 15%), linear-gradient(135deg, #253d4d, #607267); }

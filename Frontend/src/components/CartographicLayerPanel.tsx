@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import {
   ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GripVertical, Info, RefreshCw,
   MapPinned, ScanLine, Waves, Droplets,
@@ -220,6 +220,138 @@ function ActiveLayerDragHandle({
   ><GripVertical size={13} aria-hidden="true" /></span>;
 }
 
+function moveLayerInPreview(order: CartographicLayerId[], from: CartographicLayerId, to: CartographicLayerId) {
+  const fromIndex = order.indexOf(from);
+  const toIndex = order.indexOf(to);
+  if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) return order;
+  const next = [...order];
+  next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, from);
+  return next;
+}
+
+function sameLayerOrder(left: CartographicLayerId[], right: CartographicLayerId[]) {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+
+function useActiveLayerReordering(
+  activeLayers: CartographicLayerId[],
+  onReorderLayer: (from: CartographicLayerId, to: CartographicLayerId) => void,
+) {
+  const [dragging, setDragging] = useState<CartographicLayerId | null>(null);
+  const [previewOrder, setPreviewOrder] = useState<CartographicLayerId[] | null>(null);
+  const [dropTarget, setDropTarget] = useState<CartographicLayerId | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const draggingRef = useRef<CartographicLayerId | null>(null);
+  const dragStartOrderRef = useRef<CartographicLayerId[] | null>(null);
+  const dropCommittedRef = useRef(false);
+  const previousRectsRef = useRef(new Map<CartographicLayerId, DOMRect>());
+  const animationsRef = useRef(new Map<CartographicLayerId, Animation>());
+  const activeIds = new Set(activeLayers);
+  const orderedLayers = previewOrder
+    ? [...previewOrder.filter((id) => activeIds.has(id)), ...activeLayers.filter((id) => !previewOrder.includes(id))]
+    : activeLayers;
+  const orderKey = orderedLayers.join("\u0000");
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list) {
+      animationsRef.current.forEach((animation) => animation.cancel());
+      animationsRef.current.clear();
+      previousRectsRef.current.clear();
+      return;
+    }
+    const cards = Array.from(list.querySelectorAll<HTMLElement>("[data-layer-id]"));
+    const currentlyVisibleRects = new Map(cards.map((card) => [card.dataset.layerId as CartographicLayerId, card.getBoundingClientRect()]));
+    const wasAnimating = new Set(animationsRef.current.keys());
+    animationsRef.current.forEach((animation) => animation.cancel());
+    animationsRef.current.clear();
+    const nextRects = new Map(cards.map((card) => [card.dataset.layerId as CartographicLayerId, card.getBoundingClientRect()]));
+
+    if (typeof window !== "undefined" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      cards.forEach((card) => {
+        const id = card.dataset.layerId as CartographicLayerId;
+        const from = wasAnimating.has(id) ? currentlyVisibleRects.get(id) : previousRectsRef.current.get(id);
+        const to = nextRects.get(id);
+        if (!from || !to) return;
+        const x = from.left - to.left;
+        const y = from.top - to.top;
+        if (Math.abs(x) < 0.5 && Math.abs(y) < 0.5) return;
+        const animation = card.animate(
+          [{ transform: `translate(${x}px, ${y}px)` }, { transform: "translate(0, 0)" }],
+          { duration: 180, easing: "cubic-bezier(0.2, 0.75, 0.25, 1)" },
+        );
+        animation.onfinish = () => {
+          if (animationsRef.current.get(id) === animation) animationsRef.current.delete(id);
+        };
+        animationsRef.current.set(id, animation);
+      });
+    }
+    previousRectsRef.current = nextRects;
+  }, [orderKey]);
+
+  useEffect(() => () => {
+    animationsRef.current.forEach((animation) => animation.cancel());
+    animationsRef.current.clear();
+  }, []);
+
+  useEffect(() => {
+    if (dropCommittedRef.current && previewOrder && sameLayerOrder(activeLayers, previewOrder)) {
+      dropCommittedRef.current = false;
+      setPreviewOrder(null);
+    }
+  }, [activeLayers, previewOrder]);
+
+  const startDragging = (id: CartographicLayerId) => {
+    draggingRef.current = id;
+    dragStartOrderRef.current = [...activeLayers];
+    dropCommittedRef.current = false;
+    setPreviewOrder([...activeLayers]);
+    setDropTarget(null);
+    setDragging(id);
+  };
+  const dragOver = (id: CartographicLayerId, event: DragEvent<HTMLDivElement>) => {
+    const draggingId = draggingRef.current;
+    const startOrder = dragStartOrderRef.current;
+    if (!draggingId || !startOrder || !activeLayers.includes(draggingId) || !activeLayers.includes(id)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    if (id === draggingId) {
+      setDropTarget(null);
+      setPreviewOrder((current) => sameLayerOrder(current ?? activeLayers, startOrder) ? current : [...startOrder]);
+      return;
+    }
+    setDropTarget((current) => current === id ? current : id);
+    const next = moveLayerInPreview(startOrder, draggingId, id);
+    setPreviewOrder((current) => sameLayerOrder(current ?? activeLayers, next) ? current : next);
+  };
+  const dropOn = (id: CartographicLayerId, event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const draggingId = draggingRef.current;
+    if (!draggingId || draggingId === id) {
+      draggingRef.current = null;
+      dropCommittedRef.current = false;
+      setPreviewOrder(null);
+      setDropTarget(null);
+      return;
+    }
+    dropCommittedRef.current = true;
+    setDropTarget(null);
+    onReorderLayer(draggingId, id);
+  };
+  const endDragging = () => {
+    draggingRef.current = null;
+    setDragging(null);
+    dragStartOrderRef.current = null;
+    if (!dropCommittedRef.current) {
+      setPreviewOrder(null);
+      setDropTarget(null);
+    }
+  };
+
+  return { dragging, dropTarget, listRef, orderedLayers, startDragging, dragOver, dropOn, endDragging };
+}
+
 function elevationGradient(stops: readonly { valueM: number; color: string }[], minimum: number, maximum: number): string {
   const span = maximum - minimum || 1;
   return "linear-gradient(90deg, " + stops.map((stop) =>
@@ -242,8 +374,11 @@ function activeLabel(id: CartographicLayerId): string {
 }
 
 export function CartographicLayerPanel(props: Props) {
-  const [dragging, setDragging] = useState<CartographicLayerId | null>(null);
   if (props.mode === "isolated") return <IsolatedTerrainLayerPanel props={props} />;
+  return <GlobalCartographicLayerPanel props={props} />;
+}
+
+function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
   const mode = props.mode ?? "2d";
   const { baseMap, openFreeMapStatus, qgisUnavailable, baseMapNotice } = props;
   const layerNames = Object.keys(TOPOGRAPHIC_LAYERS) as TopographicLayerId[];
@@ -271,6 +406,7 @@ export function CartographicLayerPanel(props: Props) {
     ? isVisible(id)
     : id === "high-resolution-imagery" || id === "nasa-observation" || id === GLOBAL_CONTOUR_LAYER.id ? isVisible(id) : false;
   const activeLayers = props.layerOrder.filter((id) => visibleForMode(id));
+  const layerReorder = useActiveLayerReordering(activeLayers, props.onReorderLayer);
   const latestAvailableIndex = props.nasaDates.length - 1;
   const currentDateIndex = props.effectiveNasaDate ? props.nasaDates.indexOf(props.effectiveNasaDate) : -1;
   const elevationGradientAbsolute = elevationGradient(ABSOLUTE_ELEVATION_STOPS, 0, ABSOLUTE_ELEVATION_MAX_M);
@@ -530,9 +666,9 @@ export function CartographicLayerPanel(props: Props) {
     <section className="layer-section active-layer-order" aria-labelledby="active-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
       {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <>
-        <div className="active-layer-list">{activeLayers.map((id, index) => <div key={id} className="active-layer-card" onDragOver={(event) => event.preventDefault()} onDrop={() => { if (dragging && dragging !== id) props.onReorderLayer(dragging, id); setDragging(null); }}>
+        <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
           <details className="active-layer-accordion">
-            <summary><ActiveLayerDragHandle label={activeLabel(id)} isDragging={dragging === id} onDragStart={() => setDragging(id)} onDragEnd={() => setDragging(null)} /><span>{activeLabel(id)}</span></summary>
+            <summary><ActiveLayerDragHandle label={activeLabel(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{activeLabel(id)}</span></summary>
             {renderSettings(id)}
           </details>
           <div className="active-layer-actions">
@@ -547,7 +683,6 @@ export function CartographicLayerPanel(props: Props) {
 }
 
 function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
-  const [dragging, setDragging] = useState<CartographicLayerId | null>(null);
   const layers = props.isolated;
   const geographicIds = Object.keys(GEOGRAPHIC_OVERLAYS) as GeographicOverlayId[];
   const visible = (id: CartographicLayerId) => id === "high-resolution-imagery"
@@ -573,6 +708,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
     id === "high-resolution-imagery" || id === "nasa-observation"
       ? visible(id)
       : (id === SOLAR_CARTOGRAPHIC_LAYER_ID || id.startsWith("topography:") || id === GLOBAL_CONTOUR_LAYER.id || id.startsWith("geographic:")) && visible(id));
+  const layerReorder = useActiveLayerReordering(activeLayers, layers.onReorderLayer);
   const renderOpacity = (label: string, id: string, value: number, onChange: (value: number) => void) => (
     <label className="topographic-opacity" htmlFor={id}>
       <span>{label}</span><output>{value}%</output>
@@ -711,11 +847,11 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
     </section>
     <section className="layer-section active-layer-order" aria-labelledby="isolated-active-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="isolated-active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
-      {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list">{activeLayers.map((id, index) => <div key={id} className="active-layer-card" onDragOver={(event) => event.preventDefault()} onDrop={() => { if (dragging && dragging !== id) layers.onReorderLayer(dragging, id); setDragging(null); }}>
-        <details className="active-layer-accordion"><summary><ActiveLayerDragHandle label={title(id)} isDragging={dragging === id} onDragStart={() => setDragging(id)} onDragEnd={() => setDragging(null)} /><span>{title(id)}</span></summary>{renderSettings(id)}</details>
+      {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
+        <details className="active-layer-accordion"><summary><ActiveLayerDragHandle label={title(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{title(id)}</span></summary>{renderSettings(id)}</details>
         <div className="active-layer-actions"><Switch checked={visible(id)} onCheckedChange={(value) => setVisible(id, value)} aria-label={"Desactivar " + title(id)} />
-          <Button variant="ghost" size="icon" aria-label={"Bajar " + title(id)} disabled={index === 0} onClick={() => { const neighbor = activeLayers[index - 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronDown size={14} /></Button>
-          <Button variant="ghost" size="icon" aria-label={"Subir " + title(id)} disabled={index === activeLayers.length - 1} onClick={() => { const neighbor = activeLayers[index + 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronUp size={14} /></Button>
+          <Button variant="ghost" size="icon" aria-label={"Bajar " + title(id)} disabled={index === 0} onClick={() => { const neighbor = layerReorder.orderedLayers[index - 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronDown size={14} /></Button>
+          <Button variant="ghost" size="icon" aria-label={"Subir " + title(id)} disabled={index === layerReorder.orderedLayers.length - 1} onClick={() => { const neighbor = layerReorder.orderedLayers[index + 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronUp size={14} /></Button>
         </div>
       </div>)}</div>}
     </section>
