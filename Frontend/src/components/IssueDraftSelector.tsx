@@ -359,8 +359,13 @@ export function IssueDraftSelector({
         <Button size="icon" variant="ghost" onClick={close} disabled={busy || savePending} aria-label="Cerrar preparación"><X size={18} /></Button>
       </header>
       <div className="issue-selector-body">
+        <ol className="issue-stepper" aria-label="Pasos de preparación">
+          {["Alternativas", "Criterios", "Revisión"].map((label, index) => <li key={label} aria-current={step === index ? "step" : undefined} data-complete={step > index || undefined}>
+            <span>{index + 1}</span><strong>{label}</strong>
+          </li>)}
+        </ol>
         <div className="issue-selector-heading">
-          <h3>{["Alternativas", "Criterios", "Resumen"][step]}</h3>
+          <h3>{["Alternativas", "Criterios", "Revisión"][step]}</h3>
           <span className="issue-selector-count" aria-live="polite">{alternatives.length} seleccionadas</span>
         </div>
         {draft && !draftId && !confirmReplacement && <Button variant="ghost" size="small" className="issue-new-draft"
@@ -402,16 +407,17 @@ export function IssueDraftSelector({
         </div>}
         {loading || projectStatus.loading ? <p role="status">Cargando…</p> : step === 2 ? <>
           {catalog && <Button variant="ghost" size="small" disabled={editBlocked || !alternatives.length}
-            onClick={() => setCoverageRetry((value) => value + 1)}>{exactReviewing ? "Revisando preview exacto…" : "Actualizar preview exacto"}</Button>}
+            onClick={() => setCoverageRetry((value) => value + 1)}>{exactReviewing ? "Revisando resultados…" : "Actualizar revisión"}</Button>}
           <ol className="issue-selector-summary">
             {alternatives.map((item) => <li key={draftGeometryKey(item)}>{item.name} <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"}</small></li>)}
           </ol>
           {catalog && <IssueCriteriaSummary catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria}
             projectNames={projectNames} persistedSolarSelected={persistedSolarSelected} />}
           {draft?.hasGeneratedSelection && !draft.generatedSelectionCurrent && <fieldset className="issue-merge-mode">
-            <legend>Selección GIS existente</legend>
+            <legend>Alternativas y criterios GIS existentes</legend>
             <label><input type="radio" name="issue-merge" checked={generateMode === "append"} onChange={() => setGenerateMode("append")} disabled={editBlocked} /> Añadir a la selección</label>
             <label><input type="radio" name="issue-merge" checked={generateMode === "replace"} onChange={() => setGenerateMode("replace")} disabled={editBlocked} /> Reemplazar selección GIS</label>
+            <small>Reemplazar solo retira los elementos GIS; las alternativas y criterios manuales del Issue se conservan.</small>
           </fieldset>}
         </> : step === 1 ? (catalog ? <IssueCriteriaStep catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria} disabled={editBlocked}
           onSelect={(criteria) => { void save({ ...selection, criteria }); }} /> : !coverageError && <p role="status">Cargando criterios…</p>) : <>
@@ -437,10 +443,10 @@ export function IssueDraftSelector({
             || (solarSelected && (!draft?.preparationReviewed || coverage?.solar_publication_eligibility.eligible !== true)) || !draft}
             onClick={() => { void generate(); }}>{busy ? "Generando…" : draft?.generatedSelectionCurrent ? "Abrir borrador en DSS" : "Generar y abrir DSS"}</Button>
           {solarSelected && <small className="issue-solar-blocked">{coverage?.solar_publication_eligibility.eligible === true && draft?.preparationReviewed
-            ? "El preview exacto está revisado para esta versión del borrador."
+            ? "La revisión está confirmada para esta versión del borrador."
             : coverage?.solar_publication_eligibility.eligible === false
               ? "La cobertura o compatibilidad solar no permite publicar esta selección."
-              : "Se debe revisar el preview exacto de esta selección antes de publicar."}</small>}
+              : "Revisa los resultados de esta selección antes de publicar."}</small>}
         </> : step === 1 ? <>
           <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 0 }); }}>Atrás</Button>
           <Button size="small" disabled={editBlocked || !catalog || problems.length > 0 || incompatibleCriteria.length > 0}

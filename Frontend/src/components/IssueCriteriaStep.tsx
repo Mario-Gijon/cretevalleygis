@@ -75,11 +75,11 @@ export function IssueCriteriaStep({
       const allSelected = compatible.length > 0 && compatible.every(({ id }) => selected.includes(id));
       const solarCategory = category.id === "solar";
       return <details className="issue-selector-folder issue-criteria-category" key={category.id} open>
-        <summary>{category.name}</summary>
+        <summary><span>{category.name}</span><small>{compatible.length} criterios disponibles</small></summary>
         {solarCategory && <div className="issue-solar-intro">
-          <strong>PVGIS 6 · 2014–2024</strong>
-          <span>kWh/m²/año · recomendación: maximizar</span>
-          <small>Los indicadores usan snapshots guardados de PVGIS. Pueden estar correlacionados; la selección se guarda en el borrador y la publicación exige cobertura completa y compatibilidad global.</small>
+          <strong>PVGIS 6 · kWh/m²/año</strong>
+          <span>Recomendación: maximizar</span>
+          <InfoTooltip label="Sobre los criterios solares">Periodo 2014–2024. Procedencia: PVGIS 6. Los indicadores pueden estar correlacionados. La selección queda guardada en el borrador y requiere cobertura completa y compatibilidad global antes de publicarse.</InfoTooltip>
         </div>}
         <label className="issue-selector-row">
           <input type="checkbox" checked={allSelected} disabled={disabled || compatible.length === 0} onChange={() => {

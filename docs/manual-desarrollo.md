@@ -1889,3 +1889,7 @@ Las capturas reales de QA y los JSON de evidencia se guardaron fuera de Git en `
 3. Definir cuatro contratos antes de codificar: catálogo y verificación del producto; estadística zonal con cobertura/representatividad; snapshot persistente e inmutable; y elegibilidad/compatibilidad DSS con unidades y direcciones.
 4. Probar primero el pipeline con datos sintéticos y una fuente aprobada, incluidas autorización, concurrencia, publicación y lectura histórica; no inferir rendimiento de turbinas ni producción eléctrica sin un modelo y supuestos aprobados.
 5. Planificar integración visual y matemática en una revisión separada. 04D no está iniciado y esta sección no instala datos, servicios ni criterios eólicos.
+
+## UX.06 — Preparación GIS–DSS
+
+El asistente de Issues presenta tres pasos visibles: Alternativas, Criterios y Revisión. La selección de proyectos conserva nombre, tipo y estado; los criterios mantienen unidades, elegibilidad individual y compatibilidad del conjunto. Los detalles metodológicos PVGIS se consultan desde ayuda contextual. La revisión exacta continúa ligada a la versión del borrador y al fingerprint; la interfaz denomina esta acción «Actualizar revisión» y bloquea la publicación hasta que la selección sea válida. `append` conserva las entradas manuales y `replace` sustituye únicamente la selección GIS administrada. Las publicaciones históricas son de solo lectura y distinguen la geometría archivada de la cartografía actual.
