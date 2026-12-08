@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronRight, Folder, MapPin, Pentagon, RefreshCw, Route, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronRight, Folder, MapPin, Pentagon, Route, X } from "lucide-react";
 import { IssueCriteriaStep, IssueCriteriaSummary, supportsSelection } from "@/components/IssueCriteriaStep";
 import {
   createIssuePreparationIdentity, getIssuePreparationCatalog, isCurrentIssuePreparationIdentity,
@@ -376,12 +376,12 @@ export function IssueDraftSelector({
             <span className="issue-stepper__copy"><strong>{label}</strong><small>{step > index ? "Completado" : step === index ? "En curso" : "Pendiente"}</small></span>
           </li>)}
         </ol>
-        <div className="issue-step-heading">
+        {step < 2 && <div className="issue-step-heading">
           <div><span className="issue-step-eyebrow">PASO {String(step + 1).padStart(2, "0")} / 03</span>
             <h3>{stepCopy.title}</h3><p>{stepCopy.description}</p></div>
           {draft && !draftId && !confirmReplacement && <Button variant="ghost" size="small" className="issue-new-draft"
             disabled={editBlocked} onClick={() => setConfirmReplacement(true)}>Empezar otro borrador</Button>}
-        </div>
+        </div>}
         {confirmReplacement && <section className="issue-replace-draft" aria-label="Confirmar nuevo borrador">
           <p>Se descartarán el borrador activo y su selección GIS.</p>
           <Button size="small" variant="ghost" disabled={busy} onClick={() => setConfirmReplacement(false)}>Cancelar</Button>
@@ -418,15 +418,12 @@ export function IssueDraftSelector({
           }}>Quitar incompatibles</Button>
         </div>}
         {loading || projectStatus.loading ? <p role="status">Cargando…</p> : step === 2 ? <>
-          {catalog && <section className="issue-review-section">
-            <header className="issue-review-section__header">
-              <div><span className="issue-step-eyebrow">RESUMEN</span><h3>Revisión de la selección</h3></div>
-              <Button variant="outline" size="small" className="issue-refresh-review" disabled={editBlocked || !alternatives.length}
-                onClick={() => setCoverageRetry((value) => value + 1)}><RefreshCw size={15} aria-hidden="true" />
-                {exactReviewing ? "Actualizando…" : "Actualizar revisión"}</Button>
-            </header>
+          {catalog && <section className="issue-review-section" aria-label="Resultados de la revisión">
             <IssueCriteriaSummary catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria}
-              projectNames={projectNames} persistedSolarSelected={persistedSolarSelected} coverageError={coverageError} />
+              projectNames={projectNames} persistedSolarSelected={persistedSolarSelected} coverageError={coverageError}
+              refreshing={exactReviewing} refreshDisabled={editBlocked || !alternatives.length}
+              onRefresh={() => setCoverageRetry((value) => value + 1)}
+              onStartNewDraft={draft && !draftId && !confirmReplacement && !editBlocked ? () => setConfirmReplacement(true) : undefined} />
           </section>}
           {draft?.hasGeneratedSelection && !draft.generatedSelectionCurrent && <fieldset className="issue-merge-mode">
             <legend>Cómo aplicar la selección GIS</legend>

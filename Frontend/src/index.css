@@ -7636,3 +7636,147 @@ button {
 @media (max-width: 600px) {
   .issue-criteria-category--solar .issue-criterion-list { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* UX.06.FIX — compact working layout for the GIS–DSS assistant */
+.issue-selector {
+  width: min(1180px, calc(100vw - 24px));
+  max-height: min(880px, calc(100dvh - 24px));
+  border-radius: 18px;
+}
+.issue-selector .project-manager-dialog__shell {
+  height: min(880px, calc(100dvh - 24px));
+}
+.issue-selector-header {
+  min-height: 78px;
+  padding: 14px 24px;
+}
+.issue-selector-header h2 { font-size: 18px; }
+.issue-selector-body { padding: 0 24px 16px; }
+.issue-stepper {
+  margin-inline: -24px;
+  padding: 9px 24px;
+}
+.issue-stepper li { min-height: 42px; }
+.issue-step-heading { padding: 14px 0 12px; }
+.issue-step-heading h3 { font-size: 20px; }
+.issue-alternatives-layout {
+  grid-template-columns: minmax(0, 1.4fr) minmax(250px, .85fr);
+  gap: 16px;
+}
+.issue-selector-tree { max-height: min(54dvh, 500px); }
+.issue-selection-panel { top: 12px; padding: 12px; }
+.issue-selected-list { max-height: min(60dvh, 560px); }
+.issue-criteria-categories { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.issue-criteria-category { box-shadow: none; }
+.issue-criteria-category__header { min-height: 56px; padding: 9px 13px; }
+.issue-criteria-category__title strong { font-size: 13px; }
+.issue-criteria-category__content { padding: 0 10px 10px; }
+.issue-category-select-all { min-height: 34px; }
+.issue-criterion-list { gap: 6px; }
+.issue-criterion-card { padding: 9px; }
+.issue-criterion-card__name { font-size: 12px; }
+.issue-criterion-card__availability { font-size: 10px; }
+.issue-solar-intro {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  margin: 8px 0 6px;
+  padding: 8px 10px;
+  border-left: 0;
+  background: color-mix(in srgb, var(--cv-blue) 6%, var(--surface));
+}
+.issue-solar-intro__mark { width: 40px; height: 32px; }
+.issue-solar-intro > span:nth-child(2) { gap: 2px; }
+.issue-solar-intro > span:nth-child(2) strong { font-size: 11px; }
+.issue-solar-intro > span:nth-child(2) small { font-size: 10px; }
+.issue-review-section { gap: 8px; }
+.issue-review-panel { gap: 9px; }
+.issue-review-metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface-soft);
+}
+.issue-review-metric {
+  display: flex;
+  min-height: 56px;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 13px;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+.issue-review-metric:last-child { border-right: 0; }
+.issue-review-metric strong { font-size: 18px; }
+.issue-review-metric span { font-size: 10px; line-height: 1.25; }
+.issue-review-table-header { min-height: 36px; }
+.issue-review-table-header h3 { font-size: 14px; }
+.issue-review-table-header span { font-size: 10px; }
+.issue-review-table-actions { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; }
+.issue-review-table-actions > .button { min-height: 32px; padding-inline: 9px; border-radius: 8px; font-size: 10px; }
+.issue-review-refresh { border-color: var(--border-strong); background: var(--surface); color: var(--text); }
+.issue-review-refresh:hover { border-color: var(--cv-blue); color: var(--cv-blue); }
+.issue-review-new-draft { color: var(--muted); }
+.issue-review-new-draft:hover { background: var(--surface-soft); color: var(--text); }
+.issue-criteria-matrix {
+  max-height: min(54dvh, 520px);
+  border-radius: 10px;
+}
+.issue-criteria-matrix th,
+.issue-criteria-matrix td { min-width: 180px; padding: 10px 12px; }
+.issue-criteria-matrix thead th:first-child,
+.issue-criteria-matrix tbody th { min-width: 190px; }
+.issue-criteria-matrix thead th strong { font-size: 11px; }
+.issue-criteria-matrix tbody th strong { font-size: 12px; }
+.issue-matrix-value { font-size: 15px; }
+.issue-review-incidents {
+  grid-template-columns: minmax(150px, .55fr) minmax(0, 1.45fr);
+  gap: 10px;
+  padding: 9px 11px;
+}
+.issue-review-incidents > strong { font-size: 10px; }
+.issue-selector .project-manager-dialog__footer {
+  min-height: 60px;
+  padding: 9px 24px;
+  background: var(--surface);
+}
+
+@media (max-width: 760px) {
+  .issue-alternatives-layout { grid-template-columns: minmax(0, 1fr); }
+  .issue-selection-panel { position: static; }
+  .issue-selected-list { max-height: 220px; }
+  .issue-criteria-categories { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .issue-selector { width: 100vw; max-height: 100dvh; border-radius: 0; }
+  .issue-selector .project-manager-dialog__shell { height: 100dvh; max-height: 100dvh; }
+  .issue-selector-header { min-height: 72px; padding: 10px 15px; }
+  .issue-selector-header h2 { font-size: 16px; }
+  .issue-selector-header p { font-size: 10px; }
+  .issue-selector-body { padding: 0 15px 12px; }
+  .issue-stepper { margin-inline: -15px; padding: 8px 10px; }
+  .issue-stepper li { grid-template-columns: 25px minmax(0, 1fr); gap: 6px; min-height: 40px; padding: 4px; }
+  .issue-stepper__index { width: 24px !important; height: 24px !important; }
+  .issue-stepper__copy strong { font-size: 10px; }
+  .issue-stepper__copy small { font-size: 9px; }
+  .issue-step-heading { align-items: flex-start; gap: 8px; padding: 12px 0 10px; }
+  .issue-step-heading h3 { font-size: 18px; }
+  .issue-step-heading p { max-width: 100%; font-size: 11px; }
+  .issue-step-heading > .button { min-height: 31px; padding-inline: 8px; font-size: 10px; }
+  .issue-review-metrics { gap: 0; }
+  .issue-review-metric { min-height: 50px; gap: 5px; padding: 6px; }
+  .issue-review-metric strong { font-size: 16px; }
+  .issue-review-metric span { font-size: 9px; }
+  .issue-review-table-header { align-items: flex-start; }
+  .issue-review-table-actions { flex-direction: column-reverse; align-items: flex-end; gap: 2px; }
+  .issue-review-table-actions > .button { min-height: 28px; padding-inline: 6px; font-size: 9px; }
+  .issue-criteria-matrix { max-height: 48dvh; }
+  .issue-criteria-matrix th, .issue-criteria-matrix td { min-width: 158px; padding: 9px; }
+  .issue-criteria-matrix thead th:first-child, .issue-criteria-matrix tbody th { min-width: 155px; }
+  .issue-review-incidents { grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .issue-selector .project-manager-dialog__footer { min-height: 58px; padding: 8px 15px; }
+  .issue-selector .project-manager-dialog__footer > .button { min-height: 38px; }
+  .issue-selector .project-manager-dialog__footer > .issue-footer-primary { min-width: 0; }
+}

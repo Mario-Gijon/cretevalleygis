@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check, ChevronDown, CircleHelp } from "lucide-react";
 import { InfoTooltip } from "@/components/InfoTooltip";
+import { Button } from "@/components/ui/button";
 import type { DraftGeometry } from "@/lib/issue-drafts-api";
 import {
   isSolarIssueCriterion, type IssueCoverage, type IssueCoverageCell,
@@ -144,7 +145,7 @@ export function IssueCriteriaStep({
           {isOpen && <div className="issue-criteria-category__content">
             {solarCategory && <div className="issue-solar-intro">
               <span className="issue-solar-intro__mark">PVGIS</span>
-              <span><strong>Radiación solar · 2014–2024</strong><small>La elegibilidad depende de la cobertura y compatibilidad de cada análisis.</small></span>
+              <span><strong>Radiación solar · 2014–2024</strong><small>Fuente PVGIS 6</small></span>
               <InfoTooltip label="Información sobre los criterios solares">
                 Periodo 2014–2024. Procedencia: PVGIS 6. Se recomienda maximizar; la dirección no se impone automáticamente. Los indicadores pueden estar correlacionados. La publicación exige análisis guardados, cobertura completa y compatibilidad global.
               </InfoTooltip>
@@ -192,6 +193,7 @@ export function IssueCriteriaStep({
 
 export function IssueCriteriaSummary({
   catalog, coverage, alternatives, selected, projectNames, persistedSolarSelected, coverageError,
+  refreshing = false, refreshDisabled = false, onRefresh, onStartNewDraft,
 }: {
   catalog: IssuePreparationCatalog;
   coverage: IssueCoverage | null;
@@ -200,6 +202,10 @@ export function IssueCriteriaSummary({
   projectNames: Map<string, string>;
   persistedSolarSelected?: boolean;
   coverageError?: string;
+  refreshing?: boolean;
+  refreshDisabled?: boolean;
+  onRefresh?: () => void;
+  onStartNewDraft?: () => void;
 }) {
   const criteria = selected.flatMap((id) => catalog.criteria.filter((criterion) => criterion.id === id));
   const rows = new Map(coverage?.alternatives.map((item) => [draftGeometryKey(item), item.cells]) ?? []);
@@ -235,6 +241,12 @@ export function IssueCriteriaSummary({
       <div><h3>Matriz de revisión</h3><span data-state={coverageError ? "error" : coverage ? "ready" : "pending"}>
         {coverageError ? "Error de recuperación" : coverage ? `${matrixStatus} · ${partialCells} con cobertura parcial` : matrixStatus}
       </span></div>
+      <div className="issue-review-table-actions">
+        {onStartNewDraft && <Button variant="ghost" size="small" className="issue-review-new-draft" onClick={onStartNewDraft}>Empezar otro borrador</Button>}
+        {onRefresh && <Button variant="outline" size="small" className="issue-review-refresh" disabled={refreshDisabled} onClick={onRefresh}>
+          {refreshing ? "Actualizando…" : "Actualizar revisión"}
+        </Button>}
+      </div>
     </div>
     {criteria.length === 0 ? <div className="issue-review-empty"><CircleHelp size={20} /><strong>Sin criterios GIS seleccionados</strong><span>Vuelve al paso Criterios para elegir qué comparar.</span></div> :
       <div className="issue-criteria-matrix" role="region" aria-label="Matriz de resultados por alternativa" tabIndex={0}>
