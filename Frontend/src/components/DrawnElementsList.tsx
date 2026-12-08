@@ -47,7 +47,6 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
       <div className="drawn-elements-heading">
         <div>
           <h2 className="eyebrow" id="drawn-elements-title">ÁREAS Y ELEMENTOS</h2>
-          <p className="drawn-elements-caption">Selecciona uno para consultar sus propiedades.</p>
         </div>
         <div className="drawn-elements-heading-actions">
           {polygonCount >= 2 && (

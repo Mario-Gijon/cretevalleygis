@@ -566,10 +566,11 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
             <span>La capa WMS no está publicada o verificada. Puedes volver a consultar el catálogo.</span>
             <Button variant="outline" size="small" onClick={props.solarCatalog.refresh}><RefreshCw size={13} />Actualizar catálogo</Button>
           </div>}
-          <span className="map-source-attribution">Irradiación global anual · {product.period} · {solarResolutionNumber.format(product.grid_resolution_degrees)}°</span>
-          <span className="map-source-attribution">Cobertura: {solarExtentNumber.format(product.geographic_extent.west)}° a {solarExtentNumber.format(product.geographic_extent.east)}° lon. · {solarExtentNumber.format(product.geographic_extent.south)}° a {solarExtentNumber.format(product.geographic_extent.north)}° lat.</span>
           <span className="map-source-attribution">{product.attribution} · {product.license}</span>
-          <a className="map-source-attribution solar-provenance-link" href={product.provenance_url} target="_blank" rel="noreferrer">Procedencia del producto</a>
+          <InfoTip label="Procedencia del producto solar">
+            Periodo: {product.period} · Resolución: {solarResolutionNumber.format(product.grid_resolution_degrees)}°. Cobertura: {solarExtentNumber.format(product.geographic_extent.west)}°–{solarExtentNumber.format(product.geographic_extent.east)}° lon., {solarExtentNumber.format(product.geographic_extent.south)}°–{solarExtentNumber.format(product.geographic_extent.north)}° lat.{" "}
+            <a className="solar-provenance-link" href={product.provenance_url} target="_blank" rel="noreferrer">Consultar procedencia</a>
+          </InfoTip>
           {legend && <div className="solar-legend" aria-label={`Leyenda: ${solarUnitLabel(legend.unit)}`}>
             <span className="elevation-legend-title">Irradiación · {solarUnitLabel(legend.unit)}</span>
             <i className="solar-legend__band" style={{ background: solarLegendGradient(legend) }} aria-hidden="true" />
@@ -593,9 +594,12 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
       <span className={"topography-state topography-state--" + props.highResolutionStatus} role="status">
         {props.highResolutionStatus === "loading" ? "Cargando imagen…" : props.highResolutionStatus === "available" ? "Disponible" : props.highResolutionStatus === "partial" ? "Cobertura parcial" : props.highResolutionStatus === "no-coverage" ? "Sin cobertura en esta zona" : props.highResolutionStatus === "error" ? "La fuente falló; se conserva la imagen anterior" : "Desactivada"}
       </span>
-      <span className="map-source-attribution">Fuente visible: {sourceName} · {sourceResolution}{visibleSource === "pnoa" ? " · " + HIGH_RESOLUTION_IMAGERY.pnoa.period : visibleSource ? " · " + HIGH_RESOLUTION_IMAGERY.sentinel2024.period : ""}</span>
-      {sourceAttribution && <span className="map-source-attribution">{sourceAttribution}</span>}
-      <InfoTip label="Información de imágenes satelitales">Sentinel-2 Cloudless ofrece cobertura mundial nominal de 10 m. PNOA aporta ortofotografía de 15–25 cm en hojas publicadas de España. Al ampliar más allá del zoom nativo se reutiliza la tesela disponible, sin añadir detalle. La imagen RGB es solo visual y no sustituye bandas originales para análisis.</InfoTip>
+      <InfoTip label="Información de imágenes satelitales">
+        {visibleSource
+          ? sourceName + " · " + sourceResolution + " · " + HIGH_RESOLUTION_IMAGERY[visibleSource].period + " · " + sourceAttribution + " · " + HIGH_RESOLUTION_IMAGERY[visibleSource].license + ". "
+          : "No se ha resuelto una fuente para esta ubicación y escala. "}
+        Sentinel-2 Cloudless ofrece cobertura mundial nominal de 10 m. PNOA aporta ortofotografía de 15–25 cm en hojas publicadas de España. Al ampliar más allá del zoom nativo se reutiliza la tesela disponible, sin añadir detalle. La imagen RGB es solo visual y no sustituye bandas originales para análisis.
+      </InfoTip>
       {renderOpacity("Opacidad", "high-resolution-opacity", props.highResolutionOpacity, props.onHighResolutionOpacityChange)}
     </div>;
 
@@ -617,9 +621,8 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
       {props.nasaDateErrorMessage && <span className="panel-description" role="alert">{props.nasaDateErrorMessage}</span>}
       {props.nasaDateNotice && <span className="panel-description" role="status">{props.nasaDateNotice}</span>}
       {(props.nasaDateError || props.nasaStatus === "error") && <Button variant="outline" size="small" onClick={props.onNasaRetry}><RefreshCw size={13} />Reintentar</Button>}
-      <span className="map-source-attribution">Observación efectiva: {props.effectiveNasaDate ?? "pendiente"} · {NASA_GIBS_PRODUCTS[props.nasaProduct].resolution}</span>
       <span className="map-source-attribution">NASA GIBS · ESDIS</span>
-      <InfoTip label="Información de observación NASA">Son visualizaciones RGB diarias. Nubes, cobertura orbital y procesamiento producen huecos. No se combinan fechas y las imágenes no sirven para calcular índices espectrales.</InfoTip>
+      <InfoTip label="Información de observación NASA">Observación efectiva: {props.effectiveNasaDate ?? "pendiente"} · {NASA_GIBS_PRODUCTS[props.nasaProduct].resolution}. Son visualizaciones RGB diarias. Nubes, cobertura orbital y procesamiento producen huecos. No se combinan fechas y las imágenes no sirven para calcular índices espectrales.</InfoTip>
       {renderOpacity("Opacidad", "nasa-opacity", props.nasaOpacity, props.onNasaOpacityChange)}
     </div>;
 
@@ -660,7 +663,7 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
       <span className="topography-state" role="status">{props.contourStatus === "loading" ? "Calculando en la vista actual…"
         : props.contourStatus === "available" ? "Disponible" : props.contourStatus === "partial" ? "Cobertura parcial"
           : props.contourStatus === "no-data" ? "Sin elevación válida en esta zona" : props.contourStatus === "error" ? "No se pudieron calcular"
-            : "Desactivadas"}{props.contourResolution ? ` · ${props.contourResolution}` : ""}</span>
+            : "Desactivadas"}</span>
       <label className="exploration-elevation-mode" htmlFor="global-contour-color"><span>Color</span>
         <select id="global-contour-color" value={props.contourLineColor} onChange={(event) => props.onContourLineColorChange(event.currentTarget.value)}>
           <option value="#263b45">Grafito</option><option value="#f6f0dc">Marfil</option><option value="#d65b42">Terracota</option>
@@ -670,10 +673,9 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
       <label className="topographic-opacity" htmlFor="global-contour-width"><span>Grosor</span><output>{props.contourLineWidth.toFixed(1)} px</output>
         <input id="global-contour-width" type="range" min="0.5" max="3" step="0.25" value={props.contourLineWidth} onChange={(event) => props.onContourLineWidthChange(Number(event.currentTarget.value))} />
       </label>
-      <label className="layer-check-setting"><input type="checkbox" checked={props.contourMajorLines} onChange={(event) => props.onContourMajorLinesChange(event.currentTarget.checked)} /><span>Resaltar curvas maestras</span></label>
-      <label className="layer-check-setting"><input type="checkbox" checked={props.contourLabels} onChange={(event) => props.onContourLabelsChange(event.currentTarget.checked)} /><span>Etiquetas de cota</span></label>
-      <span className="map-source-attribution">{GLOBAL_CONTOUR_LAYER.source} · DEM visual generalizado hasta zoom 15.</span>
-      <InfoTip label="Procedencia de las curvas">Las líneas se calculan para las teselas visibles desde el DEM del visor; el intervalo automático cambia con la escala. Los huecos sin elevación quedan sin curva y no se extrapola detalle.</InfoTip>
+      <div className="layer-switch-setting"><span>Curvas maestras</span><Switch checked={props.contourMajorLines} onCheckedChange={props.onContourMajorLinesChange} aria-label="Resaltar curvas maestras" /></div>
+      <div className="layer-switch-setting"><span>Etiquetas de cota</span><Switch checked={props.contourLabels} onCheckedChange={props.onContourLabelsChange} aria-label="Mostrar etiquetas de cota" /></div>
+      <InfoTip label="Procedencia de las curvas">{GLOBAL_CONTOUR_LAYER.source} · DEM visual generalizado hasta zoom 15. Las líneas se calculan para las teselas visibles; el intervalo automático cambia con la escala. Los huecos sin elevación quedan sin curva y no se extrapola detalle.{props.contourResolution ? " Resolución actual: " + props.contourResolution + "." : ""}</InfoTip>
     </div>;
 
     const overlayId = id.slice(11) as GeographicOverlayId;
@@ -686,8 +688,8 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
   };
 
   const visualItems: Array<{ id: CartographicLayerId; title: string; preview: string; subtitle: string; info: string }> = [
-    { id: "high-resolution-imagery", title: "Satélite", preview: "satellite", subtitle: props.highResolutionSource ? sourceName : "Mosaico mundial / ortofoto", info: "Imagen RGB de Sentinel-2 o PNOA, según cobertura, escala y fuente elegida." },
-    { id: "nasa-observation", title: "NASA", preview: "nasa", subtitle: props.nasaProduct === "viirs" ? "VIIRS · 375 m" : "MODIS · 250 m", info: "Observación diaria con fecha explícita; puede tener nubes y huecos orbitales." },
+    { id: "high-resolution-imagery", title: "Satélite", preview: "satellite", subtitle: props.highResolutionSource ? sourceName : "Mosaico mundial / ortofoto", info: visibleSource ? sourceName + " · " + sourceResolution + " · " + HIGH_RESOLUTION_IMAGERY[visibleSource].period + " · " + sourceAttribution + " · " + HIGH_RESOLUTION_IMAGERY[visibleSource].license + ". La imagen es visual y no sustituye las bandas originales para análisis." : "No se ha resuelto una fuente para esta ubicación y escala." },
+    { id: "nasa-observation", title: "NASA", preview: "nasa", subtitle: props.nasaProduct === "viirs" ? "VIIRS · 375 m" : "MODIS · 250 m", info: "NASA GIBS · ESDIS · " + (props.effectiveNasaDate ?? "fecha pendiente") + " · " + NASA_GIBS_PRODUCTS[props.nasaProduct].resolution + ". Observación diaria; puede tener nubes y huecos orbitales." },
     ...(mode === "2d" ? [{
       id: SOLAR_CARTOGRAPHIC_LAYER_ID,
       title: "Energía solar",
@@ -741,8 +743,6 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
           <InfoTip label={"Información de " + item.title}>{item.info}</InfoTip>
         </div>)}
       </div>
-      {props.highResolutionVisible && <div className="visual-layer-summary"><span>{sourceName} · {sourceResolution}</span><InfoTip label="Fuente satelital">{props.highResolutionSource ? HIGH_RESOLUTION_IMAGERY[props.highResolutionSource].license + " · " + HIGH_RESOLUTION_IMAGERY[props.highResolutionSource].period : "No se ha resuelto una fuente para esta ubicación y escala."}</InfoTip></div>}
-      {props.nasaVisible && <div className="visual-layer-summary"><span>Observación efectiva: {props.effectiveNasaDate ?? "consultando fecha"}</span><InfoTip label="Disponibilidad NASA">La fecha indicada es la observación seleccionada. No se mezclan fechas cuando faltan teselas.</InfoTip></div>}
       {props.solarCatalog.status === "available" && solarPublicationRecoveryAction(props.solarSelectedProduct, props.solarWmsStatus) === "refresh-catalog" && <div className="visual-layer-summary solar-catalog-status"><span>La publicación seleccionada no está disponible.</span><InfoTip label="Estado de publicación solar">El catálogo distingue productos instalados, pendientes de verificar y publicados en el visor.</InfoTip><Button variant="ghost" size="small" onClick={props.solarCatalog.refresh}><RefreshCw size={13} />Actualizar catálogo</Button></div>}
       {props.solarCatalog.status !== "available" && <div className="visual-layer-summary solar-catalog-status"><span>{props.solarCatalog.message}</span><Button variant="ghost" size="small" onClick={props.solarCatalog.refresh}><RefreshCw size={13} />Actualizar</Button></div>}
     </section>
@@ -891,9 +891,9 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
         </select>
       </label>
       {layers.contourStatus && <span className="topography-state" role="status">{layers.contourStatus}</span>}
-      <label className="layer-check-setting"><input type="checkbox" checked={layers.contourMajorLines} onChange={(event) => layers.onContourMajorLinesChange(event.currentTarget.checked)} /><span>Resaltar curvas maestras</span></label>
+      <div className="layer-switch-setting"><span>Curvas maestras</span><Switch checked={layers.contourMajorLines} onCheckedChange={layers.onContourMajorLinesChange} aria-label="Resaltar curvas maestras" /></div>
       {renderOpacity("Opacidad", "isolated-contour-opacity", layers.contourOpacity, layers.onContourOpacityChange)}
-      <InfoTip label="Información de curvas de nivel">Las curvas se calculan sobre la cuadrícula de elevación del modelo. Son una ayuda visual y no cartografía topográfica de precisión.</InfoTip>
+      <InfoTip label="Información de curvas de nivel">{GLOBAL_CONTOUR_LAYER.description} · {GLOBAL_CONTOUR_LAYER.source}. Las curvas se calculan sobre la cuadrícula de elevación del modelo; son una ayuda visual, no cartografía topográfica de precisión.</InfoTip>
     </div>;
     const overlayId = id.slice(11) as GeographicOverlayId;
     return <div className="layer-active-settings">

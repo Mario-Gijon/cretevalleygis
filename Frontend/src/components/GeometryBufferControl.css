@@ -1,8 +1,51 @@
 .geometry-buffer-control {
+  position: relative;
   display: grid;
   gap: 7px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
+}
+
+.geometry-buffer-control > summary {
+  display: flex;
+  min-width: 0;
+  min-height: 28px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-right: 32px;
+  color: var(--text);
+  cursor: pointer;
+  list-style: none;
+}
+
+.geometry-buffer-control > summary::-webkit-details-marker,
+.geometry-buffer-control > summary::marker {
+  display: none;
+  content: \"\";
+}
+
+.geometry-buffer-control > summary::after {
+  margin-left: auto;
+  color: var(--muted);
+  content: \"+\";
+}
+
+.geometry-buffer-control[open] > summary::after {
+  content: \"−\";
+}
+
+.geometry-buffer-control > summary:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--cv-blue);
+  outline-offset: 2px;
+}
+
+.geometry-buffer-control > .layer-info {
+  position: absolute;
+  top: 8px;
+  right: 0;
+  z-index: 1;
 }
 
 .geometry-buffer-control h3 {
@@ -41,7 +84,7 @@
 .geometry-buffer-direction-row label,
 .geometry-buffer-name-label {
   color: var(--muted);
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .geometry-buffer-distance-row input,
@@ -57,7 +100,7 @@
   background: var(--surface);
   color: var(--text);
   font: inherit;
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .geometry-buffer-distance-row input:focus-visible,
@@ -81,7 +124,7 @@
 
 .geometry-buffer-actions button {
   min-height: 31px;
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .geometry-buffer-actions .ui-button--primary {
@@ -92,15 +135,8 @@
   display: grid;
   gap: 5px;
   color: var(--cv-blue);
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
-}
-
-.geometry-buffer-description {
-  margin: -2px 0 0;
-  color: var(--muted);
-  font-size: 9px;
-  line-height: 1.35;
 }
 
 .geometry-buffer-preview-metrics {
@@ -118,14 +154,14 @@
 
 .geometry-buffer-preview-metrics dt {
   color: var(--muted);
-  font-size: 8px;
+  font-size: 9px;
   font-weight: 500;
 }
 
 .geometry-buffer-preview-metrics dd {
   margin: 1px 0 0;
   overflow-wrap: anywhere;
-  font-size: 9px;
+  font-size: 10px;
 }
 
 .app-shell[data-theme="dark"] .geometry-buffer-preview-summary {
@@ -135,7 +171,7 @@
 .geometry-buffer-message {
   margin: 0;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 10px;
   line-height: 1.4;
 }
 

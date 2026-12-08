@@ -298,8 +298,6 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
         <h2 className="eyebrow" id="solar-analysis-title">ANÁLISIS SOLAR</h2>
         {displayResult && <span className="solar-analysis-state">{historical ? "Resultado histórico" : state.status === "completed" ? resultTitle(state) : savedForProduct ? "Recuperado" : ""}</span>}
       </div>
-      <p className="area-analysis-hint">Estadísticas zonales de irradiación anual a partir del producto seleccionado.</p>
-
       {catalog.status === "loading" && <p className="area-analysis-message" role="status">{catalog.message}</p>}
       {catalog.status !== "available" && catalog.status !== "loading" && (
         <div className="analysis-notice analysis-notice--warning" role="alert">

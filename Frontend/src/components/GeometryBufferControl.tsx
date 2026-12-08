@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CircleDot, LoaderCircle, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { InfoTip } from "@/components/CartographicLayerPanel";
 import type { GeometryBufferState } from "@/hooks/useGeometryBuffer";
 import type { DrawingGeometry } from "@/hooks/useDrawingTools";
 import { geometryBufferDirectionIsSupported, type BufferDirection } from "@/lib/geometry-buffer-state";
@@ -32,7 +33,11 @@ export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAr
   const [direction, setDirection] = useState<BufferDirection>("outward");
   const [areaName, setAreaName] = useState(() => `Buffer de ${sourceName}`.slice(0, 80));
   const [formMessage, setFormMessage] = useState("");
+  const [expanded, setExpanded] = useState(false);
   const isLoading = state?.status === "loading";
+  useEffect(() => {
+    if (state) setExpanded(true);
+  }, [state?.status]);
   const allowsInward = geometryBufferDirectionIsSupported(sourceGeometryType, "inward");
   const currentDistanceMeters = () => {
     const enteredDistance = Number(distanceValue.trim().replace(",", "."));
@@ -104,8 +109,9 @@ export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAr
     : null;
 
   return (
-    <section className="geometry-buffer-control" aria-label="Crear zona de influencia">
-      <h3><CircleDot size={14} aria-hidden="true" /> Crear zona de influencia</h3>
+    <details className="geometry-buffer-control" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary><h3><CircleDot size={14} aria-hidden="true" /> Crear zona de influencia</h3></summary>
+      <InfoTip label="Sobre la zona de influencia">Exterior amplía la geometría; interior reduce una superficie. La vista previa se calcula en el servidor y no modifica el elemento original.</InfoTip>
       {allowsInward && (
         <div className="geometry-buffer-direction-row">
           <label htmlFor="buffer-direction">Dirección</label>
@@ -120,9 +126,6 @@ export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAr
           </select>
         </div>
       )}
-      <p className="geometry-buffer-description">
-        {direction === "inward" ? "Reduce la superficie hacia el interior." : "Amplía la geometría hacia el exterior."}
-      </p>
       <div className="geometry-buffer-distance-row">
         <label htmlFor="buffer-distance">Distancia</label>
         <input
@@ -206,6 +209,6 @@ export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAr
           </>
         )}
       </div>
-    </section>
+    </details>
   );
 }

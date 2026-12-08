@@ -10,6 +10,7 @@ import {
   History,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { InfoTip } from "@/components/CartographicLayerPanel";
 import { ASPECT_CLASSES, ASPECT_FLAT_COLOR, SLOPE_CLASSES } from "@/lib/exploration-terrain";
 import type { AreaAnalysisHydration, AreaAnalysisState, TerrainAnalysisResultResponse, TerrainVariableAnalysis } from "@/lib/terrain-analysis";
 import { PERSISTED_TERRAIN_GEOMETRY_MISMATCH } from "@/lib/terrain-analysis-geometry";
@@ -237,8 +238,7 @@ export function Results({ result, historical = false }: { result: TerrainAnalysi
           )}
         </dl>
       </details>
-      <p className="analysis-orientation-note">La orientación se expresa por direcciones; no se calcula una media angular.</p>
-      <p className="analysis-precision-note">Resultados orientativos · píxeles de 30 m · cálculo sobre el polígono original.</p>
+      <InfoTip label="Método y alcance del análisis">Resultados orientativos calculados sobre el polígono original con píxeles de 30 m. La orientación se expresa por direcciones; no se calcula una media angular.</InfoTip>
     </div>
   );
 }
