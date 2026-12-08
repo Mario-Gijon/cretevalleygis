@@ -15,8 +15,10 @@ import {
 } from "@/lib/geometry-simplification-state";
 import {
   differenceAreaIds,
+  MAX_GEOMETRY_OPERATION_AREAS,
   geometryOperationIdentityIsCurrent,
   geometryOperationSelectionIsValid,
+  limitGeometryOperationSelection,
   normalizeGeometryOperationSelectionState,
   normalizeGeometryOperationSelection,
   transitionGeometryOperationSelection,
@@ -95,9 +97,10 @@ export function GeometryOperationsPanel({
     ? seedUsesHull ? "convex_hull" : "union"
     : surfaceElements.length >= 2 ? "union" : "convex_hull";
   const initialAreaSeed = selectedSeed.length > 0
-    ? selectedSeed.filter((element) => initialOperation === "convex_hull" || isSurfaceGeometryType(element.geometryType)).slice(0, 20)
+    ? selectedSeed.filter((element) => initialOperation === "convex_hull" || isSurfaceGeometryType(element.geometryType))
     : initialOperation === "convex_hull" ? geometryElements.slice(0, 1) : surfaceElements.slice(0, 2);
-  const [selectedIds, setSelectedIds] = useState(() => initialAreaSeed.map((element) => element.id));
+  const limitedInitialSelection = limitGeometryOperationSelection(initialAreaSeed.map((element) => element.id));
+  const [selectedIds, setSelectedIds] = useState(() => limitedInitialSelection.selectedIds);
   const [mainAreaId, setMainAreaId] = useState(() => selectedSeed.find((element) => isSurfaceGeometryType(element.geometryType))?.id ?? surfaceElements[0]?.id ?? "");
   const [exclusionIds, setExclusionIds] = useState(() => {
     const mainId = selectedSeed.find((element) => isSurfaceGeometryType(element.geometryType))?.id ?? surfaceElements[0]?.id;
@@ -107,7 +110,9 @@ export function GeometryOperationsPanel({
   const [toleranceValue, setToleranceValue] = useState("100");
   const [toleranceUnit, setToleranceUnit] = useState<SimplificationToleranceUnit>("m");
   const [name, setName] = useState("Resultado geométrico");
-  const [selectionNotice, setSelectionNotice] = useState("");
+  const [selectionNotice, setSelectionNotice] = useState(() => limitedInitialSelection.omittedCount > 0
+    ? `La selección incluye más de ${MAX_GEOMETRY_OPERATION_AREAS} elementos. Se han incluido ${MAX_GEOMETRY_OPERATION_AREAS}; cambia la selección para elegir otros.`
+    : "");
 
   const availableElements = useMemo(() => operation === "convex_hull" ? geometryElements : surfaceElements, [geometryElements, operation, surfaceElements]);
   const availableIds = useMemo(() => new Set(availableElements.map((element) => element.id)), [availableElements]);

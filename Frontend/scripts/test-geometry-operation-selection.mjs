@@ -7,6 +7,7 @@ import {
   geometryOperationRequestIsCurrent,
   geometryOperationResultState,
   geometryOperationSelectionIsValid,
+  limitGeometryOperationSelection,
   normalizeGeometryOperationSelectionState,
   normalizeGeometryOperationSelection,
   transitionGeometryOperationSelection,
@@ -31,6 +32,17 @@ test("supports bounded multi-area selection without duplicate IDs", () => {
   assert.equal(geometryOperationSelectionIsValid("convex_hull", Array.from({ length: 21 }, (_, index) => `input-${index}`)), false);
   assert.equal(geometryOperationSelectionIsValid("convex_hull", []), false);
   assert.deepEqual(normalizeGeometryOperationSelection(["a", "missing", "a", "b"], new Set(["a", "b"])), ["a", "b"]);
+});
+
+test("caps initial operation selections without hiding the omitted count", () => {
+  const selection = limitGeometryOperationSelection([
+    ...Array.from({ length: 20 }, (_, index) => `area-${index}`),
+    "area-20", "area-20",
+  ]);
+  assert.equal(selection.selectedIds.length, 20);
+  assert.equal(selection.selectedIds[0], "area-0");
+  assert.equal(selection.selectedIds.at(-1), "area-19");
+  assert.equal(selection.omittedCount, 1, "duplicate IDs do not inflate the omitted count");
 });
 
 test("only convex hull accepts points and lines; existing overlays remain surface-only", () => {

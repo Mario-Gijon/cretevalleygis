@@ -42,11 +42,15 @@ export function ProjectSwitchDialog({ targetName, currentName, hasUnsaved, hasUn
         </div>
         <p>{currentName ? "Los elementos guardados permanecen en su proyecto." : "Los elementos temporales solo se guardan si eliges guardarlos en el destino."}</p>
         {hasUnsaved && <p className="project-switch-warning"><AlertTriangle size={14} /> Hay cambios locales sin guardar.</p>}
-        {hasUnsavedComparison && <p className="project-switch-warning"><AlertTriangle size={14} /> La selección o previsualización de la comparación no está guardada.</p>}
+        {hasUnsavedComparison && <p className="project-switch-warning"><AlertTriangle size={14} />
+          {currentName && !targetName
+            ? "La selección o previsualización de la comparación se descartará al conservar la copia temporal."
+            : "La selección o previsualización de la comparación no está guardada."}
+        </p>}
         {error && <p className="project-switch-dialog__error" role="alert">{error}</p>}
         <div className="project-switch-dialog__actions">
           {(currentName || targetName) && <Button variant="outline" disabled={saving} onClick={onSaveAndContinue}><Save size={14} /> {saving ? "Guardando…" : currentName ? "Guardar cambios y continuar" : "Guardar elementos y abrir destino"}</Button>}
-          {!targetName && currentName && <Button variant="outline" disabled={saving} onClick={onContinueTemporary}><Cloud size={14} /> Mantener copia temporal</Button>}
+          {!targetName && currentName && <Button variant="outline" disabled={saving} onClick={onContinueTemporary}><Cloud size={14} /> {hasUnsavedComparison ? "Conservar copia y descartar comparación" : "Mantener copia temporal"}</Button>}
           <Button variant="ghost" disabled={saving} onClick={onDiscard}><FolderOpen size={14} /> {currentName ? "Descartar cambios y continuar" : targetName ? "Descartar copia y abrir" : "Vaciar espacio temporal"}</Button>
           <Button variant="ghost" disabled={saving} onClick={onCancel}>Cancelar</Button>
         </div>

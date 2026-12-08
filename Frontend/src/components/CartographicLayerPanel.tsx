@@ -506,7 +506,7 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
   };
   const visibleForMode = (id: CartographicLayerId) => mode === "2d"
     ? isVisible(id)
-    : id === "high-resolution-imagery" || id === "nasa-observation" || id === GLOBAL_CONTOUR_LAYER.id || id === "topography:hillshade" ? isVisible(id) : false;
+    : id === "high-resolution-imagery" || id === "nasa-observation" || id === SOLAR_CARTOGRAPHIC_LAYER_ID || id === GLOBAL_CONTOUR_LAYER.id || id === "topography:hillshade" ? isVisible(id) : false;
   const activeLayers = props.layerOrder.filter((id) => visibleForMode(id));
   const layerReorder = useActiveLayerReordering(activeLayers, props.onReorderLayer);
   const latestAvailableIndex = props.nasaDates.length - 1;
@@ -690,12 +690,12 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
   const visualItems: Array<{ id: CartographicLayerId; title: string; preview: string; subtitle: string; info: string }> = [
     { id: "high-resolution-imagery", title: "Satélite", preview: "satellite", subtitle: props.highResolutionSource ? sourceName : "Mosaico mundial / ortofoto", info: visibleSource ? sourceName + " · " + sourceResolution + " · " + HIGH_RESOLUTION_IMAGERY[visibleSource].period + " · " + sourceAttribution + " · " + HIGH_RESOLUTION_IMAGERY[visibleSource].license + ". La imagen es visual y no sustituye las bandas originales para análisis." : "No se ha resuelto una fuente para esta ubicación y escala." },
     { id: "nasa-observation", title: "NASA", preview: "nasa", subtitle: props.nasaProduct === "viirs" ? "VIIRS · 375 m" : "MODIS · 250 m", info: "NASA GIBS · ESDIS · " + (props.effectiveNasaDate ?? "fecha pendiente") + " · " + NASA_GIBS_PRODUCTS[props.nasaProduct].resolution + ". Observación diaria; puede tener nubes y huecos orbitales." },
-    ...(mode === "2d" ? [{
+    ...(mode === "2d" || mode === "3d" ? [{
       id: SOLAR_CARTOGRAPHIC_LAYER_ID,
       title: "Energía solar",
       preview: "solar",
       subtitle: props.solarSelectedProduct ? `${props.solarSource} · ${props.solarPlane === "horizontal" ? "Horizontal" : "Óptima"}` : props.solarCatalog.status === "loading" ? "Consultando catálogo" : "No disponible",
-      info: "Irradiación anual publicada como capa cartográfica; no se utiliza como criterio analítico.",
+      info: "Irradiación anual publicada como capa WMS; la tesela conserva el estilo y la transparencia del producto. Es solo cartografía y no se utiliza para análisis.",
     }] : []),
     ...layerNames.filter((id) => mode === "2d" || id === "hillshade").map((id) => ({
       id: ("topography:" + id) as CartographicLayerId,

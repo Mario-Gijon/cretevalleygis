@@ -2,6 +2,13 @@ import { isSurfaceGeometryType, type DrawingGeometryType } from "./geometry-type
 
 export const MAX_GEOMETRY_OPERATION_AREAS = 20;
 
+export function limitGeometryOperationSelection(selectedIds: readonly string[], maximum = MAX_GEOMETRY_OPERATION_AREAS) {
+  const uniqueIds = [...new Set(selectedIds)];
+  const limit = Math.max(0, Math.min(MAX_GEOMETRY_OPERATION_AREAS, Math.floor(maximum)));
+  const includedIds = uniqueIds.slice(0, limit);
+  return { selectedIds: includedIds, omittedCount: uniqueIds.length - includedIds.length };
+}
+
 export type GeometryOperationName = "union" | "intersection" | "difference" | "symmetric_difference" | "convex_hull" | "simplify";
 
 export type GeometryOperationIdentity = {

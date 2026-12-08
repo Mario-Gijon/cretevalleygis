@@ -937,7 +937,7 @@ export default function App() {
       const visibleForOrdering = (candidate: CartographicLayerId) => {
         if (candidate === "high-resolution-imagery") return highResolutionImageryVisible;
         if (candidate === "nasa-observation") return satelliteImageryVisible;
-        if (candidate === "solar-irradiation") return !isolated && viewMode === "2d" && solarPreferences.visible;
+        if (candidate === "solar-irradiation") return !isolated && solarPreferences.visible;
         if (candidate.startsWith("topography:")) {
           const topographicId = candidate.slice(11) as TopographicLayerId;
           return !isolated && topographicVisibility[topographicId]
@@ -3006,9 +3006,16 @@ export default function App() {
                 satelliteImagerySourceId={satelliteImagerySourceId}
                 satelliteObservationDate={effectiveObservationDateAvailable ? effectiveObservationDate : null}
                 satelliteImageryRetryRevision={satelliteImageryRetryRevision}
+                solarCatalogStatus={solarCatalog.status}
+                solarSelectedProduct={selectedSolarProduct}
+                solarVisible={solarPreferences.visible}
+                solarOpacity={solarPreferences.opacity}
+                solarRetryRevision={solarWmsRetryRevision}
+                onSolarWmsStatusChange={setSolarWmsStatus}
                 highResolutionImageryVisible={highResolutionImageryVisible}
                 highResolutionImageryOpacity={highResolutionImageryOpacity}
                 highResolutionImagerySource={highResolutionImagerySource}
+                onHighResolutionImageryDisplayedSourceChange={handleHighResolutionImageryDisplayedSourceChange}
                 exaggeration={terrainExaggeration}
                 theme={theme}
                 navigationRevision={terrainNavigationRevision}

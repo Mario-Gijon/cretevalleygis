@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  buildSolarWmsTileTemplate,
   isLatestSolarRequest,
   isOutsideSolarExtent,
   parseSolarProductCatalog,
@@ -73,6 +74,22 @@ const catalog = parseSolarProductCatalog(fixture);
 assert.equal(catalog.products.length, 8);
 assert.equal(catalog.products.filter((item) => item.cartographic.available).length, 4);
 assert.equal(catalog.products.filter((item) => !item.cartographic.eligible).length, 4, "yield stays unauthorized for map display");
+const solarTileTemplates = catalog.products.filter((item) => item.cartographic.available).map((item) => {
+  const template = buildSolarWmsTileTemplate(item, "http://localhost:5177");
+  assert.ok(template);
+  const url = new URL(template);
+  assert.equal(url.pathname, "/qgis/ogc/solar");
+  assert.equal(url.searchParams.get("SERVICE"), "WMS");
+  assert.equal(url.searchParams.get("VERSION"), "1.1.1");
+  assert.equal(url.searchParams.get("REQUEST"), "GetMap");
+  assert.equal(url.searchParams.get("LAYERS"), item.cartographic.wms_layer_name);
+  assert.equal(url.searchParams.get("FORMAT"), "image/png");
+  assert.equal(url.searchParams.get("TRANSPARENT"), "TRUE");
+  assert.equal(url.searchParams.get("BBOX"), "{bbox-epsg-3857}");
+  return template;
+});
+assert.equal(solarTileTemplates.length, 4, "each published PVGIS product gets a MapLibre WMS tile template");
+assert.equal(buildSolarWmsTileTemplate(catalog.products[4], "http://localhost:5177"), null, "unpublished products stay out of the map");
 assert.equal(selectSolarProduct(catalog.products, "SARAH3", "optimal_surface_tilt")?.id,
   "pvgis6.annual_irradiation.sarah3.optimal_surface_tilt.2014-2024");
 assert.equal(shouldRequestSolarWms(false, true, catalog.products[0]), false, "inactive 2D map never requests solar WMS");

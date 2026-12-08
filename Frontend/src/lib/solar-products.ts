@@ -344,6 +344,26 @@ export function shouldRequestSolarWms(active: boolean, visible: boolean, product
   return active && visible && Boolean(product?.cartographic.eligible && product.cartographic.available);
 }
 
+export function buildSolarWmsTileTemplate(product: SolarProduct, baseUrl: string): string | null {
+  const { available, eligible, wms_layer_name: layerName, wms_service_url: serviceUrl } = product.cartographic;
+  if (!available || !eligible || !layerName || !serviceUrl) return null;
+
+  const url = new URL(serviceUrl, baseUrl);
+  const parameters = url.searchParams;
+  parameters.set("SERVICE", "WMS");
+  parameters.set("VERSION", "1.1.1");
+  parameters.set("REQUEST", "GetMap");
+  parameters.set("LAYERS", layerName);
+  parameters.set("STYLES", "");
+  parameters.set("FORMAT", "image/png");
+  parameters.set("TRANSPARENT", "TRUE");
+  parameters.set("SRS", "EPSG:3857");
+  parameters.set("WIDTH", "256");
+  parameters.set("HEIGHT", "256");
+  parameters.set("BBOX", "__MAPLIBRE_BBOX__");
+  return url.toString().replace("__MAPLIBRE_BBOX__", "{bbox-epsg-3857}");
+}
+
 export function solarPublicationRecoveryAction(product: SolarProduct | null, wmsStatus: SolarWmsStatus): "refresh-catalog" | "retry-wms" | null {
   if (product && !product.cartographic.available) return "refresh-catalog";
   if (product?.cartographic.available && wmsStatus === "error") return "retry-wms";
