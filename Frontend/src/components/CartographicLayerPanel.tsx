@@ -167,8 +167,11 @@ type IsolatedProps = {
     topographicAvailability: Record<TopographicLayerId, boolean>;
     topographicStatus: Record<TopographicLayerId, string>;
     topographicInfo: Record<TopographicLayerId, string>;
+    topographicElevationScaleMode: "relative" | "absolute";
+    topographicElevationRequired: boolean;
     onTopographicVisibilityChange: (id: TopographicLayerId, visible: boolean) => void;
     onTopographicOpacityChange: (id: TopographicLayerId, opacity: number) => void;
+    onTopographicElevationScaleModeChange: (mode: "relative" | "absolute") => void;
     layerOrder: CartographicLayerId[];
     onMoveLayer: (id: CartographicLayerId, direction: -1 | 1) => void;
     onReorderLayer: (from: CartographicLayerId, to: CartographicLayerId) => void;
@@ -798,6 +801,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
         ? layers.contoursVisible
         : id.startsWith("geographic:") ? layers.overlayVisibility[id.slice(11) as GeographicOverlayId] : false;
   const setVisible = (id: CartographicLayerId, value: boolean) => {
+    if (id === "topography:elevation" && !value && layers.topographicElevationRequired) return;
     if (id === "high-resolution-imagery") layers.onImageryVisibleChange(value);
     else if (id === "nasa-observation") layers.onNasaVisibleChange(value);
     else if (id === SOLAR_CARTOGRAPHIC_LAYER_ID) layers.onSolarVisibleChange(value);
@@ -824,8 +828,16 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
       const layerId = id.slice(11) as TopographicLayerId;
       return <div className="layer-active-settings">
         <span className="topography-state" role="status">{layers.topographicStatus[layerId]}</span>
+        {layerId === "elevation" && <>
+          <div className="isolated-terrain-theme-options" role="group" aria-label="Escala cromática de elevación">
+            <button type="button" aria-pressed={layers.topographicElevationScaleMode === "relative"} onClick={() => layers.onTopographicElevationScaleModeChange("relative")}>Relativa</button>
+            <button type="button" aria-pressed={layers.topographicElevationScaleMode === "absolute"} onClick={() => layers.onTopographicElevationScaleModeChange("absolute")}>Absoluta</button>
+          </div>
+        </>}
         {renderOpacity("Opacidad", `isolated-topography-${layerId}-opacity`, layers.topographicOpacities[layerId], (value) => layers.onTopographicOpacityChange(layerId, value))}
-        <InfoTip label={`Información de ${TOPOGRAPHIC_LAYERS[layerId].title}`}>{layers.topographicInfo[layerId]}</InfoTip>
+        {layerId === "elevation"
+          ? <InfoTip label="Escalas de elevación">Relativa reparte los colores entre las cotas mínima y máxima de esta superficie. Absoluta usa la escala fija del DEM. La escala cambia solo los colores: no modifica la altura de la malla ni el análisis.{layers.topographicElevationRequired ? " Debe permanecer activa porque es la única capa visual." : ""}</InfoTip>
+          : <InfoTip label={`Información de ${TOPOGRAPHIC_LAYERS[layerId].title}`}>{layers.topographicInfo[layerId]}</InfoTip>}
       </div>;
     }
     if (id === SOLAR_CARTOGRAPHIC_LAYER_ID) {
@@ -912,12 +924,14 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
             title: TOPOGRAPHIC_LAYERS[layerId].title,
             preview: `terrain-${layerId}`,
             subtitle: layers.topographicAvailability[layerId]
-              ? layerId === "hillshade" ? "Sombreado" : layerId === "elevation" ? "Metros" : layerId === "slope" ? "Porcentaje" : "Azimut"
+              ? layerId === "hillshade" ? "Sombreado" : layerId === "elevation" ? layers.topographicElevationScaleMode === "relative" ? "Escala relativa" : "Escala absoluta" : layerId === "slope" ? "Porcentaje" : "Azimut"
               : "Sin muestras válidas",
-            info: layers.topographicInfo[layerId],
+            info: layerId === "elevation" && layers.topographicElevationRequired
+              ? "Elevación debe permanecer activa mientras sea la única capa visual."
+              : layers.topographicInfo[layerId],
           })),
         ] as Array<{ id: CartographicLayerId; title: string; preview: string; subtitle: string; info: string }>).map((item) => <div className="visual-layer-card-wrap" key={item.id}>
-          <button type="button" className={"visual-layer-card" + (visible(item.id) ? " is-active" : "")} aria-pressed={visible(item.id)} aria-label={(visible(item.id) ? "Desactivar " : "Activar ") + item.title} disabled={item.id.startsWith("topography:") ? !layers.topographicAvailability[item.id.slice(11) as TopographicLayerId] : item.id === SOLAR_CARTOGRAPHIC_LAYER_ID && !layers.solarProduct?.cartographic.available} onClick={() => setVisible(item.id, !visible(item.id))}>
+          <button type="button" className={"visual-layer-card" + (visible(item.id) ? " is-active" : "")} aria-pressed={visible(item.id)} aria-label={(visible(item.id) ? "Desactivar " : "Activar ") + item.title} disabled={item.id.startsWith("topography:") ? !layers.topographicAvailability[item.id.slice(11) as TopographicLayerId] || item.id === "topography:elevation" && layers.topographicElevationRequired : item.id === SOLAR_CARTOGRAPHIC_LAYER_ID && !layers.solarProduct?.cartographic.available} onClick={() => setVisible(item.id, !visible(item.id))}>
             <span className={"base-map-preview base-map-preview--" + item.preview} aria-hidden="true" />
             <span className="visual-layer-card__copy"><strong>{item.title}</strong><small>{item.subtitle}</small></span><span className="visual-layer-card__state" aria-hidden="true">{visible(item.id) ? "●" : ""}</span>
           </button>
@@ -950,7 +964,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
       <div className="layer-section-heading"><h2 className="eyebrow" id="isolated-active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
       {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
         <details className="active-layer-accordion"><summary><ActiveLayerDragHandle label={title(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{title(id)}</span></summary>{renderSettings(id)}</details>
-        <div className="active-layer-actions"><Switch checked={visible(id)} onCheckedChange={(value) => setVisible(id, value)} aria-label={"Desactivar " + title(id)} />
+        <div className="active-layer-actions"><Switch checked={visible(id)} disabled={id === "topography:elevation" && layers.topographicElevationRequired} onCheckedChange={(value) => setVisible(id, value)} aria-label={"Desactivar " + title(id)} />
           <Button variant="ghost" size="icon" aria-label={"Bajar " + title(id)} disabled={index === layerReorder.orderedLayers.length - 1} onClick={() => { const neighbor = layerReorder.orderedLayers[index + 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronDown size={14} /></Button>
           <Button variant="ghost" size="icon" aria-label={"Subir " + title(id)} disabled={index === 0} onClick={() => { const neighbor = layerReorder.orderedLayers[index - 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronUp size={14} /></Button>
         </div>

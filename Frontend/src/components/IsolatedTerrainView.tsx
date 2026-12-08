@@ -22,7 +22,6 @@ import {
   TERRAIN_THEME_NODATA_COLOR,
   buildCategoricalColors,
   categoricalColorsToRgba,
-  buildTerrainVertexColorsForElevations,
   terrainModelColorForElevation,
   terrainModelLegendStops,
   type TerrainModelBaseTheme,
@@ -105,9 +104,11 @@ type ContourCache = {
 };
 
 type TerrainTextureLayer = "imagery" | "nasa" | "solar" | `topography:${TopographicLayerId}` | `geographic:${GeographicOverlayId}`;
+type ElevationScaleMode = "relative" | "absolute";
 type TerrainTextureState = TerrainImagePreferences & {
   topographicVisibility: TopographicVisibility;
   topographicOpacities: TopographicOpacity;
+  elevationScaleMode: ElevationScaleMode;
   geographicVisibility: Record<keyof typeof GEOGRAPHIC_OVERLAYS, boolean>;
 };
 type TextureLayerStatus = "idle" | "loading" | "available" | "partial" | "unavailable" | "no-observations" | "error";
@@ -168,6 +169,20 @@ function readSessionRatio(key: string, fallback: number, minimum: number, maximu
   }
 }
 
+function hasVisualLayer(state: Pick<TerrainTextureState, "imageryVisible" | "nasaVisible" | "solarVisible" | "topographicVisibility">): boolean {
+  return state.imageryVisible || state.nasaVisible || state.solarVisible || Object.values(state.topographicVisibility).some(Boolean);
+}
+
+function ensureVisualLayer(state: TerrainTextureState): TerrainTextureState {
+  if (hasVisualLayer(state)) return state;
+  return {
+    ...state,
+    topographicVisibility: { ...state.topographicVisibility, elevation: true },
+    topographicOpacities: { ...state.topographicOpacities, elevation: 100 },
+    elevationScaleMode: "relative",
+  };
+}
+
 function readTextureState(defaults?: TerrainImagePreferences): TerrainTextureState {
   const legacyTheme = readChoice(MODEL_THEME_STORAGE_KEY, ["natural", "elevation", "hillshade", "slope", "aspect"], "natural");
   const legacyTopographic = normalizeIsolatedTopographicPreferences(undefined, undefined, legacyTheme);
@@ -179,17 +194,18 @@ function readTextureState(defaults?: TerrainImagePreferences): TerrainTextureSta
       geographicOpacities: { boundaries: 100, localities: 100, rivers: 100, lakes: 100 },
       imageryOpacity: 100, nasaOpacity: 85, cartographyOpacity: 85,
     }),
-    topographicVisibility: legacyTopographic.visibility,
-    topographicOpacities: { ...DEFAULT_TOPOGRAPHIC_OPACITY },
+    topographicVisibility: { ...legacyTopographic.visibility, elevation: legacyTheme === "natural" ? true : legacyTopographic.visibility.elevation },
+    topographicOpacities: { ...DEFAULT_TOPOGRAPHIC_OPACITY, elevation: 100 },
+    elevationScaleMode: "relative",
   };
   try {
     const stored = JSON.parse(window.sessionStorage.getItem(TERRAIN_TEXTURES_STORAGE_KEY) ?? "null") as Partial<TerrainTextureState> | null;
-    if (!stored || typeof stored !== "object") return fallback;
+    if (!stored || typeof stored !== "object") return ensureVisualLayer(fallback);
     const opacity = (value: unknown, initial: number) => isBoundedPreferenceNumber(value, 0, 100)
       ? value : initial;
     const storedVisibility = stored.geographicVisibility;
     const topographic = normalizeIsolatedTopographicPreferences(stored.topographicVisibility, stored.topographicOpacities, legacyTheme);
-    return {
+    return ensureVisualLayer({
       imageryVisible: typeof stored.imageryVisible === "boolean" ? stored.imageryVisible : fallback.imageryVisible,
       imageryMode: stored.imageryMode === "sentinel2024" || stored.imageryMode === "pnoa" || stored.imageryMode === "automatic" ? stored.imageryMode : fallback.imageryMode,
       nasaVisible: typeof stored.nasaVisible === "boolean" ? stored.nasaVisible : fallback.nasaVisible,
@@ -201,6 +217,7 @@ function readTextureState(defaults?: TerrainImagePreferences): TerrainTextureSta
       cartographyVisible: typeof stored.cartographyVisible === "boolean" ? stored.cartographyVisible : fallback.cartographyVisible,
       topographicVisibility: topographic.visibility,
       topographicOpacities: topographic.opacities,
+      elevationScaleMode: stored.elevationScaleMode === "absolute" ? "absolute" : "relative",
       geographicVisibility: {
         boundaries: typeof storedVisibility?.boundaries === "boolean" ? storedVisibility.boundaries : fallback.geographicVisibility.boundaries,
         localities: typeof storedVisibility?.localities === "boolean" ? storedVisibility.localities : fallback.geographicVisibility.localities,
@@ -216,9 +233,9 @@ function readTextureState(defaults?: TerrainImagePreferences): TerrainTextureSta
       imageryOpacity: opacity(stored.imageryOpacity, fallback.imageryOpacity),
       nasaOpacity: opacity(stored.nasaOpacity, fallback.nasaOpacity),
       cartographyOpacity: opacity(stored.cartographyOpacity, fallback.cartographyOpacity),
-    };
+    });
   } catch {
-    return fallback;
+    return ensureVisualLayer(fallback);
   }
 }
 
@@ -284,7 +301,7 @@ function createCategoricalTexture(model: TerrainModelResponse, theme: "slope" | 
   return texture;
 }
 
-function createElevationTexture(model: TerrainModelResponse): THREE.CanvasTexture | null {
+function createElevationTexture(model: TerrainModelResponse, scaleMode: ElevationScaleMode): THREE.CanvasTexture | null {
   const { columns, rows, values_m: values } = model.grid;
   const canvas = document.createElement("canvas");
   canvas.width = columns;
@@ -297,7 +314,12 @@ function createElevationTexture(model: TerrainModelResponse): THREE.CanvasTextur
       const offset = (row * columns + column) * 4;
       const elevation = values[row][column];
       if (elevation === null || !Number.isFinite(elevation)) continue;
-      const color = terrainModelColorForElevation(elevation, "elevation", 0, 0);
+      const color = terrainModelColorForElevation(
+        elevation,
+        scaleMode === "relative" ? "natural" : "elevation",
+        model.sampled_elevation_range_m?.minimum ?? 0,
+        model.sampled_elevation_range_m?.maximum ?? 0,
+      );
       image.data[offset] = Number.parseInt(color.slice(1, 3), 16);
       image.data[offset + 1] = Number.parseInt(color.slice(3, 5), 16);
       image.data[offset + 2] = Number.parseInt(color.slice(5, 7), 16);
@@ -530,6 +552,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const contourAttachedRef = useRef<{ model: TerrainModelResponse; meshData: TerrainMeshData; intervalM: number; rendererVersion: number } | null>(null);
   const textureGroupsRef = useRef<Partial<Record<TerrainTextureLayer, THREE.Group>>>({});
   const textureMaterialsRef = useRef<Partial<Record<TerrainTextureLayer, THREE.MeshBasicMaterial>>>({});
+  const elevationTextureScaleRef = useRef<ElevationScaleMode | null>(null);
   const textureRequestKeysRef = useRef<Partial<Record<TerrainTextureLayer, string>>>({});
   const textureControllersRef = useRef<Partial<Record<TerrainTextureLayer, AbortController>>>({});
   const textureLayerRunnerRef = useRef<((id: TerrainTextureLayer, request: TerrainTextureRequest | null, status?: TextureLayerStatus) => void) | null>(null);
@@ -656,11 +679,12 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     modelGroupRef.current = terrainGroup;
 
     const thematicAvailability = availableThematicThemes(loadState.model);
-    const elevationTexture = createElevationTexture(loadState.model);
+    const elevationTexture = createElevationTexture(loadState.model, textureStateRef.current.elevationScaleMode);
+    elevationTextureScaleRef.current = textureStateRef.current.elevationScaleMode;
     const slopeTexture = thematicAvailability.slope ? createCategoricalTexture(loadState.model, "slope") : null;
     const aspectTexture = thematicAvailability.aspect ? createCategoricalTexture(loadState.model, "aspect") : null;
     const material = new THREE.MeshStandardMaterial({
-      vertexColors: true,
+      color: "#c7cecb",
       roughness: 0.88,
       metalness: 0,
       side: THREE.FrontSide,
@@ -706,14 +730,6 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       variantGroup.visible = extent === modelExtentRef.current;
       const surface = createGeometry(variantData);
       surface.setAttribute("uv1", new THREE.BufferAttribute(variantData.sampleUvs, 2));
-      const colors = buildTerrainVertexColorsForElevations(
-        variantData.elevationsM,
-        "natural",
-        variantData.minimumElevationM ?? 0,
-        variantData.maximumElevationM ?? 0,
-      );
-      const colorAttribute = new THREE.BufferAttribute(colors, 3);
-      surface.setAttribute("color", colorAttribute);
       overlayGeometries[extent] = createTextureOverlayGeometry(variantData);
       const terrainMesh = new THREE.Mesh(surface, material);
       terrainMesh.name = `${extent} terrain surface`;
@@ -786,6 +802,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       const layerMaterial: THREE.MeshBasicMaterial | THREE.MeshStandardMaterial = id === "hillshade"
         ? new THREE.MeshStandardMaterial({ color: "#aeb5b2", roughness: 1, transparent: true, opacity: layerOpacity, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, side: THREE.FrontSide })
         : new THREE.MeshBasicMaterial({ map: topographicTextures[id], transparent: true, opacity: layerOpacity, depthWrite: false, depthTest: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1, side: THREE.FrontSide, toneMapped: false });
+      if (id === "elevation" && layerMaterial instanceof THREE.MeshBasicMaterial) textureMaterialsRef.current["topography:elevation"] = layerMaterial;
       for (const extent of ["isolated", "context"] as const) {
         const geometry = overlayGeometries[extent];
         if (!geometry) continue;
@@ -1007,6 +1024,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       textureRequestKeysRef.current = {};
       textureGroupsRef.current = {};
       textureMaterialsRef.current = {};
+      elevationTextureScaleRef.current = null;
       overlayGeometriesRef.current = {};
       for (const supportGroup of Object.values(supportGroups)) {
         for (const child of supportGroup?.children ?? []) {
@@ -1067,6 +1085,19 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     }
     scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
   }, [textureState.topographicVisibility]);
+
+  useEffect(() => {
+    if (loadState.status !== "ready" || elevationTextureScaleRef.current === textureState.elevationScaleMode) return;
+    const material = textureMaterialsRef.current["topography:elevation"];
+    if (!material) return;
+    const texture = createElevationTexture(loadState.model, textureState.elevationScaleMode);
+    if (!texture) return;
+    material.map?.dispose();
+    material.map = texture;
+    material.needsUpdate = true;
+    elevationTextureScaleRef.current = textureState.elevationScaleMode;
+    scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
+  }, [loadState, textureState.elevationScaleMode, rendererVersion]);
 
   useEffect(() => {
     for (const [id, group] of Object.entries(textureGroupsRef.current) as Array<[TerrainTextureLayer, THREE.Group]>) {
@@ -1411,7 +1442,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     ? `${model.derivatives.aspect.coverage.valid_samples} de ${model.derivatives.aspect.coverage.total_samples} muestras; ${numberFormat.format(model.derivatives.aspect.coverage.fraction_of_elevation_samples_covered * 100)} % de las muestras con elevación. ${model.derivatives.aspect.coverage.directional_samples} direccionales y ${model.derivatives.aspect.coverage.flat_samples} planas. Umbral de plano ≤ ${numberFormat.format(model.derivatives.flat_slope_threshold_percent)} %.`
     : "";
   const topographicInfo: Record<TopographicLayerId, string> = {
-    elevation: `${TOPOGRAPHIC_LAYERS.elevation.description}. Escala cromática absoluta del modelo Copernicus DEM GLO-30; no modifica la superficie analítica.`,
+    elevation: `${TOPOGRAPHIC_LAYERS.elevation.description}.`,
     hillshade: `${TOPOGRAPHIC_LAYERS.hillshade.description}. Sombreado de las normales de esta misma malla 3D con la iluminación de escena.`,
     slope: `${TOPOGRAPHIC_LAYERS.slope.description}. ${derivativeSource}; muestreo: ${derivativeSampling}. ${slopeCoverageInfo} Las muestras inválidas permanecen transparentes; la cobertura corresponde a la cuadrícula de visualización, no es una estadística zonal.`,
     aspect: `${TOPOGRAPHIC_LAYERS.aspect.description}. ${derivativeSource}; muestreo: ${derivativeSampling}. ${aspectCoverageInfo} Las muestras ausentes quedan transparentes; la cobertura corresponde a la cuadrícula de visualización, no es una estadística zonal.`,
@@ -1429,6 +1460,9 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const derivativeWarnings = model?.schema_version === "1.1" ? model.derivatives.warnings : [];
   const activeTopographicLayers = (Object.keys(TOPOGRAPHIC_LAYERS) as TopographicLayerId[])
     .filter((id) => textureState.topographicVisibility[id] && topographicAvailability[id]);
+  const hasOtherVisualLayer = textureState.imageryVisible || textureState.nasaVisible || textureState.solarVisible
+    || (Object.keys(textureState.topographicVisibility) as TopographicLayerId[]).some((id) => id !== "elevation" && textureState.topographicVisibility[id]);
+  const topographicElevationRequired = textureState.topographicVisibility.elevation && !hasOtherVisualLayer;
   const imageryAttributionSource = model ? resolveTerrainImagerySource(model, textureState.imageryMode, 16) : null;
   const activeAttributions = Array.from(new Set([
     model?.source ?? "Copernicus DEM GLO-30",
@@ -1465,10 +1499,12 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     try { window.sessionStorage.setItem("cv-gis-isolated-terrain-camera-pending", "true"); } catch { /* camera reset is still available */ }
     onNavigate(next.id);
   };
-  const updateTextureState = (change: Partial<TerrainTextureState>) => setTextureState((current) => ({
+  const updateTextureState = (change: Partial<TerrainTextureState>) => setTextureState((current) => ensureVisualLayer({
     ...current,
     ...change,
     geographicVisibility: change.geographicVisibility ?? current.geographicVisibility,
+    topographicVisibility: change.topographicVisibility ?? current.topographicVisibility,
+    topographicOpacities: change.topographicOpacities ?? current.topographicOpacities,
   }));
 
   const changeNasaProduct = (productId: NasaGibsProductId) => {
@@ -1812,8 +1848,11 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
                 topographicAvailability,
                 topographicStatus,
                 topographicInfo,
+                topographicElevationScaleMode: textureState.elevationScaleMode,
+                topographicElevationRequired,
                 onTopographicVisibilityChange: (id, value) => updateTextureState({ topographicVisibility: { ...textureState.topographicVisibility, [id]: value } }),
                 onTopographicOpacityChange: (id, value) => updateTextureState({ topographicOpacities: { ...textureState.topographicOpacities, [id]: value } }),
+                onTopographicElevationScaleModeChange: (mode) => updateTextureState({ elevationScaleMode: mode }),
                 layerOrder: cartographicLayerOrder,
                 onMoveLayer: onMoveCartographicLayer,
                 onReorderLayer: onReorderCartographicLayer,
@@ -1838,19 +1877,20 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
                 </button>
               </div>
             )}
-            {model && <div className="isolated-terrain-legend isolated-terrain-legend--natural" aria-label="Leyenda del relieve natural">
-              <span>Relieve natural · elevación relativa</span>
-              <div className="isolated-terrain-legend-bar" style={{ background: legendGradient("natural") }} />
-              <div className="isolated-terrain-legend-range"><span>{formatMeters(model.sampled_elevation_range_m?.minimum)}</span><span>{formatMeters(model.sampled_elevation_range_m?.maximum)}</span></div>
-              {model.coverage.availability === "partial" && <small>Los huecos NoData no reciben color ni triangulación.</small>}
-            </div>}
             {activeTopographicLayers.map((id) => <div className={`isolated-terrain-legend isolated-terrain-legend--${id}`} key={id} aria-label={`Leyenda: ${TOPOGRAPHIC_LAYERS[id].title}`}>
               {id === "elevation" && <>
-                <span>Elevación absoluta · metros</span>
-                <div className="isolated-terrain-absolute-bar-wrap">
-                  <div className="isolated-terrain-legend-bar" style={{ background: legendGradient("elevation") }} />
-                  {elevationTicks.map((tick) => <span className="isolated-terrain-absolute-tick" key={tick.valueM} style={{ left: `${tick.position}%` }}><i /><small>{tick.label}</small></span>)}
-                </div>
+                {textureState.elevationScaleMode === "relative" ? <>
+                  <span>Elevación relativa · metros</span>
+                  <div className="isolated-terrain-legend-bar" style={{ background: legendGradient("natural") }} />
+                  <div className="isolated-terrain-legend-range"><span>{formatMeters(model?.sampled_elevation_range_m?.minimum)}</span><span>{formatMeters(model?.sampled_elevation_range_m?.maximum)}</span></div>
+                </> : <>
+                  <span>Elevación absoluta · metros</span>
+                  <div className="isolated-terrain-absolute-bar-wrap">
+                    <div className="isolated-terrain-legend-bar" style={{ background: legendGradient("elevation") }} />
+                    {elevationTicks.map((tick) => <span className="isolated-terrain-absolute-tick" key={tick.valueM} style={{ left: `${tick.position}%` }}><i /><small>{tick.label}</small></span>)}
+                  </div>
+                </>}
+                {model?.coverage.availability === "partial" && <small>Los huecos NoData no reciben color ni triangulación.</small>}
               </>}
               {id === "hillshade" && <><span>Relieve sombreado</span><small>Sombreado monocromo por la luz de escena; sin unidad numérica.</small></>}
               {id === "slope" && model?.schema_version === "1.1" && <>
