@@ -71,7 +71,7 @@ function completedCount(tasks: readonly SurfaceAnalysisTaskState[]): number {
 }
 
 function finalPhase(tasks: readonly SurfaceAnalysisTaskState[]): "completed" | "completed-with-issues" {
-  return tasks.some((task) => task.phase === "temporary" || task.phase === "partial" || task.phase === "no-data"
+  return tasks.some((task) => task.phase === "partial" || task.phase === "no-data"
     || task.phase === "unavailable" || task.phase === "error")
     ? "completed-with-issues"
     : "completed";

@@ -29,6 +29,8 @@ type SolarAnalysisPanelProps = {
   isIdentityCurrent: (identity: SolarAnalysisIdentity, requireEligible?: boolean) => boolean;
   editable: boolean;
   coordinatorBusy?: boolean;
+  focusProductId?: string | null;
+  geometryChangesPending?: boolean;
 };
 
 const numberFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 });
@@ -179,7 +181,7 @@ function resultTitle(state: SolarAnalysisState): string {
   }
 }
 
-export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, persistence, persistenceEligible, persistenceReason, isIdentityCurrent, editable, coordinatorBusy = false }: SolarAnalysisPanelProps) {
+export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, persistence, persistenceEligible, persistenceReason, isIdentityCurrent, editable, coordinatorBusy = false, focusProductId, geometryChangesPending = false }: SolarAnalysisPanelProps) {
   const irradiationProducts = catalog.status === "available"
     ? catalog.products.filter((product) => product.variable === "global_solar_irradiation")
     : [];
@@ -191,6 +193,10 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
   const [historyProductFilter, setHistoryProductFilter] = useState("");
   const [historyRevisionFilter, setHistoryRevisionFilter] = useState("");
   const persistenceVersion = persistence.controller.getSnapshot();
+  useEffect(() => {
+    if (!focusProductId) return;
+    setSelectedProductId(focusProductId);
+  }, [focusProductId]);
   useEffect(() => {
     if (selectedProductId) return;
     const recoveredProductIds = identity
@@ -218,7 +224,11 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
   const productAvailable = Boolean(product && isSolarProductAnalyticallyAvailable(product));
   const state = identity && product ? analysis.stateFor(identity, product.id) : { status: "idle" as const };
   const persistenceState = identity && selectedProductId ? persistence.stateFor(identity, selectedProductId) : null;
-  const storedProducts = identity ? persistence.controller.currentProductsFor(identity) : [];
+  const storedRevision = identity?.persistentIdentity?.geometryRevision ?? identity?.geometryRevision;
+  const storedProducts = identity && !geometryChangesPending
+    ? persistence.controller.currentProductsFor(identity).filter((item) => item.geometry_revision === storedRevision
+      && item.current_geometry_revision === storedRevision && item.is_current_revision)
+    : [];
   const savedForProduct = storedProducts.find((item) => item.product_id === selectedProductId) ?? null;
   const historical = persistenceState?.historicalDetail.status === "loaded" ? persistenceState.historicalDetail.detail ?? null : null;
   useEffect(() => {

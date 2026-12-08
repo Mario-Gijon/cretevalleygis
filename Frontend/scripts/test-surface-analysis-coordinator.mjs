@@ -69,6 +69,7 @@ await persistenceCoordinator.run(plan([
 ]));
 assert.deepEqual(writes, ["persistent-snapshot"], "only the persistent execution path writes a snapshot");
 assert.equal(persistenceCoordinator.getSnapshot().tasks[1].phase, "temporary");
+assert.equal(persistenceCoordinator.getSnapshot().phase, "completed", "a successful temporal run is not an incident");
 
 let currentRevision = true;
 let staleSecondTaskStarted = false;

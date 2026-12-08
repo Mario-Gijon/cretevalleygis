@@ -1,12 +1,15 @@
-import { AlertCircle, Check, LoaderCircle, Play, RotateCw, Square } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, ChevronDown, LoaderCircle, Play, RotateCw, Square } from "lucide-react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import type { SurfaceAnalysisProgress, SurfaceAnalysisTaskPhase } from "@/lib/surface-analysis-coordinator";
 
 type SurfaceAnalysisActionProps = {
   surfaceId: string;
+  identityKey: string;
   geometryRevision: number;
   state: SurfaceAnalysisProgress | null;
   busy: boolean;
+  resultsReady?: boolean;
   hasExistingResults?: boolean;
   disabled?: boolean;
   onAnalyze: () => void;
@@ -31,22 +34,35 @@ function phaseLabel(phase: SurfaceAnalysisTaskPhase): string {
   }
 }
 
-function runLabel(phase: SurfaceAnalysisProgress["phase"]): string {
+function runLabel(phase: SurfaceAnalysisProgress["phase"], tasks: SurfaceAnalysisProgress["tasks"]): string {
   switch (phase) {
     case "running": return "Análisis en curso";
     case "stopping": return "Deteniendo tras la tarea actual";
-    case "completed": return "Análisis completo";
-    case "completed-with-issues": return "Análisis finalizado con incidencias";
+    case "completed": return tasks.length > 0 && tasks.every((task) => task.phase === "temporary")
+      ? "Resultado temporal listo"
+      : "Superficie analizada";
+    case "completed-with-issues": return "Análisis con incidencias";
     case "cancelled": return "Secuencia detenida";
   }
 }
 
-export function SurfaceAnalysisAction({ surfaceId, geometryRevision, state, busy, hasExistingResults = false, disabled = false, onAnalyze, onRecalculate, onRetryFailed, onCancel }: SurfaceAnalysisActionProps) {
+export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision, state, busy, resultsReady = false, hasExistingResults = false, disabled = false, onAnalyze, onRecalculate, onRetryFailed, onCancel }: SurfaceAnalysisActionProps) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const active = Boolean(state && (state.phase === "running" || state.phase === "stopping"));
-  const currentRun = Boolean(state && state.surfaceId === surfaceId && state.geometryRevision === geometryRevision);
+  const currentRun = Boolean(state && state.surfaceId === surfaceId && state.identityKey === identityKey
+    && state.geometryRevision === geometryRevision);
   const currentState = currentRun ? state : null;
   const retryable = Boolean(currentState?.tasks.some((task) => task.phase === "error"));
+  const hasIssues = Boolean(currentState?.tasks.some((task) => task.phase === "partial" || task.phase === "no-data"
+    || task.phase === "unavailable" || task.phase === "error"));
   const activeTask = currentState?.tasks.find((task) => task.id === currentState.currentTaskId);
+
+  useEffect(() => {
+    if (active) setDetailsOpen(true);
+    else if (currentState && (currentState.phase === "completed" || currentState.phase === "completed-with-issues" || currentState.phase === "cancelled")) {
+      setDetailsOpen(hasIssues);
+    }
+  }, [active, currentState?.phase, hasIssues]);
 
   return (
     <section className="surface-analysis-action" aria-label="Análisis completo de la superficie">
@@ -77,33 +93,42 @@ export function SurfaceAnalysisAction({ surfaceId, geometryRevision, state, busy
         )}
       </div>
 
-      {active && !currentRun && state && (
+      {resultsReady && !currentState && <p className="surface-analysis-current-results" role="status">
+        <CheckCircle2 size={14} aria-hidden="true" /> Resultados disponibles para esta revisión.
+      </p>}
+
+      {busy && !currentRun && (
         <p className="surface-analysis-action__elsewhere" role="status">
-          <LoaderCircle size={14} className="spinner" aria-hidden="true" /> Análisis en curso para {state.surfaceName}.
+          <LoaderCircle size={14} className="spinner" aria-hidden="true" /> Otra secuencia está terminando.
         </p>
       )}
 
       {currentState && (
         <div className="surface-analysis-progress" role="status" aria-live="polite">
           <div className="surface-analysis-progress__heading">
-            <strong>{runLabel(currentState.phase)}</strong>
+            <strong>{runLabel(currentState.phase, currentState.tasks)}</strong>
             <span>{currentState.completedTasks} de {currentState.totalTasks} tareas</span>
           </div>
           {currentState.totalTasks > 0 && <progress value={currentState.completedTasks} max={currentState.totalTasks} aria-label="Tareas completadas" />}
           {activeTask && currentState.phase !== "stopping" && <p className="surface-analysis-progress__current">{activeTask.label} · {phaseLabel(activeTask.phase)}</p>}
           {currentState.message && <p className="surface-analysis-progress__message">{currentState.message}</p>}
-          <ul className="surface-analysis-progress__tasks">
-            {currentState.tasks.map((task) => (
-              <li key={task.id} data-phase={task.phase}>
-                <span className="surface-analysis-progress__task-icon" aria-hidden="true">
-                  {task.phase === "saved" ? <Check size={13} /> : task.phase === "error" ? <AlertCircle size={13} /> : task.phase === "calculating" || task.phase === "saving" || task.phase === "recovering" ? <LoaderCircle size={13} className="spinner" /> : null}
-                </span>
-                <span className="surface-analysis-progress__task-name">{task.label}</span>
-                <span className="surface-analysis-progress__task-phase">{task.reused ? "Reutilizado" : phaseLabel(task.phase)}</span>
-                {task.message && <small>{task.message}</small>}
-              </li>
-            ))}
-          </ul>
+          <details className="surface-analysis-progress__details" open={detailsOpen} onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
+            <summary><span>{detailsOpen ? "Ocultar tareas" : "Ver tareas"}</span><ChevronDown size={13} aria-hidden="true" /></summary>
+            <ul className="surface-analysis-progress__tasks">
+              {currentState.tasks.map((task) => (
+                <li key={task.id} data-phase={task.phase}>
+                  <span className="surface-analysis-progress__task-icon" aria-hidden="true">
+                    {task.phase === "saved" ? <Check size={13} /> : task.phase === "error" || task.phase === "unavailable" ? <AlertCircle size={13} /> : task.phase === "calculating" || task.phase === "saving" || task.phase === "recovering" ? <LoaderCircle size={13} className="spinner" /> : null}
+                  </span>
+                  <span className="surface-analysis-progress__task-name">{task.label}</span>
+                  <span className="surface-analysis-progress__task-phase">
+                    {phaseLabel(task.phase)}{task.reused && <small>Reutilizado</small>}
+                  </span>
+                  {task.message && <small>{task.message}</small>}
+                </li>
+              ))}
+            </ul>
+          </details>
         </div>
       )}
     </section>

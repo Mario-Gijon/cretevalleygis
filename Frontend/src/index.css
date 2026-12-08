@@ -1282,6 +1282,277 @@ button {
   padding: 6px 0 0;
 }
 
+.geometry-details--surface {
+  container-type: inline-size;
+  gap: 9px;
+}
+
+.surface-detail-heading {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.surface-detail-kind {
+  flex: 0 0 auto;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--cv-blue);
+  font-size: 10px;
+  font-weight: 650;
+}
+
+.surface-detail-properties {
+  margin: 0;
+  font-size: 10px;
+}
+
+.surface-detail-properties > summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.geometry-metrics-list--surface {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.geometry-metrics-list--surface > div {
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-raised) 55%, transparent);
+}
+
+.geometry-metrics-list--surface dt {
+  color: var(--muted);
+  font-size: 10px;
+}
+
+.geometry-metrics-list--surface dd {
+  margin: 3px 0 0;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.surface-detail-actions {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+
+.surface-detail-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  min-width: 0;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--surface-raised) 70%, transparent);
+}
+
+.surface-detail-tabs > [role="tab"] {
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 3px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.15;
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.surface-detail-tabs > [role="tab"][aria-selected="true"] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgb(5 41 76 / 12%);
+}
+
+.surface-detail-tabs > [role="tab"]:focus-visible {
+  outline: 2px solid var(--cv-teal);
+  outline-offset: 1px;
+}
+
+.surface-detail-panels > [role="tabpanel"][hidden] {
+  display: none !important;
+}
+
+.surface-summary {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.surface-summary-section {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-raised) 45%, transparent);
+}
+
+.surface-summary-heading {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.surface-summary-heading h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.surface-summary-heading > span {
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.surface-summary-terrain-link {
+  justify-self: start;
+  height: 28px;
+  min-height: 28px;
+  padding-inline: 6px;
+  font-size: 10px;
+}
+
+.surface-terrain-summary-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.surface-terrain-summary-metrics > article {
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+}
+
+.surface-terrain-summary-metrics > article > span {
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.surface-terrain-summary-metrics > article > strong {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-solar-comparison-wrap {
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.surface-solar-comparison {
+  width: 100%;
+  min-width: 0;
+  border-collapse: separate;
+  border-spacing: 4px;
+  table-layout: fixed;
+  font-size: 10px;
+}
+
+.surface-solar-comparison th {
+  padding: 2px 3px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.surface-solar-comparison th:first-child {
+  width: 54px;
+  text-align: left;
+}
+
+.surface-solar-comparison tbody th {
+  color: var(--text);
+  text-align: left;
+}
+
+.surface-solar-comparison td {
+  min-width: 0;
+  padding: 0;
+}
+
+.surface-solar-comparison__cell {
+  display: grid;
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  min-height: 53px;
+  justify-items: start;
+  gap: 3px;
+  padding: 7px 17px 7px 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.surface-solar-comparison__cell:disabled {
+  cursor: default;
+}
+
+.surface-solar-comparison__cell:not(:disabled):hover {
+  border-color: var(--cv-teal);
+  background: color-mix(in srgb, var(--cv-teal) 6%, var(--surface));
+}
+
+.surface-solar-comparison__cell strong {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-solar-comparison__cell span {
+  color: var(--muted);
+  font-size: 8px;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.surface-solar-comparison__cell > svg {
+  position: absolute;
+  top: 8px;
+  right: 4px;
+  color: var(--muted);
+}
+
+.surface-solar-comparison__cell.is-partial span {
+  color: var(--warning);
+}
+
+.surface-solar-comparison__cell.is-error span {
+  color: var(--warning);
+}
+
+@container (max-width: 330px) {
+  .surface-detail-tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
 .surface-analysis-action {
   display: grid;
   min-width: 0;
@@ -1345,6 +1616,16 @@ button {
   margin: 0;
   color: var(--muted);
   font-size: 10px;
+}
+
+.surface-analysis-current-results {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  color: var(--cv-teal);
+  font-size: 10px;
+  font-weight: 600;
 }
 
 .surface-analysis-progress {

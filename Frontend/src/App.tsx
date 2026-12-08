@@ -1517,14 +1517,14 @@ export default function App() {
           if (!isCurrent()) return { status: "error" as const, message: "La superficie cambió durante un guardado solar." };
         }
 
-        let active = solarAnalysis.activeRequest;
+        let active = solarAnalysis.getActiveRequest();
         if (active) {
           if (active.identityKey !== solarIdentity.key) {
             return { status: "unavailable" as const, message: "El motor solar está ocupado por otra superficie." };
           }
           await solarAnalysis.waitForCompletion(solarIdentity, active.productId);
           if (!isCurrent()) return { status: "error" as const, message: "La superficie cambió durante el análisis solar en curso." };
-          active = solarAnalysis.activeRequest;
+          active = solarAnalysis.getActiveRequest();
         }
         const state = readSolarState();
         const saved = readSavedSnapshot();
@@ -1566,7 +1566,7 @@ export default function App() {
           }
 
           let state = readSolarState();
-          let active = solarAnalysis.activeRequest;
+          let active = solarAnalysis.getActiveRequest();
           if (active && active.identityKey !== solarIdentity.key) {
             return { outcome: "unavailable" as const, message: "El motor solar está ocupado por otra superficie." };
           }
@@ -1574,7 +1574,7 @@ export default function App() {
             await solarAnalysis.waitForCompletion(solarIdentity, active.productId);
             if (!isCurrent()) return { outcome: "cancelled" as const, message: "La identidad de la superficie cambió." };
             state = readSolarState();
-            active = solarAnalysis.activeRequest;
+            active = solarAnalysis.getActiveRequest();
           }
 
           const getLiveResult = () => state.status === "completed"
@@ -1590,7 +1590,7 @@ export default function App() {
             solarPersistence.controller.clearConflictForRecalculation(solarIdentity, product.id);
             setPhase("calculating", `Calculando PVGIS ${product.source} · ${product.plane === "horizontal" ? "horizontal" : "inclinación óptima"}…`);
             const started = solarAnalysis.analyze(solarIdentity, solarGeometry, product, force);
-            const request = solarAnalysis.activeRequest;
+            const request = solarAnalysis.getActiveRequest();
             if (!started && (!request || request.identityKey !== solarIdentity.key || request.productId !== product.id)) {
               state = readSolarState();
               if (state.status !== "completed") {
@@ -1642,6 +1642,9 @@ export default function App() {
               return { outcome: "error" as const, message: saveState.message || "El resultado está calculado, pero no se pudo guardar." };
             }
             return { outcome: "error" as const, message: "El servidor no confirmó el snapshot. El resultado calculado sigue disponible." };
+          }
+          if (persistentSolarEligible) {
+            return { outcome: "error" as const, message: "El resultado no incluye una huella de ejecución válida y no puede confirmarse en la revisión guardada." };
           }
           return solarStatus(result, false);
         },
@@ -2726,6 +2729,7 @@ export default function App() {
             analysisPersistenceHint={selectedPersistenceHint}
             solarCatalog={solarCatalog}
             solarIdentity={selectedSolarIdentity}
+            solarGeometryChangesPending={Boolean(selectedPersistentIdentity?.geometryChangesPending)}
             solarGeometry={selectedSolarGeometry}
             solarAnalysis={solarAnalysis}
             solarPersistence={solarPersistence}

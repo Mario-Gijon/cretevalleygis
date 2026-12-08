@@ -35,12 +35,14 @@ export function useSolarAnalysis(contextKey: string, identities: readonly SolarA
   const waitForCompletion = useCallback((identity: SolarAnalysisIdentity, productId: string) => (
     controller.waitForCompletion(identity, productId)
   ), [controller]);
+  const getActiveRequest = useCallback(() => controller.getActiveRequest(), [controller]);
 
   return {
     stateFor,
     analyze,
     cancel,
     waitForCompletion,
+    getActiveRequest,
     activeRequest: controller.getActiveRequest(),
   };
 }
