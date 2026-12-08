@@ -286,7 +286,7 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
                 persistence={solarPersistence}
                 persistenceEligible={solarPersistenceEligible}
                 geometryChangesPending={solarGeometryChangesPending}
-                onSelectProduct={setFocusSolarProductId}
+                onSelectProduct={openSolarProduct}
               />
               {element.geoJsonGeometry && <SolarAnalysisPanel
                 catalog={solarCatalog}

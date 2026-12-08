@@ -36,22 +36,18 @@ export function ProjectSwitchDialog({ targetName, currentName, hasUnsaved, hasUn
           <Button variant="ghost" size="icon" aria-label="Cancelar cambio de proyecto" disabled={saving} onClick={onCancel}><X size={16} /></Button>
         </div>
         <h2 id="project-switch-title">Cambiar espacio de trabajo</h2>
-        <p id="project-switch-description">
-          {currentName
-            ? targetName
-              ? `Se abrirá «${targetName}». Los elementos ya guardados de «${currentName}» permanecerán en ese proyecto; puedes guardar allí los cambios locales antes de continuar.`
-              : `Se dejará «${currentName}» y el mapa quedará en modo temporal. Puedes guardar primero los cambios locales del proyecto actual o conservar el mapa como copia temporal desvinculada.`
-            : targetName
-              ? `Se abrirá «${targetName}». Los elementos dibujados en el espacio temporal no están guardados y solo pasarán al proyecto si eliges guardarlos allí.`
-              : "El mapa ya está en modo temporal. Puedes mantener estos elementos locales o descartarlos para vaciar el espacio de trabajo."}
-          {hasUnsaved ? " Hay cambios locales sin guardar." : ""}
-          {hasUnsavedComparison ? " También hay selección, criterios o una previsualización de comparación sin guardar." : ""}
-        </p>
+        <div className="project-switch-context" id="project-switch-description">
+          <span><small>Actual</small><strong>{currentName ?? "Espacio temporal"}</strong></span>
+          <span><small>Destino</small><strong>{targetName ?? "Espacio temporal"}</strong></span>
+        </div>
+        <p>{currentName ? "Los elementos guardados permanecen en su proyecto." : "Los elementos temporales solo se guardan si eliges guardarlos en el destino."}</p>
+        {hasUnsaved && <p className="project-switch-warning"><AlertTriangle size={14} /> Hay cambios locales sin guardar.</p>}
+        {hasUnsavedComparison && <p className="project-switch-warning"><AlertTriangle size={14} /> La selección o previsualización de la comparación no está guardada.</p>}
         {error && <p className="project-switch-dialog__error" role="alert">{error}</p>}
         <div className="project-switch-dialog__actions">
-          {(currentName || targetName) && <Button variant="outline" disabled={saving} onClick={onSaveAndContinue}><Save size={14} /> {saving ? "Guardando…" : currentName ? hasUnsavedComparison ? "Guardar áreas y comparación y continuar" : "Guardar cambios del proyecto actual y continuar" : `Guardar elementos temporales en «${targetName}»`}</Button>}
-          {!targetName && currentName && <Button variant="outline" disabled={saving} onClick={onContinueTemporary}><Cloud size={14} /> {hasUnsavedComparison ? "Conservar el mapa y descartar la comparación sin guardar" : "Conservar copia temporal desvinculada"}</Button>}
-          <Button variant="ghost" disabled={saving} onClick={onDiscard}><FolderOpen size={14} /> {currentName ? "Descartar cambios locales y continuar" : targetName ? "Descartar la copia temporal y abrir" : "Vaciar el espacio temporal"}</Button>
+          {(currentName || targetName) && <Button variant="outline" disabled={saving} onClick={onSaveAndContinue}><Save size={14} /> {saving ? "Guardando…" : currentName ? "Guardar cambios y continuar" : "Guardar elementos y abrir destino"}</Button>}
+          {!targetName && currentName && <Button variant="outline" disabled={saving} onClick={onContinueTemporary}><Cloud size={14} /> Mantener copia temporal</Button>}
+          <Button variant="ghost" disabled={saving} onClick={onDiscard}><FolderOpen size={14} /> {currentName ? "Descartar cambios y continuar" : targetName ? "Descartar copia y abrir" : "Vaciar espacio temporal"}</Button>
           <Button variant="ghost" disabled={saving} onClick={onCancel}>Cancelar</Button>
         </div>
       </section>

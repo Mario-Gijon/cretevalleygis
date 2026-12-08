@@ -376,6 +376,7 @@ export default function App() {
   const [comparisonWriteBusy, setComparisonWriteBusy] = useState(false);
   const integrationLeavingRef = useRef(false);
   const [geometryOperationsOpen, setGeometryOperationsOpen] = useState(false);
+  const [geometryOperationInitialSelection, setGeometryOperationInitialSelection] = useState<string[]>([]);
   const [projectLoadBusy, setProjectLoadBusy] = useState(false);
   const [issueSelectorOpen, setIssueSelectorOpen] = useState(false);
   const [issueReturnError, setIssueReturnError] = useState<string | null>(null);
@@ -1762,14 +1763,17 @@ export default function App() {
     });
   }, [drawingTools.elements, areaElements]);
 
-  const openAreaComparison = () => {
-    setComparisonAreaIds((current) => current ?? areaElements.slice(0, 2).map((element) => element.id));
+  const openAreaComparison = (selectedAreaIds?: string[]) => {
+    setComparisonAreaIds((current) => selectedAreaIds && selectedAreaIds.length >= 2
+      ? selectedAreaIds
+      : current ?? areaElements.slice(0, 2).map((element) => element.id));
     setComparisonOpen(true);
   };
 
-  const openGeometryOperations = () => {
+  const openGeometryOperations = (selectedElementIds?: string[]) => {
     geometrySplit.close();
     geometryOperations.clearPreview();
+    setGeometryOperationInitialSelection(selectedElementIds ?? []);
     setPanelTab("areas");
     setAreaPanelView("list");
     setPanelOpen(true);
@@ -2706,6 +2710,7 @@ export default function App() {
             ) : (
               <GeometryOperationsPanel
                 areas={drawingTools.elements}
+                initialSelectionIds={geometryOperationInitialSelection}
                 contextKey={geometryOperationContextKey}
                 preview={geometryOperations.preview}
                 onGeneratePreview={generateGeometryOperationPreview}

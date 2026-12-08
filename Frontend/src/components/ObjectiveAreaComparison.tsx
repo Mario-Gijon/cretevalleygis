@@ -75,9 +75,9 @@ const cellStatusLabels: Record<ObjectiveCellStatus, string> = {
   error: "Error de procesamiento",
 };
 
-function formatCellValue(value: number | null, unit: ObjectiveCriterion["unit"]): string {
+function formatCellValue(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return "";
-  return `${valueFormat.format(value)} ${unit}`;
+  return valueFormat.format(value);
 }
 
 function variableQualityNotes(areaName: string, label: string, variable: TerrainVariableAnalysis): string[] {
@@ -150,7 +150,7 @@ function ComparisonCell({ cell }: { cell: ReturnType<typeof buildObjectiveCriter
   return (
     <td className={`objective-matrix-cell objective-matrix-cell--${cell.status}`}>
       <span className="objective-matrix-value">
-        {cell.status === "available" ? formatCellValue(cell.value, cell.unit) : cellStatusLabels[cell.status]}
+        {cell.status === "available" ? cell.value === null ? "Sin datos" : formatCellValue(cell.value) : cellStatusLabels[cell.status]}
       </span>
       {cell.quality && (
         <span className={`objective-matrix-quality${cell.quality.validCoveragePercent < COVERAGE_WARNING_THRESHOLD ? " objective-matrix-quality--low" : ""}`}>
@@ -174,8 +174,8 @@ function ServerComparisonCell({ cell, freshness }: { cell: ServerComparisonCell;
   return (
     <td className={`objective-matrix-cell objective-matrix-cell--${stale ? "invalidated" : cell.status}`}>
       <span className="objective-matrix-value">
-        {usable ? `${valueFormat.format(cell.value!)} ${cell.unit}` : stale && cell.status === "available" && typeof cell.value === "number"
-          ? `Valor anterior: ${valueFormat.format(cell.value)} ${cell.unit}` : status}
+        {usable ? valueFormat.format(cell.value!) : stale && cell.status === "available" && typeof cell.value === "number"
+          ? `Valor anterior: ${valueFormat.format(cell.value)}` : cell.status === "available" && cell.value === null ? "Sin datos" : status}
       </span>
       {quality && typeof quality.valid_coverage_percent === "number" && (
         <span className={`objective-matrix-quality${quality.valid_coverage_percent < COVERAGE_WARNING_THRESHOLD ? " objective-matrix-quality--low" : ""}`}>
@@ -289,6 +289,7 @@ export function ObjectiveAreaComparison({
   }, [catalog, mode, selectedCriterionIds]);
   const qualityNotes = useMemo(() => collectQualityNotes(selectedAreas, analyses), [selectedAreas, analyses]);
   const persistentCriteria = selectedCatalogCriteria ?? [];
+  const activeCriteria = mode === "persistent" ? persistentCriteria : selectedCriteria;
   const needsTerrainAnalysis = (mode === "persistent" ? persistentCriteria : selectedCriteria).some((criterion) => criterion.dependencies.length > 0);
   const reusableCount = needsTerrainAnalysis ? selectedAreas.filter((area) => {
     const analysis = analyses[area.id];
@@ -1004,6 +1005,16 @@ export function ObjectiveAreaComparison({
 
         <div className="objective-comparison-content">
           <aside className="objective-comparison-controls" aria-label="Selección de áreas y criterios">
+            <details className="objective-comparison-config">
+              <summary>
+                <span className="objective-comparison-config__title">Configuración</span>
+                <span className="objective-comparison-config__counts">{selectedAreaIds.length} áreas · {selectedCriterionIds.length} criterios</span>
+                <span className="objective-comparison-config__active" aria-label="Selección activa">
+                  <span>{selectedAreas.slice(0, 3).map((area) => area.name).join(" · ") || "Sin áreas seleccionadas"}{selectedAreas.length > 3 ? ` · +${selectedAreas.length - 3}` : ""}</span>
+                  <span>{activeCriteria.slice(0, 3).map((criterion) => criterion.name).join(" · ") || "Sin criterios seleccionados"}{activeCriteria.length > 3 ? ` · +${activeCriteria.length - 3}` : ""}</span>
+                </span>
+              </summary>
+              <div className="objective-comparison-config__body">
             <section className="comparison-control-section" aria-labelledby="comparison-areas-title">
               <div className="comparison-control-heading">
                 <div>
@@ -1148,6 +1159,8 @@ export function ObjectiveAreaComparison({
                 })}
               </div>
             </section>
+              </div>
+            </details>
           </aside>
 
           <main className="objective-comparison-matrix" aria-label="Matriz de criterios objetivos">

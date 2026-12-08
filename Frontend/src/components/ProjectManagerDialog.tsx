@@ -89,8 +89,8 @@ export function ProjectManagerDialog({
   useEffect(() => {
     if (formMode !== "view") return;
     if (selectedId && sortedProjects.some((project) => project.id === selectedId)) return;
-    setSelectedId(sortedProjects[0]?.id ?? null);
-  }, [selectedId, sortedProjects, formMode]);
+    setSelectedId(sortedProjects.find((project) => project.id === activeProjectId)?.id ?? sortedProjects[0]?.id ?? null);
+  }, [activeProjectId, selectedId, sortedProjects, formMode]);
 
   const startEdit = (project: GISProject) => {
     setSelectedId(project.id);
@@ -294,6 +294,9 @@ export function ProjectManagerDialog({
         <header className="project-manager-dialog__header">
           <div>
             <h2 id="project-manager-title">{required ? "Elegir espacio de trabajo" : "Gestionar proyectos"}</h2>
+            <p>{projects.find((project) => project.id === activeProjectId)?.name
+              ? `Activo · ${projects.find((project) => project.id === activeProjectId)?.name}`
+              : "Espacio temporal"}</p>
           </div>
           <div className="workspace-manager-actions">
             {onPrepareIssue && <Button variant="outline" size="small" disabled={working || closeBlocked} onClick={onPrepareIssue}>

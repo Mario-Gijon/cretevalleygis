@@ -181,6 +181,19 @@ type SurfaceAnalysisSummaryProps = SolarProductComparisonProps & {
 
 export function SurfaceAnalysisSummary({ terrain, terrainHydration, onOpenTerrainDetails, ...solarProps }: SurfaceAnalysisSummaryProps) {
   const result = terrain?.state === "completed" ? terrain.result : undefined;
+  const terrainVariables = result ? [result.result.elevation, result.result.slope, result.result.aspect] : [];
+  const noTerrainData = terrainVariables.length > 0 && terrainVariables.every((variable) => variable.status === "no_data");
+  const partialTerrainData = terrainVariables.some((variable) => variable.status === "no_data"
+    || variable.quality.valid_coverage_percent < 100);
+  const persistenceLabel = terrain?.persistence?.state === "saved" ? "Guardado"
+    : terrain?.persistence?.state === "recovered" ? "Recuperado"
+      : terrain?.persistence?.state === "saving" ? "Guardando"
+        : terrain?.persistence?.state === "pending" ? "Pendiente de guardar"
+          : terrain?.persistence?.state === "error" ? "Error de guardado"
+            : terrain?.persistence?.state === "uncertain" ? "Guardado sin confirmar"
+              : terrain?.mode === "temporary" ? "Temporal" : null;
+  const terrainPersistenceError = terrain?.persistence?.state === "error" || terrain?.persistence?.state === "uncertain"
+    ? terrain.persistence.errorMessage ?? terrain.message : null;
   const elevationMean = result?.result.elevation.statistics?.mean;
   const slopeMean = result?.result.slope.statistics?.mean;
   const relief = result?.result.elevation.statistics?.maximum_relief_m ?? result?.result.elevation.statistics?.range;
@@ -191,9 +204,12 @@ export function SurfaceAnalysisSummary({ terrain, terrainHydration, onOpenTerrai
       <section className="surface-summary-section" aria-labelledby="surface-terrain-summary-title">
         <div className="surface-summary-heading">
           <h3 id="surface-terrain-summary-title">Terreno</h3>
-          {terrain?.mode === "temporary" && <span>Temporal</span>}
-          {terrain?.persistence?.state === "saved" && <span>Guardado</span>}
-          {terrain?.persistence?.state === "recovered" && <span>Recuperado</span>}
+          <div className="surface-summary-statuses" aria-label="Estado del análisis topográfico">
+            {noTerrainData && <span className="surface-summary-status surface-summary-status--warning">Sin datos</span>}
+            {!noTerrainData && partialTerrainData && <span className="surface-summary-status surface-summary-status--warning">Cobertura parcial</span>}
+            {persistenceLabel && <span className={`surface-summary-status${terrainPersistenceError ? " surface-summary-status--error" : ""}`}>{persistenceLabel}</span>}
+            {!result && terrain?.state === "error" && <span className="surface-summary-status surface-summary-status--error">Error</span>}
+          </div>
         </div>
         {result ? (
           <div className="surface-terrain-summary-metrics">
@@ -208,7 +224,12 @@ export function SurfaceAnalysisSummary({ terrain, terrainHydration, onOpenTerrai
         ) : terrain?.state === "error" ? (
           <div className="analysis-notice analysis-notice--warning" role="status"><AlertCircle size={14} aria-hidden="true" /><span>{terrain.message}</span></div>
         ) : <p className="area-analysis-message">Sin análisis topográfico para esta revisión.</p>}
-        <Button variant="ghost" size="small" className="surface-summary-terrain-link" onClick={onOpenTerrainDetails}>Ver detalles del terreno</Button>
+        {result && terrainPersistenceError && <div className="surface-summary-persistence-error" role="status">
+          <span>{terrainPersistenceError}</span>
+        </div>}
+        <Button variant="ghost" size="small" className="surface-summary-terrain-link" onClick={onOpenTerrainDetails}>
+          {terrainPersistenceError ? "Revisar guardado" : "Ver detalles del terreno"}
+        </Button>
       </section>
       <SolarProductComparison {...solarProps} />
     </div>
