@@ -26,6 +26,7 @@ import {
 type TerrainAnalysisPanelProps = {
   analysis?: AreaAnalysisState;
   batchBusy?: boolean;
+  coordinatorBusy?: boolean;
   onAnalyze: () => void;
   onResume: () => void;
   persistenceContext?: (PersistentAnalysisContext & { geometryRevision: number }) | null;
@@ -303,13 +304,13 @@ function PersistentAnalysisHistory({ context }: { context: PersistentAnalysisCon
   );
 }
 
-export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, onResume, persistenceContext, persistenceHint, hydration, onRetryHydration, onRetryPersistence }: TerrainAnalysisPanelProps) {
+export function TerrainAnalysisPanel({ analysis, batchBusy = false, coordinatorBusy = false, onAnalyze, onResume, persistenceContext, persistenceHint, hydration, onRetryHydration, onRetryPersistence }: TerrainAnalysisPanelProps) {
   const busy = analysis?.state === "submitting" || analysis?.state === "running";
   const needsGeometryRecalculation = analysis?.persistence?.errorCode === PERSISTED_TERRAIN_GEOMETRY_MISMATCH;
   const hasIncompatiblePersistentResult = analysis?.state === "completed"
     && analysis.result?.persistent !== undefined
     && analysis.result.persistent.compatible_with_current_analysis === false;
-  const canAnalyze = !batchBusy && (!analysis || analysis.state === "idle" || analysis.state === "invalidated" || (analysis.state === "error" && analysis.retryMode === "submit") || hasIncompatiblePersistentResult);
+  const canAnalyze = !batchBusy && !coordinatorBusy && (!analysis || analysis.state === "idle" || analysis.state === "invalidated" || (analysis.state === "error" && analysis.retryMode === "submit") || hasIncompatiblePersistentResult);
   const canResume = !batchBusy && analysis?.state === "tracking-error" && analysis.retryMode === "resume";
 
   return (
@@ -327,10 +328,13 @@ export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, o
       {persistenceHint && <p className="area-analysis-hint">{persistenceHint}</p>}
 
       {canAnalyze && (
-        <Button variant="outline" size="small" className="area-analysis-action" onClick={onAnalyze}>
-          {analysis?.state === "error" ? <RefreshCw size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-          {analysis?.state === "error" ? "Reintentar análisis" : "Analizar área"}
-        </Button>
+        <details className="analysis-secondary-actions">
+          <summary>Solo topografía</summary>
+          <Button variant="ghost" size="small" onClick={onAnalyze}>
+            {analysis?.state === "error" ? <RefreshCw size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+            {analysis?.state === "error" ? "Reintentar topografía" : "Analizar solo el terreno"}
+          </Button>
+        </details>
       )}
 
       {busy && (
@@ -356,7 +360,7 @@ export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, o
           ? analysis.persistence.errorMessage
           : `El resultado está calculado, pero no se guardó. ${analysis.persistence.errorMessage ?? ""}`}</span>
         {needsGeometryRecalculation
-          ? <Button variant="ghost" size="small" disabled={batchBusy} onClick={onAnalyze}>Recalcular análisis</Button>
+          ? <Button variant="ghost" size="small" disabled={batchBusy || coordinatorBusy} onClick={onAnalyze}>Recalcular solo topografía</Button>
           : onRetryPersistence && <Button variant="ghost" size="small" onClick={() => onRetryPersistence("retry")}>Reintentar guardado</Button>}
       </div>}
       {analysis?.persistence?.state === "uncertain" && <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>No se pudo confirmar el guardado. Comprueba el historial antes de reenviar.</span>{onRetryPersistence && <Button variant="ghost" size="small" onClick={() => onRetryPersistence("check")}>Comprobar guardado</Button>}</div>}
@@ -366,6 +370,7 @@ export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, o
           <AlertCircle size={15} aria-hidden="true" /><span>{analysis.message}</span>
         </div>
       )}
+      {analysis?.state === "error" && analysis.result && <p className="area-analysis-message" role="status">Se conserva el último resultado vigente; este intento no lo sustituyó.</p>}
       {analysis?.state === "tracking-error" && (
         <div className="analysis-notice analysis-notice--warning" role="alert">
           <AlertCircle size={15} aria-hidden="true" />
@@ -374,8 +379,7 @@ export function TerrainAnalysisPanel({ analysis, batchBusy = false, onAnalyze, o
         </div>
       )}
 
-      {!analysis && <p className="area-analysis-hint">Consulta elevación, pendiente y orientación dentro de esta área.</p>}
-      {analysis?.state === "completed" && analysis.result && <Results result={analysis.result} />}
+      {analysis?.result && <Results result={analysis.result} />}
     </section>
   );
 }

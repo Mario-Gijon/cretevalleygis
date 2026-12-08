@@ -103,7 +103,7 @@ export type SolarAnalysisState =
   | { status: "idle" }
   | { status: "calculating" }
   | { status: "completed"; result: SolarZonalStatistics; executionFingerprint: string | null }
-  | { status: "error" | "cancelled"; message: string };
+  | { status: "error" | "cancelled"; message: string; previousResult?: SolarZonalStatistics; previousExecutionFingerprint?: string | null };
 
 export type SolarActiveRequest = {
   surfaceId: string;
@@ -442,8 +442,12 @@ export class SolarAnalysisController {
     const key = cacheKey(identity.key, productId);
     if (this.active?.key === key) return { status: "calculating" };
     const message = this.messages.get(key);
-    if (message) return { status: message.status, message: message.message };
     const result = this.results.get(key);
+    if (message) return {
+      status: message.status,
+      message: message.message,
+      ...(result ? { previousResult: result.result, previousExecutionFingerprint: result.executionFingerprint } : {}),
+    };
     return result ? {
       status: "completed",
       result: result.result,
@@ -451,12 +455,38 @@ export class SolarAnalysisController {
     } : { status: "idle" };
   }
 
+  waitForCompletion(identity: SolarAnalysisIdentity, productId: string): Promise<SolarAnalysisState> {
+    return new Promise((resolve) => {
+      let done = false;
+      let unsubscribe: () => void = () => {};
+      const finish = (state: SolarAnalysisState) => {
+        if (done) return;
+        done = true;
+        unsubscribe();
+        resolve(state);
+      };
+      const check = () => {
+        if (!this.isIdentityCurrent(identity)) {
+          finish({ status: "cancelled", message: "La identidad de la superficie cambió durante el análisis." });
+          return;
+        }
+        const state = this.stateFor(identity, productId);
+        if (state.status !== "idle" && state.status !== "calculating") finish(state);
+        else if (state.status === "idle") {
+          const active = this.getActiveRequest();
+          if (!active || active.identityKey !== identity.key || active.productId !== productId) finish(state);
+        }
+      };
+      unsubscribe = this.subscribe(check);
+      check();
+    });
+  }
+
   analyze(identity: SolarAnalysisIdentity, geometry: GeoJSONSurfaceGeometry, product: SolarProduct, force = false): boolean {
     if (!this.isIdentityCurrent(identity) || !isSolarProductAnalyticallyAvailable(product)) return false;
     if (this.active) return false;
     const key = cacheKey(identity.key, product.id);
     if (!force && this.results.has(key)) return false;
-    this.results.delete(key);
     this.messages.delete(key);
     const entry: ActiveEntry = { id: ++this.requestId, identity, product, controller: new AbortController(), key };
     this.active = entry;

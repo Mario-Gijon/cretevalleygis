@@ -28,6 +28,7 @@ type SolarAnalysisPanelProps = {
   persistenceReason?: string;
   isIdentityCurrent: (identity: SolarAnalysisIdentity, requireEligible?: boolean) => boolean;
   editable: boolean;
+  coordinatorBusy?: boolean;
 };
 
 const numberFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 });
@@ -178,7 +179,7 @@ function resultTitle(state: SolarAnalysisState): string {
   }
 }
 
-export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, persistence, persistenceEligible, persistenceReason, isIdentityCurrent, editable }: SolarAnalysisPanelProps) {
+export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, persistence, persistenceEligible, persistenceReason, isIdentityCurrent, editable, coordinatorBusy = false }: SolarAnalysisPanelProps) {
   const irradiationProducts = catalog.status === "available"
     ? catalog.products.filter((product) => product.variable === "global_solar_irradiation")
     : [];
@@ -224,14 +225,16 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
     if (historical && selectedProductId !== historical.product_id) setSelectedProductId(historical.product_id);
   }, [historical, selectedProductId]);
   const displayResult = historical?.result
-    ?? (state.status === "completed" ? state.result : savedForProduct?.result ?? null);
+    ?? (state.status === "completed" ? state.result
+      : state.status === "error" || state.status === "cancelled" ? state.previousResult ?? savedForProduct?.result ?? null
+        : savedForProduct?.result ?? null);
   const activeRequest = analysis.activeRequest;
   const requestForCurrent = Boolean(identity && product && activeRequest
     && activeRequest.surfaceId === identity.surfaceId && activeRequest.identityKey === identity.key
     && activeRequest.productId === product.id);
   const otherRequestActive = Boolean(activeRequest && !requestForCurrent);
   const geometryValid = useMemo(() => isValidSurface(geometry), [geometry]);
-  const canAnalyze = Boolean(editable && identity && geometryValid && product && productAvailable
+  const canAnalyze = Boolean(editable && !coordinatorBusy && identity && geometryValid && product && productAvailable
     && catalog.status === "available" && !activeRequest && state.status !== "calculating");
 
   const loadHistory = useCallback((offset = 0) => {
@@ -254,7 +257,7 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
   const analyze = () => {
     if (!identity || !geometryValid || !geometry || !product || !productAvailable) return;
     persistence.controller.clearConflictForRecalculation(identity, product.id);
-    analysis.analyze(identity, geometry, product, state.status === "completed");
+    analysis.analyze(identity, geometry, product, state.status === "completed" || Boolean(state.status === "error" && state.previousResult));
   };
 
   const save = () => {
@@ -290,13 +293,14 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
     ? "Snapshot histórico"
     : state.status === "completed"
       ? persistenceState?.save.status === "saved" && savedForProduct?.execution_fingerprint === state.executionFingerprint ? "Guardado" : "Resultado temporal"
+      : (state.status === "error" || state.status === "cancelled") && state.previousResult ? "Resultado anterior conservado"
       : savedForProduct ? "Recuperado del proyecto" : "";
 
   return (
     <section className="area-analysis-panel solar-analysis-panel" aria-labelledby="solar-analysis-title">
       <div className="area-analysis-heading">
         <h2 className="eyebrow" id="solar-analysis-title">ANÁLISIS SOLAR</h2>
-        {displayResult && <span className="solar-analysis-state">{historical ? "Resultado histórico" : state.status === "completed" ? resultTitle(state) : savedForProduct ? "Recuperado" : ""}</span>}
+        {displayResult && <span className="solar-analysis-state">{historical ? "Resultado histórico" : state.status === "completed" ? resultTitle(state) : (state.status === "error" || state.status === "cancelled") && state.previousResult ? "Resultado anterior conservado" : savedForProduct ? "Recuperado" : ""}</span>}
       </div>
       {catalog.status === "loading" && <p className="area-analysis-message" role="status">{catalog.message}</p>}
       {catalog.status !== "available" && catalog.status !== "loading" && (
@@ -348,7 +352,7 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
         <div className="area-analysis-status" role="status" aria-live="polite">
           <LoaderCircle size={15} className="spinner" aria-hidden="true" />
           <span>{productLabel(product)} · sin porcentaje de progreso</span>
-          <Button variant="ghost" size="small" onClick={analysis.cancel}><X size={14} aria-hidden="true" />Cancelar espera</Button>
+          {!coordinatorBusy && <Button variant="ghost" size="small" onClick={analysis.cancel}><X size={14} aria-hidden="true" />Cancelar espera</Button>}
         </div>
       )}
       {otherRequestActive && activeRequest && (
@@ -362,16 +366,13 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
       {product && state.status === "cancelled" && <p className="area-analysis-message" role="status">{state.message}</p>}
 
       {product && identity && !historical && state.status !== "calculating" && (
-        <Button
-          variant="outline"
-          size="small"
-          className="area-analysis-action"
-          disabled={!canAnalyze}
-          onClick={analyze}
-        >
-          {state.status === "completed" || state.status === "error" ? <RefreshCw size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-          {state.status === "completed" ? "Recalcular" : state.status === "error" ? "Reintentar análisis" : "Analizar superficie"}
-        </Button>
+        <details className="analysis-secondary-actions">
+          <summary>Solo este producto</summary>
+          <Button variant="ghost" size="small" disabled={!canAnalyze} onClick={analyze}>
+            {state.status === "completed" || (state.status === "error" && state.previousResult) ? <RefreshCw size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+            {state.status === "completed" || (state.status === "error" && state.previousResult) ? "Recalcular producto" : state.status === "error" ? "Reintentar producto" : "Calcular este producto"}
+          </Button>
+        </details>
       )}
 
       {state.status === "completed" && !state.executionFingerprint && (
@@ -386,7 +387,7 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
       {displayResult && resultBadge && <p className="analysis-persistence-badge">{resultBadge}</p>}
       {state.status === "completed" && identity && persistenceEligible && state.executionFingerprint && !historical && (
         <div className="solar-analysis-save-row">
-          <Button variant="outline" size="small" disabled={!editable || !isIdentityCurrent(identity, true) || persistence.hasActiveSave() || persistenceState?.save.status === "saving" || persistenceState?.save.status === "conflict" || Boolean(activeRequest)} onClick={save}>
+          <Button variant="outline" size="small" disabled={!editable || coordinatorBusy || !isIdentityCurrent(identity, true) || persistence.hasActiveSave() || persistenceState?.save.status === "saving" || persistenceState?.save.status === "conflict" || Boolean(activeRequest)} onClick={save}>
             {persistenceState?.save.status === "saving" ? <LoaderCircle size={14} className="spinner" aria-hidden="true" /> : persistenceState?.save.status === "saved" ? <Check size={14} aria-hidden="true" /> : <Save size={14} aria-hidden="true" />}
             {persistenceState?.save.status === "saving" ? "Guardando…" : persistenceState?.save.status === "saved" && savedForProduct?.execution_fingerprint === state.executionFingerprint ? "Guardado en el proyecto" : persistenceState?.save.status === "uncertain" ? "Reintentar guardado idempotente" : "Guardar análisis"}
           </Button>

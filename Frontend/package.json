@@ -25,6 +25,7 @@
     "test:solar-map": "node --experimental-strip-types scripts/test-solar-map.mjs",
     "test:solar-analysis": "node --experimental-strip-types scripts/test-solar-zonal-analysis.mjs",
     "test:solar-persistence": "node --experimental-strip-types scripts/test-solar-analysis-persistence.mjs",
+    "test:surface-analysis-coordinator": "node --experimental-strip-types scripts/test-surface-analysis-coordinator.mjs",
     "test:geometry-operations": "node --experimental-strip-types scripts/test-geometry-operation-selection.mjs",
     "test:geometry-buffer": "node --experimental-strip-types scripts/test-geometry-buffer.mjs",
     "test:geometry-simplification": "node --experimental-strip-types scripts/test-geometry-simplification.mjs",

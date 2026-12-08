@@ -238,10 +238,12 @@ hydrationLifecycle.updateSnapshot(context, [identity, identityB]);
 let visibleIdentity = identity;
 const visibleCheck = (expected) => expected.key === visibleIdentity.key;
 const pendingHydration = hydrationLifecycle.hydrate(identity, () => visibleCheck(identity));
+const hydrationWait = hydrationLifecycle.waitForHydration(identity, () => true);
 await new Promise((resolve) => setImmediate(resolve));
 visibleIdentity = identityB;
 hydrationResponse.resolve(response(pagePayload([summary])));
 await pendingHydration;
+assert.equal((await hydrationWait).status, "loaded", "the coordinator can await an already-running history recovery by subscription");
 assert.equal(hydrationLifecycle.stateFor(identity, productId).hydration.status, "loaded",
   "A's recovery completes even while B is selected, so returning to A cannot leave it stuck loading");
 assert.equal(hydrationLifecycle.stateFor(identity, productId).savedForProduct.id, analysisId);
@@ -258,10 +260,13 @@ for (const mode of ["confirmed", "failed"]) {
   saveWhileAway.updateSnapshot(context, [identity, identityB]);
   visibleIdentity = identity;
   const pending = saveWhileAway.save(identity, productId, solarResult, fingerprint, () => visibleCheck(identity));
+  const saveWait = saveWhileAway.waitForSave(identity, productId);
   await new Promise((resolve) => setImmediate(resolve));
   visibleIdentity = identityB;
   postResponse.resolve(mode === "confirmed" ? response(detail, 201) : response({ detail: "safe conflict" }, 412));
   await pending;
+  assert.equal((await saveWait).status, mode === "confirmed" ? "saved" : "conflict",
+    "the coordinator can wait for an in-progress solar save without polling");
   assert.equal(saveWhileAway.hasActiveSave(), false, `${mode} save releases its global saving lock`);
   assert.notEqual(saveWhileAway.stateFor(identity, productId).save.status, "saving",
     `${mode} save does not remain blocked when A is no longer selected`);

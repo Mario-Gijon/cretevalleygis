@@ -8,12 +8,14 @@ import { GeometryBufferControl } from "@/components/GeometryBufferControl";
 import type { BufferDirection } from "@/lib/geometry-buffer-state";
 import { TerrainAnalysisPanel } from "@/components/TerrainAnalysisPanel";
 import { SolarAnalysisPanel } from "@/components/SolarAnalysisPanel";
+import { SurfaceAnalysisAction } from "@/components/SurfaceAnalysisAction";
 import type { useSolarAnalysis } from "@/hooks/useSolarAnalysis";
 import type { useSolarProducts } from "@/hooks/useSolarProducts";
 import type { SolarAnalysisIdentity } from "@/lib/solar-zonal-analysis";
 import type { GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
 import type { useSolarAnalysisPersistence } from "@/hooks/useSolarAnalysisPersistence";
 import type { AreaAnalysisHydration, AreaAnalysisState } from "@/lib/terrain-analysis";
+import type { SurfaceAnalysisProgress } from "@/lib/surface-analysis-coordinator";
 import { formatArea, formatCoordinate, formatDistance } from "@/lib/geometry-metrics";
 import type { ReactNode } from "react";
 
@@ -33,6 +35,8 @@ type GeometryDetailsProps = {
   isSolarIdentityCurrent: (identity: SolarAnalysisIdentity, requireEligible?: boolean) => boolean;
   solarEditable?: boolean;
   batchBusy?: boolean;
+  surfaceAnalysisState?: SurfaceAnalysisProgress | null;
+  surfaceAnalysisBusy?: boolean;
   elevationProfile?: ElevationProfileState;
   bufferState?: GeometryBufferState | null;
   bufferGeometry?: BufferInputGeometry;
@@ -40,6 +44,10 @@ type GeometryDetailsProps = {
   previewActionsAvailable?: boolean;
   onBackToList: () => void;
   onAnalyzeArea: () => void;
+  onAnalyzeSurface: () => void;
+  onRecalculateSurface: () => void;
+  onRetryFailedSurfaceAnalysis: () => void;
+  onCancelSurfaceAnalysis: () => void;
   onResumeAnalysis: () => void;
   onRetryAnalysisHydration?: () => void;
   onRetryAnalysisPersistence?: (action: "retry" | "check") => void;
@@ -53,7 +61,7 @@ type GeometryDetailsProps = {
   persistenceActions?: ReactNode;
 };
 
-export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, solarCatalog, solarIdentity, solarGeometry, solarAnalysis, solarPersistence, solarPersistenceEligible, solarPersistenceReason, isSolarIdentityCurrent, solarEditable = true, batchBusy = false, elevationProfile, bufferState, bufferGeometry, sourceAreaSquareMeters, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
+export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, solarCatalog, solarIdentity, solarGeometry, solarAnalysis, solarPersistence, solarPersistenceEligible, solarPersistenceReason, isSolarIdentityCurrent, solarEditable = true, batchBusy = false, surfaceAnalysisState = null, surfaceAnalysisBusy = false, elevationProfile, bufferState, bufferGeometry, sourceAreaSquareMeters, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onAnalyzeSurface, onRecalculateSurface, onRetryFailedSurfaceAnalysis, onCancelSurfaceAnalysis, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
   const [name, setName] = useState(element?.name ?? "");
 
   useEffect(() => setName(element?.name ?? ""), [element?.id, element?.name]);
@@ -72,6 +80,15 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
   const currentAnalysis = analysis?.geometryRevision === element.geometryRevision
     && analysis.state === "completed"
     && Boolean(analysis.analysisId && analysis.result?.analysis_id === analysis.analysisId);
+  const hasCurrentSolarResult = Boolean(solarIdentity && (
+    solarPersistence.controller.currentProductsFor(solarIdentity).length > 0
+    || (solarCatalog.status === "available" && solarCatalog.products.some((product) => {
+      if (product.variable !== "global_solar_irradiation" || !product.analytical_eligible) return false;
+      const state = solarAnalysis.stateFor(solarIdentity, product.id);
+      return state.status === "completed"
+        || ((state.status === "error" || state.status === "cancelled") && Boolean(state.previousResult));
+    }))
+  ));
   const modelUnavailable = analysis?.persistence?.modelAvailability
     ? analysis.persistence.modelAvailability === "incompatible" || analysis.persistence.modelAvailability === "no_valid_data"
     : analysis?.mode === "persistent" && analysis.persistence?.state !== "saved" && analysis.persistence?.state !== "recovered";
@@ -125,6 +142,20 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
           </>
         )}
       </dl>
+      {value.kind === "Area" && (
+        <SurfaceAnalysisAction
+          surfaceId={element.id}
+          geometryRevision={element.geometryRevision}
+          state={surfaceAnalysisState}
+          busy={surfaceAnalysisBusy}
+          hasExistingResults={Boolean(currentAnalysis || hasCurrentSolarResult)}
+          disabled={!solarEditable}
+          onAnalyze={onAnalyzeSurface}
+          onRecalculate={onRecalculateSurface}
+          onRetryFailed={onRetryFailedSurfaceAnalysis}
+          onCancel={onCancelSurfaceAnalysis}
+        />
+      )}
       {!previewActionsAvailable && (bufferGeometry || (value.kind === "LineString" && element.geoJsonLineString)) && (
         <p className="geometry-preview-availability">Vuelve a 2D para previsualizar buffers y perfiles.</p>
       )}
@@ -190,6 +221,7 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
           persistenceReason={solarPersistenceReason}
           isIdentityCurrent={isSolarIdentityCurrent}
           editable={solarEditable}
+          coordinatorBusy={surfaceAnalysisBusy}
         />
       )}
       {value.kind === "Area" && element.geoJsonGeometry && (
@@ -203,6 +235,7 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
           persistenceContext={analysisPersistenceContext}
           persistenceHint={analysisPersistenceHint}
           batchBusy={batchBusy}
+          coordinatorBusy={surfaceAnalysisBusy}
           onAnalyze={onAnalyzeArea}
           onResume={onResumeAnalysis}
           onRetryHydration={onRetryAnalysisHydration}

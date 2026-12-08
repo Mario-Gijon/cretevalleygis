@@ -71,6 +71,7 @@ import { useGISSession } from "@/auth/GISSessionContext";
 import { workspaceFitExtent } from "@/lib/workspace-extent";
 import { getPersistentAnalysis, getPersistentModelAvailability, listPersistentAnalyses } from "@/lib/persistent-analyses-api";
 import type { GeoJSONDrawingGeometry } from "@/lib/geometry-types";
+import type { AreaAnalysisState } from "@/lib/terrain-analysis";
 import {
   DEFAULT_OVERLAY_VISIBILITY,
   moveVisibleCartographicLayer,
@@ -91,10 +92,12 @@ import { useNasaGibsDates } from "@/hooks/useNasaGibsDates";
 import { useSolarProducts } from "@/hooks/useSolarProducts";
 import { useSolarAnalysis } from "@/hooks/useSolarAnalysis";
 import { useSolarAnalysisPersistence } from "@/hooks/useSolarAnalysisPersistence";
-import { createSolarAnalysisIdentity, solarRequestGeometry, type SolarAnalysisIdentity } from "@/lib/solar-zonal-analysis";
-import { terrainRequestGeometry } from "@/lib/terrain-analysis-geometry";
+import { useSurfaceAnalysisCoordinator } from "@/hooks/useSurfaceAnalysisCoordinator";
+import { createSolarAnalysisIdentity, isSolarProductAnalyticallyAvailable, solarRequestGeometry, type SolarAnalysisIdentity, type SolarZonalStatistics } from "@/lib/solar-zonal-analysis";
+import { PERSISTED_TERRAIN_GEOMETRY_MISMATCH, terrainRequestGeometry, terrainResultMatchesGeometry } from "@/lib/terrain-analysis-geometry";
+import type { SurfaceAnalysisPlan, SurfaceAnalysisTask } from "@/lib/surface-analysis-coordinator";
 import { readSolarMapPreferences, SOLAR_PREFERENCE_KEYS, type SolarMapPreferences } from "@/lib/solar-map-preferences";
-import { selectSolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
+import { selectSolarProduct, type SolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
 import { isNasaGibsProductId, NASA_GIBS_PRODUCT_IDS, type NasaGibsDateSelection, type NasaGibsProductId } from "@/lib/nasa-gibs";
 import {
   DEFAULT_TOPOGRAPHIC_OPACITY,
@@ -350,6 +353,7 @@ export default function App() {
   ]);
   const solarAnalysis = useSolarAnalysis(geometryOperationContextKey, solarAnalysisIdentities);
   const solarPersistence = useSolarAnalysisPersistence(geometryOperationContextKey, solarAnalysisIdentities);
+  const surfaceAnalysisCoordinator = useSurfaceAnalysisCoordinator();
   const pointInspector = usePointInspector();
   const placeSearchMarker = usePlaceSearchMarker();
   const terrainAnalysis = useTerrainAnalysis();
@@ -389,6 +393,11 @@ export default function App() {
   projectLoadBusyRef.current = projectLoadBusy;
   const drawingElementsRef = useRef(drawingTools.elements);
   drawingElementsRef.current = drawingTools.elements;
+  const solarProductCatalogRef = useRef(solarCatalog);
+  solarProductCatalogRef.current = solarCatalog;
+  const geometryOperationContextKeyRef = useRef(geometryOperationContextKey);
+  geometryOperationContextKeyRef.current = geometryOperationContextKey;
+  const persistentAreaRecoveryTasksRef = useRef(new globalThis.Map<string, Promise<void>>());
   const projectSwitchRequestSequenceRef = useRef(0);
   const updateProjectSwitchRequest = useCallback((next: typeof projectSwitchRequest) => {
     projectSwitchRequestRef.current = next;
@@ -1256,50 +1265,429 @@ export default function App() {
     };
   }, [geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, projectCatalog.activeProjectId]);
 
-  const recoverPersistentArea = useCallback(async (areaId: string, signal: AbortSignal) => {
+  const recoverPersistentArea = useCallback((areaId: string, signal: AbortSignal): Promise<void> => {
     const projectId = projectCatalog.activeProjectId;
     const identity = geometryPersistence.analysisIdentityFor(areaId, projectId);
     const area = drawingTools.elements.find((element) => element.id === areaId);
-    if (!projectId || !area || !identity) return;
-    if (!identity.eligible) return;
-    const isCurrent = () => !signal.aborted
+    if (!projectId || !area || !identity || !identity.eligible) return Promise.resolve();
+    const recoveryKey = `${identity.projectId}:${identity.geometryId}:${identity.geometryRevision}`;
+    const existing = persistentAreaRecoveryTasksRef.current.get(recoveryKey);
+    if (existing) return existing;
+    const isIdentityCurrent = () => drawingElementsRef.current.some((element) => element.id === areaId
+      && element.geometryRevision === area.geometryRevision)
       && geometryPersistence.isWorkspaceCurrent(identity.workspace)
       && geometryPersistence.isAnalysisIdentityCurrent(areaId, projectId, identity);
-    terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "loading");
-    try {
-      let offset = 0;
-      let selected: string | null = null;
-      do {
-        const page = await listPersistentAnalyses(
-          { projectId: identity.projectId, geometryId: identity.geometryId },
-          { currentOnly: true, offset, signal },
-        );
-        if (!isCurrent()) return;
-        if (page.current_geometry_revision !== identity.geometryRevision) {
-          terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "error", "La revisión persistente cambió durante la recuperación. Vuelve a abrir el área.");
+    const stopIfStale = () => {
+      const current = isIdentityCurrent();
+      if (!signal.aborted && current) return false;
+      if (signal.aborted && current) {
+        terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "error", "Se interrumpió la recuperación del análisis guardado. Vuelve a intentarlo.");
+      }
+      return true;
+    };
+    const recovery = (async () => {
+      terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "loading");
+      try {
+        let offset = 0;
+        let selected: string | null = null;
+        do {
+          const page = await listPersistentAnalyses(
+            { projectId: identity.projectId, geometryId: identity.geometryId },
+            { currentOnly: true, offset, signal },
+          );
+          if (stopIfStale()) return;
+          if (page.current_geometry_revision !== identity.geometryRevision) {
+            terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "error", "La revisión persistente cambió durante la recuperación. Vuelve a abrir el área.");
+            return;
+          }
+          const latest = page.items.find((item) => item.is_current && item.is_latest_current_for_type);
+          if (latest) { selected = latest.id; break; }
+          if (!page.has_more || page.next_offset === null) break;
+          offset = page.next_offset;
+        } while (offset <= 2_147_483_647);
+        if (stopIfStale()) return;
+        if (!selected) {
+          terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "none");
           return;
         }
-        const latest = page.items.find((item) => item.is_current && item.is_latest_current_for_type);
-        if (latest) { selected = latest.id; break; }
-        if (!page.has_more || page.next_offset === null) break;
-        offset = page.next_offset;
-      } while (offset <= 2_147_483_647);
-      if (!isCurrent()) return;
-      if (!selected) {
-        terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "none");
-        return;
+        const detail = await getPersistentAnalysis({ projectId: identity.projectId, geometryId: identity.geometryId }, selected, signal);
+        if (stopIfStale()) return;
+        if (detail.geometry_revision !== identity.geometryRevision) {
+          terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "error", "El resultado guardado pertenece a otra revisión geométrica.");
+          return;
+        }
+        terrainAnalysis.recoverPersistentAnalysis(areaId, area.geometryRevision, detail);
+      } catch (error) {
+        if (isIdentityCurrent()) {
+          terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "error", signal.aborted
+            ? "Se interrumpió la recuperación del análisis guardado. Vuelve a intentarlo."
+            : error instanceof Error ? error.message : "No se pudo recuperar el análisis guardado.");
+        }
       }
-      const detail = await getPersistentAnalysis({ projectId: identity.projectId, geometryId: identity.geometryId }, selected, signal);
-      if (!isCurrent()) return;
-      if (detail.geometry_revision !== identity.geometryRevision) {
-        terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "error", "El resultado guardado pertenece a otra revisión geométrica.");
-        return;
-      }
-      terrainAnalysis.recoverPersistentAnalysis(areaId, area.geometryRevision, detail);
-    } catch (error) {
-      if (isCurrent()) terrainAnalysis.setAreaHydration(areaId, area.geometryRevision, "error", error instanceof Error ? error.message : "No se pudo recuperar el análisis guardado.");
-    }
+    })();
+    persistentAreaRecoveryTasksRef.current.set(recoveryKey, recovery);
+    void recovery.then(() => {
+      if (persistentAreaRecoveryTasksRef.current.get(recoveryKey) === recovery) persistentAreaRecoveryTasksRef.current.delete(recoveryKey);
+    }, () => {
+      if (persistentAreaRecoveryTasksRef.current.get(recoveryKey) === recovery) persistentAreaRecoveryTasksRef.current.delete(recoveryKey);
+    });
+    return recovery;
   }, [drawingTools.elements, geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, geometryPersistence.isWorkspaceCurrent, projectCatalog.activeProjectId, terrainAnalysis.recoverPersistentAnalysis, terrainAnalysis.setAreaHydration]);
+
+  const buildSurfaceAnalysisPlan = useCallback((): SurfaceAnalysisPlan | null => {
+    const area = drawingTools.selectedElementInfo;
+    if (!area || area.geometry.kind !== "Area" || !area.geoJsonGeometry || !selectedSolarIdentity
+      || !selectedSolarGeometry || !selectedTerrainGeometry || dssIssueId) return null;
+
+    const surfaceId = area.id;
+    const surfaceName = area.name;
+    const geometryRevision = area.geometryRevision;
+    const contextKey = geometryOperationContextKey;
+    const solarIdentity = selectedSolarIdentity;
+    const terrainGeometry = selectedTerrainGeometry;
+    const solarGeometry = selectedSolarGeometry;
+    const persistentExecution = persistentExecutionForArea(surfaceId);
+    const persistentSolarEligible = Boolean(persistentExecution && selectedPersistentIdentity?.eligible
+      && !selectedPersistentIdentity.geometryChangesPending);
+    const identityKey = solarIdentity.key;
+    const isCurrent = () => {
+      const live = drawingElementsRef.current.find((element) => element.id === surfaceId);
+      if (!live || live.geometryInfo?.kind !== "Area" || live.geometryRevision !== geometryRevision
+        || !live.geoJsonGeometry || geometryOperationContextKeyRef.current !== contextKey) return false;
+      if (persistentSolarEligible) {
+        return Boolean(persistentExecution?.isCurrent()
+          && isSolarIdentityCurrent(solarIdentity, true));
+      }
+      return true;
+    };
+
+    const terrainStatus = (analysis: AreaAnalysisState, saved: boolean) => {
+      const dataStatus = analysis.result?.data_status;
+      if (dataStatus === "no_valid_data") return { outcome: "no-data" as const, message: saved ? "Guardado · sin datos válidos." : "Sin datos válidos · resultado temporal." };
+      if (dataStatus === "partial_data") return { outcome: "partial" as const, message: saved ? "Guardado · cobertura parcial." : "Cobertura parcial · resultado temporal." };
+      return saved
+        ? { outcome: "saved" as const, message: "Resultado guardado para esta revisión." }
+        : { outcome: "temporary" as const, message: "Disponible temporalmente · no se guardó." };
+    };
+    const solarStatus = (result: SolarZonalStatistics, saved: boolean) => {
+      if (result.status === "no_data") return { outcome: "no-data" as const, message: saved ? "Snapshot guardado · sin datos." : "Sin datos · resultado temporal." };
+      if (result.status === "partial_data") return { outcome: "partial" as const, message: saved ? "Snapshot guardado · cobertura parcial." : "Cobertura parcial · resultado temporal." };
+      return saved
+        ? { outcome: "saved" as const, message: "Snapshot guardado para esta revisión." }
+        : { outcome: "temporary" as const, message: "Disponible temporalmente · no se guardó." };
+    };
+    const terrainReusable = (analysis: AreaAnalysisState | undefined): analysis is AreaAnalysisState & { result: NonNullable<AreaAnalysisState["result"]> } => (
+      Boolean(analysis?.state === "completed"
+        && analysis.geometryRevision === geometryRevision
+        && analysis.result
+        && terrainResultMatchesGeometry(analysis.result, terrainGeometry)
+        && analysis.persistence?.errorCode !== PERSISTED_TERRAIN_GEOMETRY_MISMATCH
+        && analysis.result.persistent?.compatible_with_current_analysis !== false)
+    );
+
+    const terrainTask: SurfaceAnalysisTask = {
+      id: "terrain",
+      label: "Topografía",
+      inspect: async () => {
+        if (!isCurrent()) return { status: "error", message: "La identidad de la superficie dejó de estar vigente." };
+        if (persistentExecution) {
+          const hydration = terrainAnalysis.getAreaHydration(surfaceId);
+          if (!hydration || hydration.geometryRevision !== geometryRevision || hydration.state === "loading" || hydration.state === "error") {
+            await recoverPersistentArea(surfaceId, new AbortController().signal);
+          }
+          if (!isCurrent()) return { status: "error", message: "La revisión de la geometría cambió durante la recuperación." };
+          const recovered = terrainAnalysis.getAreaHydration(surfaceId);
+          if (!recovered || recovered.geometryRevision !== geometryRevision || recovered.state === "loading") {
+            return { status: "error", message: "No se pudo confirmar la recuperación del análisis topográfico." };
+          }
+          if (recovered.state === "error") {
+            return { status: "error", message: recovered.message ?? "No se pudo recuperar el resultado topográfico guardado." };
+          }
+        }
+
+        const current = terrainAnalysis.getAreaAnalysis(surfaceId);
+        if (!terrainReusable(current)) return { status: "missing" };
+        if (!persistentExecution) {
+          const status = terrainStatus(current, false);
+          return { status: "reuse", ...status };
+        }
+        if (current.persistence?.state === "saved" || current.persistence?.state === "recovered") {
+          const status = terrainStatus(current, true);
+          return { status: "reuse", ...status };
+        }
+        if (current.persistence?.state === "error" || current.persistence?.state === "uncertain"
+          || current.persistence?.state === "pending" || current.persistence?.state === "saving"
+          || current.mode === "temporary") return { status: "missing" };
+        return { status: "missing" };
+      },
+      execute: async (setPhase, { force }) => {
+        const batch = terrainAnalysis.getBatchState();
+        if (batch?.phase === "running" || batch?.phase === "stopping") {
+          return { outcome: "unavailable", message: "Hay otro análisis topográfico por lotes en curso." };
+        }
+        if (!isCurrent()) return { outcome: "cancelled", message: "La identidad de la superficie dejó de estar vigente." };
+        let current = terrainAnalysis.getAreaAnalysis(surfaceId);
+        if (force || !terrainReusable(current)) {
+          setPhase("calculating", "Calculando elevación, pendientes y orientación…");
+          await terrainAnalysis.analyzeArea(surfaceId, surfaceName, geometryRevision, terrainGeometry, persistentExecution, force);
+          current = terrainAnalysis.getAreaAnalysis(surfaceId);
+        }
+        if (!isCurrent()) return { outcome: "cancelled", message: "La identidad de la superficie dejó de estar vigente." };
+        if (!terrainReusable(current)) {
+          return { outcome: "error", message: current?.message || "No se pudo completar el análisis topográfico." };
+        }
+
+        if (persistentExecution && current.persistence?.state === "saving") {
+          setPhase("saving", "Guardando el resultado topográfico…");
+          await terrainAnalysis.analyzeArea(surfaceId, surfaceName, geometryRevision, terrainGeometry, persistentExecution);
+          current = terrainAnalysis.getAreaAnalysis(surfaceId);
+        } else if (persistentExecution && current.persistence?.state === "uncertain") {
+          setPhase("saving", "Comprobando el guardado topográfico…");
+          await terrainAnalysis.retryPersistentSave(surfaceId, persistentExecution, "check");
+          current = terrainAnalysis.getAreaAnalysis(surfaceId);
+        } else if (persistentExecution && current.persistence?.state === "error"
+          && current.persistence.errorCode !== PERSISTED_TERRAIN_GEOMETRY_MISMATCH) {
+          setPhase("saving", "Reintentando el guardado topográfico…");
+          await terrainAnalysis.retryPersistentSave(surfaceId, persistentExecution, "retry");
+          current = terrainAnalysis.getAreaAnalysis(surfaceId);
+        } else if (persistentExecution && (current.mode !== "persistent" || current.persistence?.state === "pending")) {
+          setPhase("saving", "Guardando el resultado topográfico…");
+          await terrainAnalysis.persistCurrentResult(surfaceId, terrainGeometry, persistentExecution);
+          current = terrainAnalysis.getAreaAnalysis(surfaceId);
+        }
+        if (!isCurrent()) return { outcome: "cancelled", message: "La identidad de la superficie dejó de estar vigente." };
+        if (!terrainReusable(current)) return { outcome: "error", message: current?.message || "El resultado topográfico ya no coincide con esta revisión." };
+        if (persistentExecution && current.persistence?.state === "saving") {
+          return { outcome: "error", message: "El guardado topográfico sigue en curso; vuelve a consultar su estado." };
+        }
+        if (persistentExecution && current.persistence?.state === "error") {
+          return { outcome: "error", message: current.persistence.errorMessage || "El análisis está calculado, pero no se pudo guardar." };
+        }
+        if (persistentExecution && current.persistence?.state === "uncertain") {
+          return { outcome: "error", message: current.persistence.errorMessage || "El guardado no pudo confirmarse." };
+        }
+        return terrainStatus(current, Boolean(persistentExecution
+          && (current.persistence?.state === "saved" || current.persistence?.state === "recovered")));
+      },
+    };
+
+    const solarCatalog = solarProductCatalogRef.current;
+    const analyticProducts = solarCatalog.status === "available"
+      ? solarCatalog.products.filter((product) => product.variable === "global_solar_irradiation" && product.analytical_eligible)
+      : [];
+    const makeSolarTask = (catalogProduct: SolarProduct): SurfaceAnalysisTask => {
+      const id = `solar:${catalogProduct.id}`;
+      const currentProduct = () => solarProductCatalogRef.current.status === "available"
+        ? solarProductCatalogRef.current.products.find((product) => product.id === catalogProduct.id) ?? null
+        : null;
+      const readSolarState = () => solarAnalysis.stateFor(solarIdentity, catalogProduct.id);
+      const readSavedSnapshot = () => persistentSolarEligible
+        ? solarPersistence.controller.stateFor(solarIdentity, catalogProduct.id).savedForProduct
+        : null;
+      const isSavedSnapshotCurrent = (detail: ReturnType<typeof readSavedSnapshot>): detail is NonNullable<ReturnType<typeof readSavedSnapshot>> => Boolean(detail
+        && solarIdentity.persistentIdentity
+        && detail.project_id === solarIdentity.persistentIdentity.projectId
+        && detail.geometry_id === solarIdentity.persistentIdentity.geometryId
+        && detail.geometry_revision === solarIdentity.persistentIdentity.geometryRevision
+        && detail.current_geometry_revision === solarIdentity.persistentIdentity.geometryRevision
+        && detail.is_current_revision
+        && detail.is_latest_for_revision_and_product
+        && detail.product_id === catalogProduct.id);
+      const inspect = async () => {
+        if (!isCurrent()) return { status: "error" as const, message: "La identidad de la superficie dejó de estar vigente." };
+        const product = currentProduct();
+        if (!product || product.variable !== "global_solar_irradiation" || !product.analytical_eligible) {
+          return { status: "unavailable" as const, message: "Este producto no está autorizado para análisis de irradiación." };
+        }
+        if (!isSolarProductAnalyticallyAvailable(product)) {
+          return { status: "unavailable" as const, message: product.availability.message || "El producto no está instalado y verificado para análisis." };
+        }
+        if (persistentSolarEligible) {
+          const hydrated = await solarPersistence.controller.waitForHydration(
+            solarIdentity,
+            (requireEligible = false) => isSolarIdentityCurrent(solarIdentity, requireEligible),
+          );
+          if (!isCurrent()) return { status: "error" as const, message: "La identidad o revisión cambió durante la recuperación solar." };
+          if (hydrated.status !== "loaded") {
+            return { status: "error" as const, message: hydrated.message || "No se pudieron recuperar los análisis solares guardados." };
+          }
+        }
+        if (solarPersistence.controller.hasActiveSave()) {
+          await solarPersistence.controller.waitForSave(solarIdentity, catalogProduct.id);
+          if (!isCurrent()) return { status: "error" as const, message: "La superficie cambió durante un guardado solar." };
+        }
+
+        let active = solarAnalysis.activeRequest;
+        if (active) {
+          if (active.identityKey !== solarIdentity.key) {
+            return { status: "unavailable" as const, message: "El motor solar está ocupado por otra superficie." };
+          }
+          await solarAnalysis.waitForCompletion(solarIdentity, active.productId);
+          if (!isCurrent()) return { status: "error" as const, message: "La superficie cambió durante el análisis solar en curso." };
+          active = solarAnalysis.activeRequest;
+        }
+        const state = readSolarState();
+        const saved = readSavedSnapshot();
+        const savedCurrent = isSavedSnapshotCurrent(saved);
+        const liveResult = state.status === "completed"
+          ? { result: state.result, fingerprint: state.executionFingerprint }
+          : (state.status === "error" || state.status === "cancelled") && state.previousResult
+            ? { result: state.previousResult, fingerprint: state.previousExecutionFingerprint ?? null }
+            : null;
+        if (liveResult && savedCurrent && liveResult.fingerprint === saved.execution_fingerprint) {
+          const outcome = solarStatus(liveResult.result, true);
+          return { status: "reuse" as const, ...outcome };
+        }
+        if (savedCurrent && !liveResult) {
+          const outcome = solarStatus(saved.result, true);
+          return { status: "reuse" as const, ...outcome };
+        }
+        if (liveResult) {
+          if (persistentSolarEligible) return { status: "missing" as const };
+          return { status: "reuse" as const, ...solarStatus(liveResult.result, false) };
+        }
+        if (active) return { status: "unavailable" as const, message: "Hay otra solicitud solar activa para esta superficie." };
+        return { status: "missing" as const };
+      };
+
+      return {
+        id,
+        label: `PVGIS · ${catalogProduct.source} · ${catalogProduct.plane === "horizontal" ? "horizontal" : "inclinación óptima"} · ${catalogProduct.period}`,
+        inspect,
+        execute: async (setPhase, { force }) => {
+          if (!isCurrent()) return { outcome: "cancelled" as const, message: "La identidad de la superficie dejó de estar vigente." };
+          const product = currentProduct();
+          if (!product || product.variable !== "global_solar_irradiation" || !product.analytical_eligible
+            || !isSolarProductAnalyticallyAvailable(product)) {
+            return { outcome: "unavailable" as const, message: product?.availability.message || "El producto no está disponible para análisis." };
+          }
+          if (persistentSolarEligible && !isSolarIdentityCurrent(solarIdentity, true)) {
+            return { outcome: "cancelled" as const, message: "La geometría guardada dejó de ser la revisión vigente." };
+          }
+
+          let state = readSolarState();
+          let active = solarAnalysis.activeRequest;
+          if (active && active.identityKey !== solarIdentity.key) {
+            return { outcome: "unavailable" as const, message: "El motor solar está ocupado por otra superficie." };
+          }
+          if (active && active.productId !== product.id) {
+            await solarAnalysis.waitForCompletion(solarIdentity, active.productId);
+            if (!isCurrent()) return { outcome: "cancelled" as const, message: "La identidad de la superficie cambió." };
+            state = readSolarState();
+            active = solarAnalysis.activeRequest;
+          }
+
+          const getLiveResult = () => state.status === "completed"
+            ? { result: state.result, fingerprint: state.executionFingerprint }
+            : (state.status === "error" || state.status === "cancelled") && state.previousResult
+              ? { result: state.previousResult, fingerprint: state.previousExecutionFingerprint ?? null }
+              : null;
+          let liveResult = getLiveResult();
+          if (force || !liveResult) {
+            if (active && active.productId !== product.id) {
+              return { outcome: "unavailable" as const, message: "El motor solar continúa ocupado." };
+            }
+            solarPersistence.controller.clearConflictForRecalculation(solarIdentity, product.id);
+            setPhase("calculating", `Calculando PVGIS ${product.source} · ${product.plane === "horizontal" ? "horizontal" : "inclinación óptima"}…`);
+            const started = solarAnalysis.analyze(solarIdentity, solarGeometry, product, force);
+            const request = solarAnalysis.activeRequest;
+            if (!started && (!request || request.identityKey !== solarIdentity.key || request.productId !== product.id)) {
+              state = readSolarState();
+              if (state.status !== "completed") {
+                return { outcome: "unavailable" as const, message: "No se pudo iniciar el producto porque el motor solar está ocupado." };
+              }
+            } else {
+              state = await solarAnalysis.waitForCompletion(solarIdentity, product.id);
+            }
+            if (!isCurrent()) return { outcome: "cancelled" as const, message: "La identidad de la superficie cambió." };
+            if (state.status === "error") return { outcome: "error" as const, message: state.message };
+            if (state.status === "cancelled") return { outcome: "cancelled" as const, message: state.message };
+            liveResult = getLiveResult();
+          }
+          if (!isCurrent()) return { outcome: "cancelled" as const, message: "La identidad de la superficie cambió." };
+          if (!liveResult) return { outcome: "error" as const, message: "No se recibió un resultado solar para esta revisión." };
+
+          const result = liveResult.result;
+          const savedBefore = readSavedSnapshot();
+          if (persistentSolarEligible && isSavedSnapshotCurrent(savedBefore)
+            && savedBefore.execution_fingerprint === liveResult.fingerprint) {
+            return solarStatus(result, true);
+          }
+          if (persistentSolarEligible && liveResult.fingerprint && /^[a-f\d]{64}$/.test(liveResult.fingerprint)) {
+            if (solarPersistence.controller.hasActiveSave()) {
+              await solarPersistence.controller.waitForSave(solarIdentity, product.id);
+              if (!isCurrent()) return { outcome: "cancelled" as const, message: "La superficie cambió durante el guardado solar." };
+              const savedAfterWait = readSavedSnapshot();
+              if (isSavedSnapshotCurrent(savedAfterWait) && savedAfterWait.execution_fingerprint === liveResult.fingerprint) {
+                return solarStatus(result, true);
+              }
+              if (solarPersistence.controller.hasActiveSave()) {
+                return { outcome: "error" as const, message: "Otro guardado solar sigue en curso." };
+              }
+            }
+            setPhase("saving", "Verificando y guardando el snapshot…");
+            await solarPersistence.controller.save(
+              solarIdentity,
+              product.id,
+              result,
+              liveResult.fingerprint,
+              (requireEligible = false) => isSolarIdentityCurrent(solarIdentity, requireEligible),
+            );
+            const savedAfter = readSavedSnapshot();
+            const saveState = solarPersistence.controller.stateFor(solarIdentity, product.id).save;
+            if (isSavedSnapshotCurrent(savedAfter) && savedAfter.execution_fingerprint === liveResult.fingerprint) {
+              return solarStatus(result, true);
+            }
+            if (saveState.status === "error" || saveState.status === "uncertain" || saveState.status === "conflict") {
+              return { outcome: "error" as const, message: saveState.message || "El resultado está calculado, pero no se pudo guardar." };
+            }
+            return { outcome: "error" as const, message: "El servidor no confirmó el snapshot. El resultado calculado sigue disponible." };
+          }
+          return solarStatus(result, false);
+        },
+      };
+    };
+
+    const solarTasks = analyticProducts.map(makeSolarTask);
+    if (solarCatalog.status !== "available" || solarTasks.length === 0) {
+      solarTasks.push({
+        id: "solar-catalog",
+        label: "Productos solares",
+        inspect: async () => ({ status: solarCatalog.status === "available" ? "unavailable" : "error", message: solarCatalog.status === "available"
+          ? "El catálogo no ofrece productos analíticamente autorizados."
+          : solarCatalog.message || "No se pudo recuperar el catálogo PVGIS." }),
+        execute: async () => ({ outcome: solarCatalog.status === "available" ? "unavailable" : "error", message: solarCatalog.message || "No se pudo recuperar el catálogo PVGIS." }),
+      });
+    }
+    return {
+      surfaceId,
+      surfaceName,
+      identityKey,
+      geometryRevision,
+      isCurrent,
+      tasks: [terrainTask, ...solarTasks],
+    };
+  }, [
+    drawingTools.selectedElementInfo,
+    geometryOperationContextKey,
+    isSolarIdentityCurrent,
+    persistentExecutionForArea,
+    recoverPersistentArea,
+    selectedPersistentIdentity,
+    selectedSolarGeometry,
+    selectedSolarIdentity,
+    selectedTerrainGeometry,
+    solarAnalysis,
+    solarPersistence,
+    dssIssueId,
+    terrainAnalysis,
+  ]);
+
+  const runFullSurfaceAnalysis = useCallback((options: { force?: boolean; retryFailedOnly?: boolean } = {}) => {
+    const plan = buildSurfaceAnalysisPlan();
+    if (!plan) return Promise.resolve();
+    return surfaceAnalysisCoordinator.run(plan, options);
+  }, [buildSurfaceAnalysisPlan, surfaceAnalysisCoordinator.run]);
 
   useLayoutEffect(() => {
     geometrySplit.syncWorkspace(
@@ -2345,6 +2733,9 @@ export default function App() {
             solarPersistenceReason={selectedPersistentIdentity?.reason}
             isSolarIdentityCurrent={isSolarIdentityCurrent}
             solarEditable={!dssIssueId}
+            surfaceAnalysisState={surfaceAnalysisCoordinator.state}
+            surfaceAnalysisBusy={Boolean(surfaceAnalysisCoordinator.state
+              && (surfaceAnalysisCoordinator.state.phase === "running" || surfaceAnalysisCoordinator.state.phase === "stopping"))}
             previewActionsAvailable={viewMode === "2d"}
             elevationProfile={elevationProfiles.profilesById[selectedElement.id]}
             bufferState={geometryBuffer.bufferState?.sourceId === selectedElement.id
@@ -2370,6 +2761,10 @@ export default function App() {
                 persistentExecutionForArea(selectedElement.id),
               );
             }}
+            onAnalyzeSurface={() => { void runFullSurfaceAnalysis(); }}
+            onRecalculateSurface={() => { void runFullSurfaceAnalysis({ force: true }); }}
+            onRetryFailedSurfaceAnalysis={() => { void runFullSurfaceAnalysis({ retryFailedOnly: true }); }}
+            onCancelSurfaceAnalysis={surfaceAnalysisCoordinator.cancel}
             onViewTerrainModel={(trigger) => {
               const analysis = terrainAnalysis.analyses[selectedElement.id];
               if (

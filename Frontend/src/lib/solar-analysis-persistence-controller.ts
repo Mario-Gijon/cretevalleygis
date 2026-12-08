@@ -188,6 +188,51 @@ export class SolarAnalysisPersistenceController {
     };
   }
 
+  hydrationFor(identity: SolarAnalysisIdentity): SolarHydrationState {
+    return this.records.get(keyFor(identity))?.hydration ?? { status: "idle" };
+  }
+
+  waitForHydration(identity: SolarAnalysisIdentity, isCurrent: SolarIdentityCurrentCheck): Promise<SolarHydrationState> {
+    if (!identity.persistentIdentity) return Promise.resolve({ status: "idle" });
+    return new Promise((resolve) => {
+      let done = false;
+      let unsubscribe: () => void = () => {};
+      const finish = (state: SolarHydrationState) => {
+        if (done) return;
+        done = true;
+        unsubscribe();
+        resolve(state);
+      };
+      const check = () => {
+        if (!this.isCurrent(identity) || !isCurrent(false)) {
+          finish({ status: "error", message: "La identidad o revisión cambió durante la recuperación." });
+          return;
+        }
+        const state = this.hydrationFor(identity);
+        if (state.status === "loaded" || state.status === "error") finish(state);
+      };
+      unsubscribe = this.subscribe(check);
+      void this.hydrate(identity, isCurrent).then(check, () => check());
+      check();
+    });
+  }
+
+  waitForSave(identity: SolarAnalysisIdentity, productId: string): Promise<SolarSaveState> {
+    if (!this.activeSave) return Promise.resolve(this.stateFor(identity, productId).save);
+    return new Promise((resolve) => {
+      let done = false;
+      let unsubscribe: () => void = () => {};
+      const finish = () => {
+        if (done || this.activeSave) return;
+        done = true;
+        unsubscribe();
+        resolve(this.stateFor(identity, productId).save);
+      };
+      unsubscribe = this.subscribe(finish);
+      finish();
+    });
+  }
+
   currentProductsFor(identity: SolarAnalysisIdentity): SolarAnalysisDetail[] {
     const record = this.records.get(keyFor(identity));
     if (record) this.touchRecord(identity.key, record);

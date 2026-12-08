@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fromLonLat, toLonLat } from "ol/proj.js";
+import { SolarAnalysisPersistenceController } from "../src/lib/solar-analysis-persistence-controller.ts";
 import {
   SolarAnalysisController,
   SolarAnalysisContractError,
@@ -215,6 +216,7 @@ const controller = new SolarAnalysisController((input, init) => {
 });
 controller.updateSnapshot(context, [identity, createSolarAnalysisIdentity(context, "surface-2", "MultiPolygon", 4)]);
 assert.equal(controller.analyze(identity, geometry, era5), true);
+const firstSolarCompletion = controller.waitForCompletion(identity, era5.id);
 assert.equal(controller.analyze(identity, geometry, era5), false, "duplicate clicks do not start a second request");
 const surface2 = createSolarAnalysisIdentity(context, "surface-2", "MultiPolygon", 4);
 assert.equal(controller.analyze(surface2, { type: "MultiPolygon", coordinates: [] }, era5), false, "only one analysis request is active");
@@ -223,7 +225,7 @@ assert.equal(requests[0].input, "/api/solar/zonal-statistics");
 assert.equal(requests[0].init.credentials, "same-origin");
 assert.equal(controller.stateFor(identity, sarah.id).status, "idle", "another product never displays the pending result");
 requests[0].resolve(new Response(JSON.stringify(result(era5)), { status: 200, headers: { "Content-Type": "application/json", "X-Solar-Execution-Fingerprint": "c".repeat(64) } }));
-await new Promise((resolve) => setImmediate(resolve));
+assert.equal((await firstSolarCompletion).status, "completed", "subscribers can await the real request completion without polling");
 assert.equal(controller.stateFor(identity, era5.id).status, "completed");
 assert.equal(controller.stateFor(identity, era5.id).executionFingerprint, "c".repeat(64));
 assert.deepEqual(JSON.parse(requests[0].init.body).geometry, canonicalGeometry, "the analysis request uses the exact canonical geometry supplied for the saved revision");
@@ -239,6 +241,8 @@ assert.equal(controller.analyze(identity, geometry, era5, true), true, "recalcul
 controller.cancel();
 assert.equal(requests[2].init.signal.aborted, true);
 assert.equal(controller.stateFor(identity, era5.id).status, "cancelled");
+assert.equal(controller.stateFor(identity, era5.id).previousResult?.statistics.weighted_mean, 1200,
+  "cancelling an explicit recalculation preserves the previous valid result");
 requests[2].resolve(new Response(JSON.stringify(result(era5)), { status: 200 }));
 await new Promise((resolve) => setImmediate(resolve));
 assert.equal(controller.stateFor(identity, era5.id).status, "cancelled", "a late response after cancellation is ignored");
@@ -347,9 +351,43 @@ transientController.updateSnapshot(context, [persistentIdentity]);
 assert.equal(transientController.stateFor(persistentIdentity, era5.id).status, "idle",
   "saving a temporary geometry changes identity and invalidates a result that cannot be guaranteed to match the server snapshot");
 
+let preservedAttempt = 0;
+const preservedController = new SolarAnalysisController(async () => {
+  preservedAttempt += 1;
+  return preservedAttempt === 1
+    ? new Response(JSON.stringify(result(era5)), { status: 200 })
+    : new Response("{}", { status: 503 });
+});
+preservedController.updateSnapshot(context, [identity]);
+preservedController.analyze(identity, geometry, era5);
+assert.equal((await preservedController.waitForCompletion(identity, era5.id)).status, "completed");
+preservedController.analyze(identity, geometry, era5, true);
+const failedRecalculation = await preservedController.waitForCompletion(identity, era5.id);
+assert.equal(failedRecalculation.status, "error");
+assert.equal(failedRecalculation.previousResult?.statistics.weighted_mean, 1200,
+  "a failed recalculation keeps the last valid result available");
+
+const completedBeforeSaveFailure = new SolarAnalysisController(async () => new Response(JSON.stringify(result(era5)), {
+  status: 200,
+  headers: { "Content-Type": "application/json", "X-Solar-Execution-Fingerprint": "f".repeat(64) },
+}));
+completedBeforeSaveFailure.updateSnapshot(context, [identity]);
+completedBeforeSaveFailure.analyze(identity, geometry, era5);
+const calculated = await completedBeforeSaveFailure.waitForCompletion(identity, era5.id);
+const failedPersistence = new SolarAnalysisPersistenceController(async () => new Response("{}", { status: 503 }));
+failedPersistence.updateSnapshot(context, [identity]);
+await failedPersistence.save(identity, era5.id, calculated.result, calculated.executionFingerprint, () => true);
+assert.equal(failedPersistence.stateFor(identity, era5.id).save.status, "uncertain");
+assert.equal(completedBeforeSaveFailure.stateFor(identity, era5.id).status, "completed");
+assert.equal(completedBeforeSaveFailure.stateFor(identity, era5.id).result.statistics.weighted_mean, 1200,
+  "a persistence error does not discard the independently retained calculated result");
+failedPersistence.dispose();
+completedBeforeSaveFailure.dispose();
+
 controller.dispose();
 deletedController.dispose();
 busyController.dispose();
 malformedFingerprintController.dispose();
 transientController.dispose();
+preservedController.dispose();
 console.log("Solar zonal contracts, product selection, temporary identity, cancellation, stale responses, and HTTP recovery passed.");

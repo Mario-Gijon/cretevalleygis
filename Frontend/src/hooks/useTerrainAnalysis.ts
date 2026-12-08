@@ -579,6 +579,10 @@ export function useTerrainAnalysis() {
     if (currentRevision !== undefined && currentRevision !== geometryRevision) return;
     if (persistent && !persistent.isCurrent()) return;
     const current = analysesRef.current[areaId];
+    const previousResult = current?.geometryRevision === geometryRevision
+      && hasReusableAnalysisForGeometry(current, geometry)
+      ? current.result
+      : undefined;
     if (current?.geometryRevision === geometryRevision
       && (current.state === "submitting" || current.state === "running" || hasReusableAnalysisForGeometry(current, geometry))) return;
     geometryRevisionsRef.current.set(areaId, geometryRevision);
@@ -593,6 +597,7 @@ export function useTerrainAnalysis() {
         geometryId: persistent.geometryId,
         geometryRevision: persistent.geometryRevision,
       } } : {}),
+      ...(previousResult ? { result: previousResult } : {}),
       message: "Enviando el área para su análisis…",
     });
 
@@ -616,6 +621,7 @@ export function useTerrainAnalysis() {
         updateAnalysis(areaId, version, {
           geometryRevision,
           state: "error",
+          ...(previousResult ? { result: previousResult } : {}),
           retryMode: "submit",
           errorCode: failure.code,
           message: failure.message,
@@ -626,6 +632,7 @@ export function useTerrainAnalysis() {
         updateAnalysis(areaId, version, {
           geometryRevision,
           state: "error",
+          ...(previousResult ? { result: previousResult } : {}),
           analysisId: body.analysis_id,
           retryMode: "submit",
           errorCode: body.error?.code ?? "analysis_failed",
@@ -653,6 +660,7 @@ export function useTerrainAnalysis() {
       updateAnalysis(areaId, version, {
         geometryRevision,
         state: "error",
+        ...(previousResult ? { result: previousResult } : {}),
         retryMode: "submit",
         errorCode: failure.code,
         message: failure.message,
@@ -686,16 +694,17 @@ export function useTerrainAnalysis() {
     geometryRevision: number,
     geometry: TerrainAnalysisGeometry,
     persistent?: PersistentAnalysisExecution,
+    force = false,
   ): Promise<void> => {
     if (geometryRevisionsRef.current.get(areaId) !== geometryRevision) return Promise.resolve();
     const existing = areaOperationsRef.current.get(areaId);
     if (existing) return existing;
     const current = analysesRef.current[areaId];
-    if (current?.geometryRevision === geometryRevision && hasReusableAnalysisForGeometry(current, geometry)) return Promise.resolve();
+    if (!force && current?.geometryRevision === geometryRevision && hasReusableAnalysisForGeometry(current, geometry)) return Promise.resolve();
 
     return queueAreaOperation(areaId, areaName, geometryRevision, async () => {
       const latest = analysesRef.current[areaId];
-      if (latest?.geometryRevision === geometryRevision && hasReusableAnalysisForGeometry(latest, geometry)) return;
+      if (!force && latest?.geometryRevision === geometryRevision && hasReusableAnalysisForGeometry(latest, geometry)) return;
       if (latest?.geometryRevision === geometryRevision && (latest.state === "tracking-error" || latest.state === "running") && latest.analysisId) {
         await resumeArea(areaId, persistent);
         return;
@@ -703,6 +712,31 @@ export function useTerrainAnalysis() {
       await submitArea(areaId, areaName, geometryRevision, geometry, persistent);
     }, "individual");
   }, [queueAreaOperation, resumeArea, submitArea]);
+
+  const persistCurrentResult = useCallback(async (
+    areaId: string,
+    geometry: TerrainAnalysisGeometry,
+    execution: PersistentAnalysisExecution,
+  ): Promise<boolean> => {
+    const current = analysesRef.current[areaId];
+    if (!current || current.state !== "completed" || !current.result
+      || current.persistence?.state === "saved" || current.persistence?.state === "recovered"
+      || current.persistence?.state === "saving"
+      || !hasReusableAnalysisForGeometry(current, geometry)
+      || geometryRevisionsRef.current.get(areaId) !== current.geometryRevision
+      || !execution.isCurrent()) return false;
+    const { version, controller } = startOperation(areaId);
+    try {
+      await persistCompletedResult(areaId, current.geometryRevision, version, controller, current.result, execution);
+      return true;
+    } finally {
+      finishOperation(areaId, controller);
+    }
+  }, [finishOperation, persistCompletedResult, startOperation]);
+
+  const getAreaAnalysis = useCallback((areaId: string) => analysesRef.current[areaId], []);
+  const getAreaHydration = useCallback((areaId: string) => hydrationRef.current[areaId], []);
+  const getBatchState = useCallback(() => batchStateRef.current, []);
 
   const resumeAnalysis = useCallback((areaId: string, areaName = "Área", persistent?: PersistentAnalysisExecution): Promise<void> => {
     const existing = areaOperationsRef.current.get(areaId);
@@ -1131,6 +1165,10 @@ export function useTerrainAnalysis() {
   return {
     analyses,
     persistentHydration,
+    getAreaAnalysis,
+    getAreaHydration,
+    getBatchState,
+    persistCurrentResult,
     analyzeArea,
     resumeAnalysis,
     setAreaHydration,
