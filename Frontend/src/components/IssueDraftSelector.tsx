@@ -3,7 +3,7 @@ import { AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronRight, Folder, MapP
 import { IssueCriteriaStep, IssueCriteriaSummary, supportsSelection } from "@/components/IssueCriteriaStep";
 import {
   createIssuePreparationIdentity, getIssuePreparationCatalog, isCurrentIssuePreparationIdentity,
-  isSolarIssueCriterion, previewIssuePreparation,
+  hasIncompatibleIssueCells, isSolarIssueCriterion, previewIssuePreparation,
   type IssueCoverage, type IssuePreparationCatalog,
 } from "@/lib/issue-preparation-api";
 import { Button } from "@/components/ui/button";
@@ -133,6 +133,7 @@ export function IssueDraftSelector({
   const usableCriteria = new Set(catalog?.criteria.filter((criterion) => supportsSelection(criterion, alternatives)).map((item) => item.id));
   const incompatibleCriteria = selectedCriteria.filter((id) => !usableCriteria.has(id));
   const solarSelected = selectedCriteria.some((id) => id.startsWith("solar-irradiation-mean-pvgis6-"));
+  const incompatibleCells = hasIncompatibleIssueCells(coverage);
   const solarCriterionIds = new Set(catalog?.criteria.filter(isSolarIssueCriterion).map(({ id }) => id) ?? []);
   const persistedSolarSelected = (draft?.gis.criteria ?? []).some((id) => solarCriterionIds.has(id));
   const selected = new Set(alternatives.map(draftGeometryKey));
@@ -318,6 +319,10 @@ export function IssueDraftSelector({
 
   const generate = async () => {
     if (!draft || writing.current || !abort.current) return;
+    if (hasIncompatibleIssueCells(coverage)) {
+      setError("La revisión contiene celdas incompatibles. Cambia la alternativa o el criterio y actualiza la revisión antes de generar.");
+      return;
+    }
     if (!hasExactSolarPreparation({
       solarSelected,
       preparationReviewed: draft.preparationReviewed === true,
@@ -417,6 +422,9 @@ export function IssueDraftSelector({
             void save({ ...selection, criteria: remaining });
           }}>Quitar incompatibles</Button>
         </div>}
+        {step > 0 && step < 2 && incompatibleCells && <div className="project-manager-message project-manager-message--error" role="alert">
+          <AlertTriangle size={16} /> La revisión contiene celdas incompatibles. Cambia la alternativa o el criterio y actualiza la revisión antes de generar.
+        </div>}
         {loading || projectStatus.loading ? <p role="status">Cargando…</p> : step === 2 ? <>
           {catalog && <section className="issue-review-section" aria-label="Resultados de la revisión">
             <IssueCriteriaSummary catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria}
@@ -486,7 +494,7 @@ export function IssueDraftSelector({
         {step === 2 ? <>
           <Button size="small" variant="outline" className="issue-footer-back" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 1 }); }}><ArrowLeft size={16} aria-hidden="true" /> Atrás</Button>
           <Button size="small" disabled={editBlocked || conflict || problems.length > 0 || !alternatives.length
-            || incompatibleCriteria.length > 0 || (selectedCriteria.length > 0 && !coverage)
+            || incompatibleCriteria.length > 0 || incompatibleCells || (selectedCriteria.length > 0 && !coverage)
             || (solarSelected && (!draft?.preparationReviewed || coverage?.solar_publication_eligibility.eligible !== true)) || !draft}
             className="issue-footer-primary" onClick={() => { void generate(); }}>{busy ? "Generando…" : draft?.generatedSelectionCurrent ? "Abrir borrador en DSS" : "Generar y abrir DSS"}<ArrowRight size={16} aria-hidden="true" /></Button>
           {solarSelected && <small className="issue-solar-blocked">{coverage?.solar_publication_eligibility.eligible === true && draft?.preparationReviewed

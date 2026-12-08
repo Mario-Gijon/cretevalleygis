@@ -27,6 +27,7 @@ import {
   PERSISTED_TERRAIN_GEOMETRY_MISMATCH,
   PERSISTED_TERRAIN_GEOMETRY_MISMATCH_MESSAGE,
   terrainRequestGeometry,
+  terrainAnalysisMatchesPersistentBinding,
   terrainResultMatchesGeometry,
 } from "@/lib/terrain-analysis-geometry";
 
@@ -35,6 +36,7 @@ type AreaHydrationStates = Record<string, AreaAnalysisHydration>;
 export type PersistentAnalysisExecution = PersistentAnalysisContext & {
   geometryRevision: number;
   canonicalGeometry: TerrainAnalysisGeometry;
+  canonicalGeometryIsExact?: boolean;
   isCurrent: () => boolean;
 };
 type ApiErrorBody = {
@@ -120,10 +122,12 @@ function processingFailureMessage(error: TerrainAnalysisStatusResponse["error"])
 function hasReusableAnalysisForGeometry(
   analysis: AreaAnalysisState | undefined,
   geometry: TerrainAnalysisGeometry,
+  persistent?: PersistentAnalysisExecution,
 ): boolean {
   return analysis?.persistence?.errorCode !== PERSISTED_TERRAIN_GEOMETRY_MISMATCH
     && hasCompatibleObjectiveAnalysis(analysis)
-    && terrainResultMatchesGeometry(analysis?.result, geometry);
+    && (terrainResultMatchesGeometry(analysis?.result, geometry)
+      || terrainAnalysisMatchesPersistentBinding(analysis, persistent));
 }
 
 export function useTerrainAnalysis() {
@@ -456,6 +460,8 @@ export function useTerrainAnalysis() {
       });
       return;
     }
+    const canonicalMismatch = Boolean(persistent?.canonicalGeometryIsExact
+      && !terrainResultMatchesGeometry(body, persistent.canonicalGeometry));
     const completed: AreaAnalysisState = {
       geometryRevision,
       state: "completed",
@@ -463,7 +469,7 @@ export function useTerrainAnalysis() {
       analysisId,
       reused: body.reused,
       stage: "Completado",
-      message: persistent && !terrainResultMatchesGeometry(body, persistent.canonicalGeometry)
+      message: canonicalMismatch
         ? PERSISTED_TERRAIN_GEOMETRY_MISMATCH_MESSAGE
         : body.data_status === "no_valid_data"
           ? "Análisis completado · sin datos válidos en esta zona."
@@ -471,7 +477,7 @@ export function useTerrainAnalysis() {
             ? "Análisis completado · cobertura parcial."
             : "Análisis completado.",
       result: body,
-      ...(persistent ? { persistence: !terrainResultMatchesGeometry(body, persistent.canonicalGeometry)
+      ...(persistent ? { persistence: canonicalMismatch
         ? {
           state: "error" as const,
           projectId: persistent.projectId,
@@ -489,7 +495,7 @@ export function useTerrainAnalysis() {
         } } : {}),
     };
     updateAnalysis(areaId, version, completed);
-    if (persistent && terrainResultMatchesGeometry(body, persistent.canonicalGeometry)) {
+    if (persistent && !canonicalMismatch) {
       await persistCompletedResult(areaId, geometryRevision, version, controller, body, persistent);
     }
   }, [persistCompletedResult, updateAnalysis]);
@@ -574,17 +580,19 @@ export function useTerrainAnalysis() {
     geometryRevision: number,
     geometry: TerrainAnalysisGeometry,
     persistent?: PersistentAnalysisExecution,
+    force = false,
   ) => {
     const currentRevision = geometryRevisionsRef.current.get(areaId);
     if (currentRevision !== undefined && currentRevision !== geometryRevision) return;
     if (persistent && !persistent.isCurrent()) return;
     const current = analysesRef.current[areaId];
     const previousResult = current?.geometryRevision === geometryRevision
-      && hasReusableAnalysisForGeometry(current, geometry)
+      && hasReusableAnalysisForGeometry(current, geometry, persistent)
       ? current.result
       : undefined;
     if (current?.geometryRevision === geometryRevision
-      && (current.state === "submitting" || current.state === "running" || hasReusableAnalysisForGeometry(current, geometry))) return;
+      && (current.state === "submitting" || current.state === "running"
+        || (!force && hasReusableAnalysisForGeometry(current, geometry, persistent)))) return;
     geometryRevisionsRef.current.set(areaId, geometryRevision);
     const { version, controller } = startOperation(areaId);
     updateAnalysis(areaId, version, {
@@ -614,6 +622,9 @@ export function useTerrainAnalysis() {
         ? await startPersistentAnalysis(persistent, persistent.geometryRevision, controller.signal)
         : null;
       const body = persistedBody ?? await responseBody<TerrainAnalysisStatusResponse>(response!);
+      const operationPersistent = persistedBody && persistent
+        ? { ...persistent, canonicalGeometry: persistedBody.canonical_geometry, canonicalGeometryIsExact: true }
+        : persistent;
       if (requestVersionsRef.current.get(areaId) !== version || controller.signal.aborted) return;
       const responseStatus = response?.status ?? (persistedBody ? 202 : 0);
       if ((!persistent && !response?.ok) || !body || !("analysis_id" in body)) {
@@ -641,7 +652,7 @@ export function useTerrainAnalysis() {
         return;
       }
       if (body.status === "completed") {
-        await finishWithResult(areaId, geometryRevision, body.analysis_id, version, controller, persistent);
+        await finishWithResult(areaId, geometryRevision, body.analysis_id, version, controller, operationPersistent);
         return;
       }
       updateAnalysis(areaId, version, {
@@ -651,7 +662,7 @@ export function useTerrainAnalysis() {
         stage: body.stage,
         message: body.stage,
       });
-      await pollAnalysis(areaId, geometryRevision, body.analysis_id, version, controller, persistent);
+      await pollAnalysis(areaId, geometryRevision, body.analysis_id, version, controller, operationPersistent);
     } catch (error) {
       if (requestVersionsRef.current.get(areaId) !== version || controller.signal.aborted) return;
       const failure = error instanceof PersistentAnalysisApiError
@@ -700,16 +711,16 @@ export function useTerrainAnalysis() {
     const existing = areaOperationsRef.current.get(areaId);
     if (existing) return existing;
     const current = analysesRef.current[areaId];
-    if (!force && current?.geometryRevision === geometryRevision && hasReusableAnalysisForGeometry(current, geometry)) return Promise.resolve();
+    if (!force && current?.geometryRevision === geometryRevision && hasReusableAnalysisForGeometry(current, geometry, persistent)) return Promise.resolve();
 
     return queueAreaOperation(areaId, areaName, geometryRevision, async () => {
       const latest = analysesRef.current[areaId];
-      if (!force && latest?.geometryRevision === geometryRevision && hasReusableAnalysisForGeometry(latest, geometry)) return;
+      if (!force && latest?.geometryRevision === geometryRevision && hasReusableAnalysisForGeometry(latest, geometry, persistent)) return;
       if (latest?.geometryRevision === geometryRevision && (latest.state === "tracking-error" || latest.state === "running") && latest.analysisId) {
         await resumeArea(areaId, persistent);
         return;
       }
-      await submitArea(areaId, areaName, geometryRevision, geometry, persistent);
+      await submitArea(areaId, areaName, geometryRevision, geometry, persistent, force);
     }, "individual");
   }, [queueAreaOperation, resumeArea, submitArea]);
 
@@ -722,7 +733,7 @@ export function useTerrainAnalysis() {
     if (!current || current.state !== "completed" || !current.result
       || current.persistence?.state === "saved" || current.persistence?.state === "recovered"
       || current.persistence?.state === "saving"
-      || !hasReusableAnalysisForGeometry(current, geometry)
+      || !hasReusableAnalysisForGeometry(current, geometry, execution)
       || geometryRevisionsRef.current.get(areaId) !== current.geometryRevision
       || !execution.isCurrent()) return false;
     const { version, controller } = startOperation(areaId);
@@ -922,7 +933,7 @@ export function useTerrainAnalysis() {
     const initialReusableCount = needsTerrainAnalysis
       ? snapshot.filter((area) => {
           const analysis = analysesRef.current[area.id];
-          return analysis?.geometryRevision === area.geometryRevision && hasReusableAnalysisForGeometry(analysis, area.geometry);
+          return analysis?.geometryRevision === area.geometryRevision && hasReusableAnalysisForGeometry(analysis, area.geometry, area.persistent);
         }).length
       : 0;
     const initialWorkCount = needsTerrainAnalysis ? snapshot.length - initialReusableCount : 0;
@@ -1002,7 +1013,7 @@ export function useTerrainAnalysis() {
         const analysis = analysesRef.current[area.id];
         return geometryRevisionsRef.current.get(area.id) === area.geometryRevision
           && analysis?.geometryRevision === area.geometryRevision
-          && hasReusableAnalysisForGeometry(analysis, area.geometry);
+          && hasReusableAnalysisForGeometry(analysis, area.geometry, area.persistent);
       }).length;
       const workCount = snapshot.length - currentResults;
       updateBatchState({
@@ -1038,7 +1049,7 @@ export function useTerrainAnalysis() {
         }
 
         const current = analysesRef.current[area.id];
-        if (current?.geometryRevision === area.geometryRevision && hasReusableAnalysisForGeometry(current, area.geometry)) continue;
+        if (current?.geometryRevision === area.geometryRevision && hasReusableAnalysisForGeometry(current, area.geometry, area.persistent)) continue;
 
         updateBatchState({
           currentAreaId: area.id,
@@ -1050,7 +1061,7 @@ export function useTerrainAnalysis() {
           const latest = analysesRef.current[area.id];
           if (geometryRevisionsRef.current.get(area.id) !== area.geometryRevision) return;
           if (latest?.geometryRevision === area.geometryRevision
-            && (latest.state === "submitting" || latest.state === "running" || hasReusableAnalysisForGeometry(latest, area.geometry))) return;
+            && (latest.state === "submitting" || latest.state === "running" || hasReusableAnalysisForGeometry(latest, area.geometry, area.persistent))) return;
           if (latest?.geometryRevision === area.geometryRevision && latest.state === "tracking-error" && latest.analysisId) {
             await resumeArea(area.id, area.persistent);
             return;
@@ -1069,7 +1080,7 @@ export function useTerrainAnalysis() {
           updateBatchState({ finishedCount, errors: [...errors] });
           continue;
         }
-        if (result?.geometryRevision === area.geometryRevision && hasReusableAnalysisForGeometry(result, area.geometry)) {
+        if (result?.geometryRevision === area.geometryRevision && hasReusableAnalysisForGeometry(result, area.geometry, area.persistent)) {
           if (result.reused) reusableCount += 1;
           finishedCount += 1;
           updateBatchState({ finishedCount, reusableCount });

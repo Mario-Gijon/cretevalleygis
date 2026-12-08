@@ -30,7 +30,7 @@ export type TerrainDistributionCategory = {
 };
 
 export type TerrainVariableAnalysis = {
-  status: "available" | "no_data";
+  status: "available" | "partial_data" | "no_data";
   unit: "m" | "%" | "degrees";
   statistics: TerrainStatisticSummary | null;
   quality: {

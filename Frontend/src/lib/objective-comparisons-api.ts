@@ -54,7 +54,7 @@ export type ObjectiveComparisonCell = {
   definition_version: string;
   value: number | null;
   unit: string;
-  status: "available" | "pending" | "incompatible" | "insufficient_data" | "invalidated" | "running" | "error";
+  status: "available" | "partial_data" | "pending" | "incompatible" | "insufficient_data" | "invalidated" | "running" | "error";
   quality: Record<string, unknown> | null;
   provenance: Record<string, unknown>;
 };
@@ -225,7 +225,7 @@ function parseQuality(value: unknown): Record<string, unknown> | null {
   return value;
 }
 
-const CELL_STATUSES = new Set(["available", "pending", "incompatible", "insufficient_data", "invalidated", "running", "error"]);
+const CELL_STATUSES = new Set(["available", "partial_data", "pending", "incompatible", "insufficient_data", "invalidated", "running", "error"]);
 
 function parseCell(value: unknown, alternative: ObjectiveComparisonAlternative, criterion: string, catalog?: ObjectiveCriteriaCatalog): ObjectiveComparisonCell {
   if (!isRecord(value) || value.criterion_id !== criterion || typeof value.definition_version !== "string"

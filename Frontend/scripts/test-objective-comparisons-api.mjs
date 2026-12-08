@@ -54,9 +54,9 @@ const makeComparison = ({ order = [geometryB, geometryA], saved = false } = {}) 
         definition_version: "1",
         value: isGeometry ? (geometryId === geometryB ? 0 : null) : (geometryId === geometryB ? 12.5 : null),
         unit: isGeometry ? "ha" : "m",
-        status: isGeometry || analysisId ? "available" : "pending",
+        status: isGeometry ? "available" : !analysisId ? "pending" : geometryId === geometryB ? "partial_data" : "available",
         quality: isGeometry || !analysisId ? null : {
-          valid_coverage_percent: 100,
+          valid_coverage_percent: geometryId === geometryB ? 49.545 : 100,
           valid_pixel_count: 4,
           included_pixel_count: 4,
           valid_surface_area_m2: 3600,
@@ -154,6 +154,8 @@ assert.deepEqual(preview.selection.criteria, selection.criteria);
 assert.equal(preview.alternatives[0].cells[1].value, 0, "zero remains distinct from a missing value");
 assert.equal(preview.alternatives[1].cells[1].value, null);
 assert.equal(preview.alternatives[1].cells[0].status, "pending");
+assert.equal(preview.alternatives[0].cells[0].status, "partial_data", "partial coverage is a valid persisted matrix cell state");
+assert.equal(preview.alternatives[0].cells[0].quality.valid_coverage_percent, 49.545, "partial coverage quality is preserved");
 mockFetch(() => json(makeComparison({ order: [geometryA, geometryB] })));
 await assert.rejects(previewObjectiveComparison(projectId, request, parsedCatalog), (error) => error instanceof ObjectiveComparisonApiError && error.code === "invalid_response");
 await assert.rejects(previewObjectiveComparison(projectId, { ...request, alternatives: [{ ...request.alternatives[0], analysis_id: "a1b2c3d4e5f60708" }, request.alternatives[1]] }, parsedCatalog), (error) => error instanceof ObjectiveComparisonApiError && error.code === "invalid_response");

@@ -108,7 +108,7 @@ function assertZonalResult(value: unknown): asserts value is ZonalTerrainStatist
   }
   for (const variableName of ["elevation", "slope", "aspect"] as const) {
     const variable = value[variableName];
-    if (!isRecord(variable) || (variable.status !== "available" && variable.status !== "no_data")
+    if (!isRecord(variable) || (variable.status !== "available" && variable.status !== "partial_data" && variable.status !== "no_data")
       || !isRecord(variable.quality) || !Array.isArray(variable.warnings)
       || !variable.warnings.every((item) => typeof item === "string")) {
       throw new PersistentAnalysisApiError(`La respuesta no contiene una capa ${variableName} válida.`, 502, false, "invalid_response");
@@ -244,6 +244,7 @@ export type PersistedJob = TerrainAnalysisStatusResponse & {
   project_id: string;
   geometry_id: string;
   geometry_revision: number;
+  canonical_geometry: TerrainAnalysisGeometry;
 };
 
 export async function startPersistentAnalysis(
@@ -260,7 +261,21 @@ export async function startPersistentAnalysis(
     || !["queued", "checking_data", "preparing_elevation", "generating_derivatives", "calculating_statistics", "completed", "failed"].includes(String(body.status))) {
     throw new PersistentAnalysisApiError("El servidor inició un trabajo fuera de la geometría persistente solicitada.", 502, false, "invalid_response");
   }
-  return body as unknown as PersistedJob;
+  let canonicalGeometry: ReturnType<typeof validateGeoJSONGeometry>;
+  try {
+    canonicalGeometry = validateGeoJSONGeometry(body.canonical_geometry);
+  } catch (error) {
+    throw new PersistentAnalysisApiError(
+      error instanceof Error ? error.message : "La geometría canónica del trabajo no es válida.",
+      502,
+      false,
+      "invalid_response",
+    );
+  }
+  if (canonicalGeometry.type !== "Polygon" && canonicalGeometry.type !== "MultiPolygon") {
+    throw new PersistentAnalysisApiError("El servidor vinculó el análisis a una geometría que no es una superficie.", 502, false, "invalid_response");
+  }
+  return { ...body, canonical_geometry: canonicalGeometry } as unknown as PersistedJob;
 }
 
 export async function savePersistentAnalysis(

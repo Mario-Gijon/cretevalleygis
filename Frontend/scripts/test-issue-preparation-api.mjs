@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   createIssuePreparationIdentity,
+  hasIncompatibleIssueCells,
   getIssuePreparationCatalog,
   isCurrentIssuePreparationIdentity,
   previewIssuePreparation,
@@ -108,6 +109,11 @@ test("catalog and solar preview validate while preserving partial reference valu
     assert.equal(cell.evaluation_eligible, false);
     assert.deepEqual(cell.individual_eligibility, { state: "informational", reason: "partial_coverage" });
     assert.equal(cell.quality.coverage.valid_surface_percent, 49.9999999999944);
+    assert.equal(hasIncompatibleIssueCells(coverage), false, "partial solar coverage remains informative rather than incompatible");
+    const incompatible = structuredClone(coverage);
+    incompatible.alternatives[0].cells.push({ criterion_id: "terrain-slope-mean", unit: "%", value: null, status: "incompatible" });
+    assert.equal(hasIncompatibleIssueCells(incompatible), true, "any incompatible matrix cell blocks generation");
+    assert.equal(hasIncompatibleIssueCells(null), false, "missing previews are handled by a separate readiness check");
   } finally {
     globalThis.fetch = originalFetch;
   }

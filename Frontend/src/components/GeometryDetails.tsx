@@ -18,6 +18,7 @@ import type { useSolarAnalysisPersistence } from "@/hooks/useSolarAnalysisPersis
 import type { AreaAnalysisHydration, AreaAnalysisState } from "@/lib/terrain-analysis";
 import type { SurfaceAnalysisProgress } from "@/lib/surface-analysis-coordinator";
 import { formatArea, formatCoordinate, formatDistance } from "@/lib/geometry-metrics";
+import { PERSISTED_TERRAIN_GEOMETRY_MISMATCH } from "@/lib/terrain-analysis-geometry";
 
 type SurfaceTab = "summary" | "terrain" | "solar" | "operations";
 const SURFACE_TABS: readonly { id: SurfaceTab; label: string }[] = [
@@ -97,7 +98,9 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
   const visibleAnalysis = analysis?.geometryRevision === element.geometryRevision ? analysis : undefined;
   const visibleHydration = analysisHydration?.geometryRevision === element.geometryRevision ? analysisHydration : undefined;
   const currentAnalysis = visibleAnalysis?.state === "completed"
-    && Boolean(visibleAnalysis.analysisId && visibleAnalysis.result?.analysis_id === visibleAnalysis.analysisId);
+    && Boolean(visibleAnalysis.analysisId && visibleAnalysis.result?.analysis_id === visibleAnalysis.analysisId)
+    && visibleAnalysis.persistence?.errorCode !== PERSISTED_TERRAIN_GEOMETRY_MISMATCH
+    && visibleAnalysis.persistence?.compatible !== false;
   const solarSavedRevision = solarIdentity?.persistentIdentity?.geometryRevision ?? solarIdentity?.geometryRevision;
   const currentSolarSnapshots = solarIdentity && !solarGeometryChangesPending
     ? solarPersistence.controller.currentProductsFor(solarIdentity).filter((item) => item.geometry_revision === solarSavedRevision

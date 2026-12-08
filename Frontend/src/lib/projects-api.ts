@@ -442,7 +442,7 @@ export async function patchGeometry(
   try {
     const stored = parseStoredGeometry(response, projectId, geometryId);
     if ((patch.name !== undefined && stored.name !== patch.name)
-      || (patch.geometry !== undefined && !geometriesExactlyEqual(stored.geometry, patch.geometry))) {
+      || (patch.geometry !== undefined && !geometriesMatchGeoJSONSerialization(stored.geometry, patch.geometry))) {
       throw new PersistenceApiError("La respuesta no corresponde a la actualización solicitada.", { code: "invalid-response" });
     }
     return stored;
@@ -467,6 +467,25 @@ export function geometriesEquivalent(a: GeoJSONDrawingGeometry, b: GeoJSONDrawin
 export function geometriesExactlyEqual(a: GeoJSONDrawingGeometry, b: GeoJSONDrawingGeometry): boolean {
   const compare = (left: unknown, right: unknown): boolean => {
     if (typeof left === "number" && typeof right === "number") return left === right;
+    if (Array.isArray(left) && Array.isArray(right)) {
+      return left.length === right.length && left.every((value, index) => compare(value, right[index]));
+    }
+    return left === right;
+  };
+  return a.type === b.type && compare(a.coordinates, b.coordinates);
+}
+
+/**
+ * Compare the exact coordinate structure represented by the project API's
+ * ST_AsGeoJSON(geometry, 17, 0) response. This only accounts for that fixed
+ * decimal serialization; it is not a spatial tolerance and is not used for
+ * terrain-analysis EWKB identity.
+ */
+export function geometriesMatchGeoJSONSerialization(a: GeoJSONDrawingGeometry, b: GeoJSONDrawingGeometry): boolean {
+  const compare = (left: unknown, right: unknown): boolean => {
+    if (typeof left === "number" && typeof right === "number") {
+      return left.toFixed(17) === right.toFixed(17);
+    }
     if (Array.isArray(left) && Array.isArray(right)) {
       return left.length === right.length && left.every((value, index) => compare(value, right[index]));
     }

@@ -7,6 +7,26 @@ export type PersistedTerrainGeometryIdentity = {
   geometryChangesPending: boolean;
 };
 
+export type PersistentTerrainAnalysisIdentity = {
+  projectId: string;
+  geometryId: string;
+  geometryRevision: number;
+};
+
+type BoundTerrainAnalysis = {
+  mode?: string;
+  persistence?: {
+    projectId?: string;
+    geometryId?: string;
+    geometryRevision?: number;
+    compatible?: boolean;
+    errorCode?: string;
+  };
+  result?: {
+    persistent?: { compatible_with_current_analysis?: boolean };
+  };
+};
+
 export const PERSISTED_TERRAIN_GEOMETRY_MISMATCH = "persisted_geometry_mismatch";
 export const PERSISTED_TERRAIN_GEOMETRY_MISMATCH_MESSAGE =
   "El análisis se calculó sobre una geometría distinta de la revisión guardada. Recalcula el análisis para usar la geometría guardada; volver a intentar el guardado de este resultado volverá a fallar.";
@@ -43,6 +63,25 @@ export function terrainResultMatchesGeometry(
   geometry: TerrainAnalysisGeometry | undefined,
 ): boolean {
   return terrainGeometriesExactlyEqual(result?.geometry, geometry);
+}
+
+/**
+ * A persistent result is bound by the server to a geometry ID and revision.
+ * This is authoritative when the general project API's GeoJSON has fewer
+ * decimal digits than the EWKB used by the persistent terrain endpoint.
+ */
+export function terrainAnalysisMatchesPersistentBinding(
+  analysis: BoundTerrainAnalysis | undefined,
+  identity: PersistentTerrainAnalysisIdentity | undefined,
+): boolean {
+  const persistence = analysis?.persistence;
+  return Boolean(identity && analysis?.mode === "persistent" && analysis.result
+    && persistence?.projectId === identity.projectId
+    && persistence.geometryId === identity.geometryId
+    && persistence.geometryRevision === identity.geometryRevision
+    && persistence.errorCode !== PERSISTED_TERRAIN_GEOMETRY_MISMATCH
+    && persistence.compatible !== false
+    && analysis.result.persistent?.compatible_with_current_analysis !== false);
 }
 
 export function isPersistedTerrainGeometryMismatch(status: number | null, message: string): boolean {

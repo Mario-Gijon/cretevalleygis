@@ -3,6 +3,7 @@ import { transform } from "ol/proj.js";
 import {
   isPersistedTerrainGeometryMismatch,
   PERSISTED_TERRAIN_GEOMETRY_MISMATCH,
+  terrainAnalysisMatchesPersistentBinding,
   terrainRequestGeometry,
   terrainResultMatchesGeometry,
 } from "../src/lib/terrain-analysis-geometry.ts";
@@ -44,6 +45,21 @@ const modifiedGeometry = structuredClone(canonical);
 modifiedGeometry.coordinates[0][1][0] += 1e-12;
 assert.equal(terrainResultMatchesGeometry({ geometry: canonical }, modifiedGeometry), false,
   "editing even one coordinate invalidates the previously calculated result");
+const persistentExecution = { projectId: "project-a", geometryId: "geometry-a", geometryRevision: 3 };
+const exactPersistentResult = {
+  mode: "persistent",
+  result: { persistent: { compatible_with_current_analysis: true } },
+  persistence: { projectId: "project-a", geometryId: "geometry-a", geometryRevision: 3, state: "saved", compatible: true },
+};
+assert.equal(terrainAnalysisMatchesPersistentBinding(exactPersistentResult, persistentExecution), true,
+  "a server-confirmed result bound to the current geometry revision remains reusable despite API GeoJSON formatting");
+assert.equal(terrainAnalysisMatchesPersistentBinding(exactPersistentResult, { ...persistentExecution, geometryRevision: 4 }), false,
+  "a persistent result from another geometry revision is never reusable");
+assert.equal(terrainAnalysisMatchesPersistentBinding({
+  ...exactPersistentResult,
+  persistence: { ...exactPersistentResult.persistence, errorCode: PERSISTED_TERRAIN_GEOMETRY_MISMATCH, compatible: false },
+}, persistentExecution), false,
+"a result rejected by the strict EWKB check is never reusable");
 assert.equal(terrainResultMatchesGeometry({ geometry: canonical }, { ...canonical, coordinates: structuredClone(canonical.coordinates).map((ring) => ring) }), true,
   "matching coordinate values remain reusable regardless of object identity");
 assert.equal(isPersistedTerrainGeometryMismatch(409,

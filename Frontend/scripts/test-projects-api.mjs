@@ -7,6 +7,7 @@ import {
   deleteGeometry,
   geometriesEquivalent,
   geometriesExactlyEqual,
+  geometriesMatchGeoJSONSerialization,
   getProject,
   getStoredGeometry,
   isGeometryRepresentableInWebMercator,
@@ -187,12 +188,28 @@ assert.equal(geometriesExactlyEqual(
   { type: "Point", coordinates: [-3.70379, 40.416775] },
 ), false);
 
-// A successful geometry PATCH response that hides a tiny explicit coordinate change is uncertain.
-const tinyMove = { type: "Point", coordinates: [-3.70379001, 40.416775] };
+const highPrecisionArea5 = { type: "Point", coordinates: [-65.05389401812786, -0.0021897741175394003] };
+const area5GeoJSON17 = { type: "Point", coordinates: [-65.05389401812786, -0.0021897741175394] };
+assert.equal(geometriesExactlyEqual(highPrecisionArea5, area5GeoJSON17), false);
+assert.equal(geometriesMatchGeoJSONSerialization(highPrecisionArea5, area5GeoJSON17), true,
+  "the project API's 17-decimal GeoJSON serialization preserves the exact coordinate structure");
+assert.equal(geometriesMatchGeoJSONSerialization(
+  highPrecisionArea5,
+  { type: "Point", coordinates: [-65.05389401812786, -0.0021897741185394] },
+), false, "a real coordinate change remains different");
+
+// A successful geometry PATCH response may round only to the API's GeoJSON17 representation.
+const tinyMove = { type: "Point", coordinates: [-65.05389401812786, -0.0021897741175394003] };
 mockFetch((_url, init) => {
-  assert.equal(JSON.parse(init.body).geometry.coordinates[0], tinyMove.coordinates[0]);
-  return json(storedGeometry({ geometry: { type: "Point", coordinates: [-3.70379, 40.416775] } }));
+  assert.deepEqual(JSON.parse(init.body).geometry, tinyMove);
+  return json(storedGeometry({ geometry: area5GeoJSON17 }));
 });
+const geometryPatched = await patchGeometry(projectId, geometryId, version, { geometry: tinyMove });
+assert.equal(geometryPatched.geometry.coordinates[1], area5GeoJSON17.coordinates[1]);
+
+// PATCH still refuses to confirm a coordinate change outside the exact API serialization.
+const changedGeometry = { type: "Point", coordinates: [-65.05389401812786, -0.0021897741185394] };
+mockFetch(() => json(storedGeometry({ geometry: changedGeometry })));
 await assert.rejects(patchGeometry(projectId, geometryId, version, { geometry: tinyMove }), (error) => error.outcomeUncertain === true);
 
 // Operation gate prevents same-entity save/delete overlap and ignores late reconciliation after a workspace change.

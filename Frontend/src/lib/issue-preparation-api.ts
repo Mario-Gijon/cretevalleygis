@@ -126,6 +126,11 @@ export type IssueCoverage = {
   }>;
 };
 
+export function hasIncompatibleIssueCells(coverage: IssueCoverage | null | undefined): boolean {
+  return Boolean(coverage?.alternatives.some((alternative) =>
+    alternative.cells.some((cell) => cell.status === "incompatible")));
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }

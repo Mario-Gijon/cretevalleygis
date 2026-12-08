@@ -11,6 +11,7 @@ import {
   PersistenceApiError,
   geometriesEquivalent,
   geometriesExactlyEqual,
+  geometriesMatchGeoJSONSerialization,
   type StoredGeometry,
 } from "@/lib/projects-api";
 
@@ -352,7 +353,10 @@ export function useGeometryPersistence(elements: DrawnElement[] = []) {
               ?? issue.snapshot.localRevision !== binding.baselineLocalGeometryRevision;
             const expectedGeometry = geometryWasPatched ? issue.snapshot.geometry : binding.savedGeometry;
             const expectedName = issue.snapshot.name;
-            if (remote.name === expectedName && geometriesExactlyEqual(remote.geometry, expectedGeometry)) {
+            const geometryMatches = geometryWasPatched
+              ? geometriesMatchGeoJSONSerialization(remote.geometry, expectedGeometry)
+              : geometriesExactlyEqual(remote.geometry, expectedGeometry);
+            if (remote.name === expectedName && geometryMatches) {
               updateBindings((current) => gate.canApply(operation) ? ({ ...current, [element.id]: {
                 ...binding, version: remote.version, serverGeometryRevision: remote.geometry_revision,
                 savedName: remote.name, savedGeometry: remote.geometry,

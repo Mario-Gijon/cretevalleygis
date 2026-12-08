@@ -21,6 +21,7 @@ from psycopg.types.json import Jsonb
 
 from app.auth import current_principal
 from app.database import api_connection
+from app.ewkb_geojson import geojson_from_ewkb
 
 
 logger = logging.getLogger("cretevalleygis.analysis-persistence")
@@ -138,7 +139,6 @@ async def _persisted_geometry(
     cursor = await connection.execute(
         "SELECT g.id, g.project_id, g.name, g.geometry_revision, "
         "public.ST_GeometryType(g.geometry) AS geometry_type, "
-        "public.ST_AsGeoJSON(g.geometry, 17, 0) AS geometry_geojson, "
         "public.ST_AsEWKB(g.geometry) AS geometry_ewkb "
         "FROM gis.geometries AS g JOIN gis.projects AS p ON p.id = g.project_id "
         "WHERE p.id = %s AND g.id = %s" + suffix,
@@ -148,8 +148,7 @@ async def _persisted_geometry(
 
 
 def _geometry_object(row: dict[str, Any]) -> dict[str, Any]:
-    value = row["geometry_geojson"]
-    return json.loads(value) if isinstance(value, str) else value
+    return geojson_from_ewkb(row["geometry_ewkb"])
 
 
 def _job_snapshot(analysis_id: str, *, validate_current: bool = True):
@@ -446,7 +445,10 @@ async def start_persisted_geometry_analysis(
         raise HTTPException(status_code=422, detail="Terrain zonal analysis requires a Polygon or MultiPolygon.")
 
     main = _runtime()
-    geometry = _geometry_object(row)
+    try:
+        geometry = _geometry_object(row)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="The stored geometry is outside the terrain analysis contract.") from error
     try:
         principal = current_principal(request)
         job, response_status = await asyncio.to_thread(
@@ -467,6 +469,7 @@ async def start_persisted_geometry_analysis(
         "project_id": str(project_id),
         "geometry_id": str(geometry_id),
         "geometry_revision": row["geometry_revision"],
+        "canonical_geometry": geometry,
         "persistence_url": f"/api/projects/{project_id}/geometries/{geometry_id}/analyses",
     })
     return result
@@ -531,8 +534,9 @@ async def persist_geometry_analysis(
                 raise HTTPException(status_code=422, detail="Terrain zonal analysis requires a Polygon or MultiPolygon.")
 
             snapshot_geometry = _geometry_object(row)
-            # Compare both the exact WGS84 structure and PostGIS EWKB. EWKB
-            # detects ring/component order and any coordinate-bit differences.
+            # Rebuild EWKB from the exact binary64 coordinates used by the job.
+            # The decoder preserves every stored double; fixed decimal-place
+            # GeoJSON formatting can round small WGS84 coordinates.
             ewkb_cursor = await connection.execute(
                 "SELECT public.ST_AsEWKB(public.ST_SetSRID(public.ST_GeomFromGeoJSON(%s), 4326)) AS ewkb",
                 (canonical_json_bytes(job.geometry).decode("utf-8"),),

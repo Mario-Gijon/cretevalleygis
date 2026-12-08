@@ -77,10 +77,12 @@ mockFetch((url, init) => {
     created_at: timestamp, started_at: null, completed_at: null, reused: false,
     status_url: `/api/analysis/jobs/${analysisId}`, result_url: null, error: null,
     project_id: projectId, geometry_id: geometryId, geometry_revision: 4,
+    canonical_geometry: polygon,
   }, 202);
 });
 const started = await startPersistentAnalysis(context, 4, controller.signal);
 assert.equal(started.analysis_id, analysisId);
+assert.deepEqual(started.canonical_geometry, polygon, "persistent jobs return a validated server geometry for exact result checks");
 assert.equal(requests.length, 1);
 
 mockFetch((url, init) => {
@@ -97,6 +99,17 @@ assert.equal(adapted.analysis_id, analysisId);
 assert.equal(adapted.persistent.id, analysisUuid);
 assert.equal(adapted.calculated_at, timestamp);
 assert.equal("reused" in adapted, false, "persistent results do not invent reuse metadata");
+
+const partialDetail = {
+  ...saved.detail,
+  result: {
+    ...saved.detail.result,
+    elevation: { ...saved.detail.result.elevation, status: "partial_data" },
+    slope: { ...saved.detail.result.slope, status: "partial_data" },
+  },
+};
+assert.equal(parsePersistentAnalysisDetail(partialDetail, context).result.elevation.status, "partial_data",
+  "a saved zonal variable with partial coverage is a valid recoverable result");
 
 const objectiveSource = await readFile(new URL("../src/lib/objective-criteria.ts", import.meta.url), "utf8");
 const objectiveJavascript = ts.transpileModule(objectiveSource, {

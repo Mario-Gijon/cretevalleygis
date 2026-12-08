@@ -94,7 +94,7 @@ import { useSolarAnalysis } from "@/hooks/useSolarAnalysis";
 import { useSolarAnalysisPersistence } from "@/hooks/useSolarAnalysisPersistence";
 import { useSurfaceAnalysisCoordinator } from "@/hooks/useSurfaceAnalysisCoordinator";
 import { createSolarAnalysisIdentity, isSolarProductAnalyticallyAvailable, solarRequestGeometry, type SolarAnalysisIdentity, type SolarZonalStatistics } from "@/lib/solar-zonal-analysis";
-import { PERSISTED_TERRAIN_GEOMETRY_MISMATCH, terrainRequestGeometry, terrainResultMatchesGeometry } from "@/lib/terrain-analysis-geometry";
+import { PERSISTED_TERRAIN_GEOMETRY_MISMATCH, terrainAnalysisMatchesPersistentBinding, terrainRequestGeometry, terrainResultMatchesGeometry } from "@/lib/terrain-analysis-geometry";
 import type { SurfaceAnalysisPlan, SurfaceAnalysisTask } from "@/lib/surface-analysis-coordinator";
 import { readSolarMapPreferences, SOLAR_PREFERENCE_KEYS, type SolarMapPreferences } from "@/lib/solar-map-preferences";
 import { selectSolarProduct, type SolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
@@ -1381,7 +1381,8 @@ export default function App() {
       Boolean(analysis?.state === "completed"
         && analysis.geometryRevision === geometryRevision
         && analysis.result
-        && terrainResultMatchesGeometry(analysis.result, terrainGeometry)
+        && (terrainResultMatchesGeometry(analysis.result, terrainGeometry)
+          || terrainAnalysisMatchesPersistentBinding(analysis, persistentExecution))
         && analysis.persistence?.errorCode !== PERSISTED_TERRAIN_GEOMETRY_MISMATCH
         && analysis.result.persistent?.compatible_with_current_analysis !== false)
     );

@@ -66,8 +66,10 @@ const valueFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 })
 const percentFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 });
 const COVERAGE_WARNING_THRESHOLD = 90;
 
-const cellStatusLabels: Record<ObjectiveCellStatus, string> = {
+const cellStatusLabels: Record<ObjectiveCellStatus | ServerComparisonCell["status"], string> = {
   available: "Disponible",
+  partial_data: "Cobertura parcial",
+  incompatible: "Análisis incompatible",
   pending: "Pendiente de analizar",
   running: "Análisis en curso",
   invalidated: "Resultado invalidado",
@@ -164,9 +166,12 @@ function ComparisonCell({ cell }: { cell: ReturnType<typeof buildObjectiveCriter
 
 function ServerComparisonCell({ cell, freshness }: { cell: ServerComparisonCell; freshness: string }) {
   const stale = freshness === "invalidated" || freshness === "incompatible" || freshness === "unknown";
-  const usable = !stale && cell.status === "available" && typeof cell.value === "number";
+  const hasValue = typeof cell.value === "number" && Number.isFinite(cell.value);
+  const valueIsCurrent = !stale && (cell.status === "available" || cell.status === "partial_data") && hasValue;
+  const valueIsHistorical = stale && (cell.status === "available" || cell.status === "partial_data") && hasValue;
   const status = stale ? freshness === "invalidated" ? "Obsoleto" : freshness === "unknown" ? "Vigencia sin comprobar" : "Incompatible"
     : cell.status === "available" ? "Disponible"
+      : cell.status === "partial_data" ? "Cobertura parcial"
       : cell.status === "insufficient_data" ? "Datos insuficientes"
         : cell.status === "incompatible" ? "Análisis incompatible" : "Pendiente de análisis";
   const source = typeof cell.provenance.source === "string" ? cell.provenance.source : null;
@@ -174,9 +179,12 @@ function ServerComparisonCell({ cell, freshness }: { cell: ServerComparisonCell;
   return (
     <td className={`objective-matrix-cell objective-matrix-cell--${stale ? "invalidated" : cell.status}`}>
       <span className="objective-matrix-value">
-        {usable ? valueFormat.format(cell.value!) : stale && cell.status === "available" && typeof cell.value === "number"
-          ? `Valor anterior: ${valueFormat.format(cell.value)}` : cell.status === "available" && cell.value === null ? "Sin datos" : status}
+        {valueIsCurrent ? valueFormat.format(cell.value!) : valueIsHistorical
+          ? `Valor anterior: ${valueFormat.format(cell.value!)}` : (cell.status === "available" || cell.status === "partial_data") && cell.value === null ? "Sin datos" : status}
       </span>
+      {!stale && cell.status === "partial_data" && hasValue && (
+        <span className="objective-matrix-cell-status">Cobertura parcial · valor informativo</span>
+      )}
       {quality && typeof quality.valid_coverage_percent === "number" && (
         <span className={`objective-matrix-quality${quality.valid_coverage_percent < COVERAGE_WARNING_THRESHOLD ? " objective-matrix-quality--low" : ""}`}>
           Cobertura válida {percentFormat.format(quality.valid_coverage_percent)} %

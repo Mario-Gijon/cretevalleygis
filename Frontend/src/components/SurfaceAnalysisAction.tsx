@@ -122,7 +122,7 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
                   </span>
                   <span className="surface-analysis-progress__task-name">{task.label}</span>
                   <span className="surface-analysis-progress__task-phase">
-                    {phaseLabel(task.phase)}{task.reused && <small>Reutilizado</small>}
+                    {phaseLabel(task.phase)}{task.reused && <small> · Reutilizado</small>}
                   </span>
                   {task.message && <small>{task.message}</small>}
                 </li>
