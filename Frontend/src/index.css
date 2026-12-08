@@ -6964,10 +6964,17 @@ button {
 }
 
 .issue-selector-tree,
-.issue-selector-problems {
+.issue-selector-problems,
+.issue-selected-alternatives {
   display: grid;
   gap: 5px;
 }
+.issue-selected-alternatives { margin: 0; padding: 8px; border: 1px solid var(--border); border-radius: 8px; list-style: none; }
+.issue-selected-alternatives li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; }
+.issue-selected-alternatives li + li { padding-top: 6px; border-top: 1px solid var(--border); }
+.issue-selected-alternatives strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.issue-selected-alternatives small { grid-column: 1 / -1; }
+.issue-selected-alternatives span { color: var(--destructive, #a33); font-size: 11px; }
 
 .issue-selector-folder {
   border: 1px solid var(--border);
@@ -7093,9 +7100,19 @@ button {
 .criterion-help:focus-within [role="tooltip"],
 .criterion-help [role="tooltip"].is-open { display: block; }
 .issue-criteria-matrix > div { max-width: 100%; overflow: auto; }
-.issue-criteria-matrix table { border-collapse: collapse; }
+.issue-criteria-matrix table { width: max(100%, 620px); min-width: max(100%, 620px); border-collapse: collapse; table-layout: fixed; }
 .issue-criteria-matrix td,
 .issue-criteria-matrix th { border-bottom: 1px solid var(--border); padding: 6px; text-align: left; }
+.issue-criteria-matrix th:first-child { width: 25%; min-width: 150px; max-width: 230px; }
+.issue-criteria-matrix th:not(:first-child) { min-width: 130px; overflow-wrap: anywhere; }
+.issue-criteria-matrix td > span { display: block; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.issue-criteria-matrix td[data-numeric="true"] > span { text-align: right; }
+.issue-criteria-matrix td small,
+.issue-criteria-matrix th small { display: block; margin-top: 3px; }
+.issue-criteria-matrix td small { max-width: 32ch; overflow-wrap: anywhere; }
+.issue-criteria-matrix .issue-solar-cell { min-width: 180px; }
+.issue-selector-body > .issue-new-draft,
+.issue-selector-body > .issue-refresh-review { width: fit-content; justify-self: start; }
 
 .issue-merge-mode {
   display: flex;

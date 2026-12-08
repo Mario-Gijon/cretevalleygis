@@ -394,6 +394,16 @@ export function IssueDraftSelector({
             </Button>
           </li>)}
         </ul>}
+        {step === 0 && alternatives.length > 0 && <ul className="issue-selected-alternatives" aria-label="Alternativas seleccionadas">
+          {alternatives.map((item) => {
+            const problem = problems.find(({ previous }) => draftGeometryKey(previous) === draftGeometryKey(item));
+            return <li key={draftGeometryKey(item)}>
+              <strong>{item.name}</strong>
+              <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"} · {geometryLabels[item.type]}</small>
+              {problem && <span role="status">{problem.replacement ? "Los datos han cambiado" : "Geometría no disponible"}</span>}
+            </li>;
+          })}
+        </ul>}
         {step > 0 && coverageError && <div className="project-manager-message project-manager-message--error" role="alert">
           <AlertTriangle size={16} /> {coverageError}
           <Button size="small" variant="ghost" onClick={() => setCoverageRetry((value) => value + 1)}>Reintentar cobertura</Button>
@@ -406,7 +416,7 @@ export function IssueDraftSelector({
           }}>Quitar incompatibles</Button>
         </div>}
         {loading || projectStatus.loading ? <p role="status">Cargando…</p> : step === 2 ? <>
-          {catalog && <Button variant="ghost" size="small" disabled={editBlocked || !alternatives.length}
+          {catalog && <Button variant="ghost" size="small" className="issue-refresh-review" disabled={editBlocked || !alternatives.length}
             onClick={() => setCoverageRetry((value) => value + 1)}>{exactReviewing ? "Revisando resultados…" : "Actualizar revisión"}</Button>}
           <ol className="issue-selector-summary">
             {alternatives.map((item) => <li key={draftGeometryKey(item)}>{item.name} <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"}</small></li>)}
