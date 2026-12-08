@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { Check, ChevronDown, CircleHelp } from "lucide-react";
 import { InfoTooltip } from "@/components/InfoTooltip";
 import type { DraftGeometry } from "@/lib/issue-drafts-api";
 import {
@@ -8,30 +10,6 @@ import { draftGeometryKey } from "@/lib/issue-selection";
 
 export function supportsSelection(criterion: IssuePreparationCriterion, alternatives: DraftGeometry[]): boolean {
   return alternatives.length > 0 && alternatives.every((item) => criterion.geometry_types.includes(item.type));
-}
-
-function countText(coverage: IssueCoverage | null, criterion: IssuePreparationCriterion, alternativeCount: number): string {
-  if (!coverage) return "Consultando…";
-  const cells = coverage.alternatives.flatMap(({ cells: matrix }) => matrix.filter((cell) => cell.criterion_id === criterion.id));
-  const complete = cells.filter((cell) => cell.status === "available").length;
-  const partial = cells.filter((cell) => cell.status === "partial_data").length;
-  const pending = cells.filter((cell) => cell.status === "pending").length;
-  const insufficient = cells.filter((cell) => cell.status === "insufficient_data").length;
-  const incompatible = cells.filter((cell) => cell.status === "incompatible").length;
-  if (!isSolarIssueCriterion(criterion)) {
-    const base = `${complete} de ${alternativeCount} con datos`;
-    if (complete === 0 && pending === 0 && partial === 0 && insufficient === 0 && incompatible === 0) return "Sin datos";
-    return [base, pending && `${pending} sin análisis`, partial && `${partial} parcial${partial === 1 ? "" : "es"}`,
-      insufficient && `${insufficient} insuficiente${insufficient === 1 ? "" : "s"}`,
-      incompatible && `${incompatible} incompatible${incompatible === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
-  }
-  const global = coverage.compatibility[criterion.id];
-  const base = `${complete} de ${alternativeCount} con datos completos`;
-  if (partial) return `${base} · ${partial} parcial${partial === 1 ? "" : "es"}`;
-  if (global?.state === "compatible" && global.evaluation_eligible) return `${base} · compatibles globalmente`;
-  if (global?.state === "incompatible") return `${base} · versiones incompatibles`;
-  if (global?.state === "incomplete") return `${base} · faltan snapshots`;
-  return base;
 }
 
 function formatValue(value: number): string {
@@ -49,32 +27,73 @@ function criterionUnit(unit: string): string {
   return unit.replaceAll("/year", "/año");
 }
 
+function countText(coverage: IssueCoverage | null, criterion: IssuePreparationCriterion, alternativeCount: number): string {
+  if (!coverage) return "Esperando datos";
+  const cells = coverage.alternatives.flatMap(({ cells: matrix }) => matrix.filter((cell) => cell.criterion_id === criterion.id));
+  const complete = cells.filter((cell) => cell.status === "available").length;
+  const partial = cells.filter((cell) => cell.status === "partial_data").length;
+  const pending = cells.filter((cell) => cell.status === "pending").length;
+  const insufficient = cells.filter((cell) => cell.status === "insufficient_data").length;
+  const incompatible = cells.filter((cell) => cell.status === "incompatible").length;
+  if (!isSolarIssueCriterion(criterion)) {
+    if (complete === 0 && pending === 0 && partial === 0 && insufficient === 0 && incompatible === 0) return "Sin datos";
+    return [complete > 0 && `${complete}/${alternativeCount} con datos`, pending > 0 && `${pending} sin análisis`,
+      partial > 0 && `${partial} parcial${partial === 1 ? "" : "es"}`,
+      insufficient > 0 && `${insufficient} insuficiente${insufficient === 1 ? "" : "s"}`,
+      incompatible > 0 && `${incompatible} incompatible${incompatible === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
+  }
+  const global = coverage.compatibility[criterion.id];
+  const base = `${complete}/${alternativeCount} completos`;
+  if (partial) return `${base} · ${partial} parcial${partial === 1 ? "" : "es"}`;
+  if (global?.state === "compatible" && global.evaluation_eligible) return `${base} · compatibles`;
+  if (global?.state === "incompatible") return `${base} · versiones incompatibles`;
+  if (global?.state === "incomplete") return `${base} · faltan análisis`;
+  return base;
+}
+
+function statusTone(value: string): string {
+  if (value.includes("incompatible")) return "incompatible";
+  if (value.includes("parcial")) return "partial";
+  if (value.includes("sin análisis") || value.includes("faltan análisis") || value.includes("Esperando")) return "pending";
+  if (value.includes("Sin datos")) return "empty";
+  return "available";
+}
+
+function cellValue(cell: IssueCoverageCell | undefined, criterion: IssuePreparationCriterion, recoveryError: boolean): string {
+  if (!cell) return recoveryError ? "Error de recuperación" : "Sin revisar";
+  if (cell.value !== null) return formatValue(cell.value);
+  if (cell.status === "pending") return "Sin análisis";
+  if (cell.status === "partial_data") return "Cobertura parcial";
+  if (cell.status === "insufficient_data") return "Datos insuficientes";
+  if (cell.status === "incompatible") return "Incompatible";
+  return isSolarIssueCriterion(criterion) ? "Sin análisis guardado" : "Sin datos";
+}
+
+function cellState(cell: IssueCoverageCell | undefined, criterion: IssuePreparationCriterion, recoveryError: boolean): string {
+  if (!cell) return recoveryError ? "Error" : "Sin revisar";
+  if (isSolarIssueCriterion(criterion) && cell.value !== null && !cell.evaluation_eligible) return "Solo informativo";
+  switch (cell.status) {
+    case "available": return "Disponible";
+    case "pending": return "Sin análisis";
+    case "partial_data": return "Parcial";
+    case "insufficient_data": return "Insuficiente";
+    case "incompatible": return "Incompatible";
+  }
+}
+
 function solarReason(reason: string | null | undefined): string | null {
   if (!reason) return null;
   const messages: Record<string, string> = {
-    snapshot_missing: "Sin análisis guardado para este producto; ejecuta y guarda el análisis requerido.",
-    stale_snapshot_revision: "El análisis pertenece a una revisión anterior; guarda la geometría y vuelve a analizar.",
-    stale_geometry_revision: "La geometría cambió; guarda la revisión actual y vuelve a analizar.",
-    product_incompatible: "Hay un snapshot de otro producto; guarda el análisis del producto requerido.",
-    compatibility_identity_mismatch: "Las versiones de cálculo no coinciden entre alternativas; vuelve a analizar las afectadas.",
-    alternative_snapshot_unavailable: "Falta un snapshot compatible para una o más alternativas.",
+    snapshot_missing: "Ejecuta y guarda el análisis solar requerido desde la ficha de la geometría.",
+    stale_snapshot_revision: "El análisis guardado pertenece a una revisión anterior.",
+    stale_geometry_revision: "Guarda la geometría actual y vuelve a analizarla.",
+    product_incompatible: "Guarda el análisis del producto solar seleccionado.",
+    compatibility_identity_mismatch: "Las versiones de cálculo no coinciden entre alternativas.",
+    alternative_snapshot_unavailable: "Falta un análisis compatible para una o más alternativas.",
     alternative_not_individually_eligible: "Una o más alternativas no cumplen la elegibilidad individual.",
     geometry_incompatible: "Este criterio solo admite superficies.",
   };
   return messages[reason] ?? "El criterio no es evaluable con el conjunto actual.";
-}
-
-function cellValue(cell: IssueCoverageCell | undefined, criterion: IssuePreparationCriterion): string {
-  if (!cell) return "Sin respuesta";
-  if (cell.value !== null) {
-    const formatted = `${formatValue(cell.value)} ${criterionUnit(criterion.unit)}`;
-    return isSolarIssueCriterion(criterion) && !cell.evaluation_eligible ? `${formatted} · solo informativo` : formatted;
-  }
-  if (cell.status === "pending") return "Sin análisis guardado";
-  if (cell.status === "incompatible") return "Incompatible";
-  if (cell.status === "partial_data") return "Sin valor elegible";
-  if (cell.status === "insufficient_data") return "Datos insuficientes";
-  return "Sin datos";
 }
 
 export function IssueCriteriaStep({
@@ -87,53 +106,92 @@ export function IssueCriteriaStep({
   disabled: boolean;
   onSelect: (ids: string[]) => void;
 }) {
-  return <div className="issue-selector-tree">
-    {catalog.categories.map((category) => {
-      const criteria = catalog.criteria.filter((criterion) => criterion.category === category.id);
-      if (!criteria.length) return null;
-      const compatible = criteria.filter((criterion) => supportsSelection(criterion, alternatives));
-      const compatibleIds = compatible.map(({ id }) => id);
-      const allSelected = compatible.length > 0 && compatible.every(({ id }) => selected.includes(id));
-      const solarCategory = category.id === "solar";
-      return <details className="issue-selector-folder issue-criteria-category" key={category.id} open={category.id === "geometry" || solarCategory}>
-        <summary><span>{category.name}</span><small>{compatible.length} criterios disponibles</small></summary>
-        {solarCategory && <div className="issue-solar-intro">
-          <strong>PVGIS 6 · kWh/m²/año</strong>
-          <span>Recomendación: maximizar</span>
-          <InfoTooltip label="Sobre los criterios solares">Periodo 2014–2024. Procedencia: PVGIS 6. Los indicadores pueden estar correlacionados. La selección queda guardada en el borrador y requiere cobertura completa y compatibilidad global antes de publicarse.</InfoTooltip>
-        </div>}
-        <label className="issue-selector-row">
-          <input type="checkbox" checked={allSelected} disabled={disabled || compatible.length === 0} onChange={() => {
-            const remaining = selected.filter((item) => !compatibleIds.includes(item));
-            onSelect(allSelected ? remaining : [...remaining, ...compatibleIds]);
-          }} />
-          <span>Seleccionar grupo</span>
-        </label>
-        {criteria.map((criterion) => {
-          const compatibleWithSelection = supportsSelection(criterion, alternatives);
-          const isSolar = isSolarIssueCriterion(criterion);
-          const global = coverage?.compatibility[criterion.id];
-          return <div className="issue-selector-row issue-criterion" key={criterion.id}>
-            <label>
-              <input type="checkbox" checked={selected.includes(criterion.id)} disabled={disabled || !compatibleWithSelection} onChange={(event) => {
-                onSelect(event.target.checked ? [...selected, criterion.id] : selected.filter((item) => item !== criterion.id));
-              }} />
-              <span>{criterionLabel(criterion)} · {criterionUnit(criterion.unit)}</span>
+  const selectedCategorySignature = catalog.categories
+    .filter((category) => catalog.criteria.some((criterion) => criterion.category === category.id && selected.includes(criterion.id)))
+    .map(({ id }) => id).join("|");
+  const [expandedCategories, setExpandedCategories] = useState<Set<string>>(() =>
+    new Set(["geometry", "solar", ...selectedCategorySignature.split("|").filter(Boolean)]));
+  useEffect(() => {
+    if (!selectedCategorySignature) return;
+    setExpandedCategories((current) => {
+      const next = new Set(current);
+      selectedCategorySignature.split("|").forEach((id) => next.add(id));
+      return next.size === current.size ? current : next;
+    });
+  }, [selectedCategorySignature]);
+  return <div className="issue-criteria-layout">
+    <div className="issue-criteria-categories">
+      {catalog.categories.map((category) => {
+        const criteria = catalog.criteria.filter((criterion) => criterion.category === category.id);
+        if (!criteria.length) return null;
+        const compatible = criteria.filter((criterion) => supportsSelection(criterion, alternatives));
+        const compatibleIds = compatible.map(({ id }) => id);
+        const selectedCount = compatible.filter(({ id }) => selected.includes(id)).length;
+        const allSelected = compatible.length > 0 && selectedCount === compatible.length;
+        const solarCategory = category.id === "solar";
+        const isOpen = expandedCategories.has(category.id);
+        return <section className={`issue-criteria-category${solarCategory ? " issue-criteria-category--solar" : ""}${isOpen ? " is-open" : ""}`} key={category.id}>
+          <button type="button" className="issue-criteria-category__header" aria-expanded={isOpen}
+            onClick={() => setExpandedCategories((current) => {
+              const next = new Set(current);
+              if (next.has(category.id)) next.delete(category.id); else next.add(category.id);
+              return next;
+            })}>
+            <span className="issue-criteria-category__title"><strong>{category.name}</strong>
+              <small>{selectedCount} seleccionados · {compatible.length} compatibles</small></span>
+            <ChevronDown size={18} aria-hidden="true" />
+          </button>
+          {isOpen && <div className="issue-criteria-category__content">
+            {solarCategory && <div className="issue-solar-intro">
+              <span className="issue-solar-intro__mark">PVGIS</span>
+              <span><strong>Radiación solar · 2014–2024</strong><small>La elegibilidad depende de la cobertura y compatibilidad de cada análisis.</small></span>
+              <InfoTooltip label="Información sobre los criterios solares">
+                Periodo 2014–2024. Procedencia: PVGIS 6. Se recomienda maximizar; la dirección no se impone automáticamente. Los indicadores pueden estar correlacionados. La publicación exige análisis guardados, cobertura completa y compatibilidad global.
+              </InfoTooltip>
+            </div>}
+            <label className="issue-category-select-all">
+              <input type="checkbox" checked={allSelected} disabled={disabled || compatible.length === 0}
+                onChange={() => {
+                  const remaining = selected.filter((item) => !compatibleIds.includes(item));
+                  onSelect(allSelected ? remaining : [...remaining, ...compatibleIds]);
+                }} />
+              <span>Seleccionar todos</span>
+              <small>{selectedCount}/{compatible.length}</small>
             </label>
-            <InfoTooltip label={`Información de ${criterion.name}`}>
-              <strong>{criterion.name} · {criterion.unit}</strong><br />{criterion.description}
-            </InfoTooltip>
-            <small>{!compatibleWithSelection ? "Incompatible" : countText(coverage, criterion, alternatives.length)}
-              {isSolar && global?.state === "incompatible" ? " · no evaluable globalmente" : ""}</small>
-          </div>;
-        })}
-      </details>;
-    })}
+            <div className="issue-criterion-list">
+              {criteria.map((criterion) => {
+                const compatibleWithSelection = supportsSelection(criterion, alternatives);
+                const isSolar = isSolarIssueCriterion(criterion);
+                const global = coverage?.compatibility[criterion.id];
+                const availability = countText(coverage, criterion, alternatives.length);
+                const tone = statusTone(availability);
+                return <label className={`issue-criterion-card${selected.includes(criterion.id) ? " is-selected" : ""}${!compatibleWithSelection ? " is-unavailable" : ""}`}
+                  key={criterion.id}>
+                  <input type="checkbox" checked={selected.includes(criterion.id)} disabled={disabled || !compatibleWithSelection}
+                    onChange={(event) => onSelect(event.target.checked ? [...selected, criterion.id] : selected.filter((item) => item !== criterion.id))} />
+                  <span className="issue-criterion-card__check" aria-hidden="true"><Check size={13} /></span>
+                  <span className="issue-criterion-card__body">
+                    <span className="issue-criterion-card__name">{criterionLabel(criterion)} <small>{criterionUnit(criterion.unit)}</small></span>
+                    <span className="issue-criterion-card__availability" data-state={!compatibleWithSelection ? "incompatible" : tone}>
+                      {!compatibleWithSelection ? "No compatible" : availability}
+                      {isSolar && global?.state === "incompatible" && <span> · No evaluable en conjunto</span>}
+                    </span>
+                  </span>
+                  <InfoTooltip label={`Información de ${criterion.name}`}>
+                    <strong>{criterion.name} · {criterion.unit}</strong><br />{criterion.description}
+                  </InfoTooltip>
+                </label>;
+              })}
+            </div>
+          </div>}
+        </section>;
+      })}
+    </div>
   </div>;
 }
 
 export function IssueCriteriaSummary({
-  catalog, coverage, alternatives, selected, projectNames, persistedSolarSelected,
+  catalog, coverage, alternatives, selected, projectNames, persistedSolarSelected, coverageError,
 }: {
   catalog: IssuePreparationCatalog;
   coverage: IssueCoverage | null;
@@ -141,60 +199,82 @@ export function IssueCriteriaSummary({
   selected: string[];
   projectNames: Map<string, string>;
   persistedSolarSelected?: boolean;
+  coverageError?: string;
 }) {
   const criteria = selected.flatMap((id) => catalog.criteria.filter((criterion) => criterion.id === id));
   const rows = new Map(coverage?.alternatives.map((item) => [draftGeometryKey(item), item.cells]) ?? []);
-  if (!criteria.length) return <p>Sin criterios GIS</p>;
-  const solarSelected = criteria.filter(isSolarIssueCriterion);
-  return <div>
-    {solarSelected.length > 0 && <div className="project-manager-message issue-solar-preview-notice" role="status">
+  const totalCells = criteria.length * alternatives.length;
+  const completeCells = coverage ? criteria.reduce((count, criterion) => count + alternatives.filter((alternative) => {
+    const cell = rows.get(draftGeometryKey(alternative))?.find((item) => item.criterion_id === criterion.id);
+    return cell?.status === "available" && (!isSolarIssueCriterion(criterion) || cell.evaluation_eligible === true);
+  }).length, 0) : 0;
+  const partialCells = coverage ? criteria.reduce((count, criterion) => count + alternatives.filter((alternative) =>
+    rows.get(draftGeometryKey(alternative))?.find((item) => item.criterion_id === criterion.id)?.status === "partial_data").length, 0) : 0;
+  const issues = [
+    { key: "pending", label: "Sin análisis", count: coverage ? criteria.reduce((sum, criterion) => sum + alternatives.filter((alternative) => rows.get(draftGeometryKey(alternative))?.find((cell) => cell.criterion_id === criterion.id)?.status === "pending").length, 0) : 0 },
+    { key: "partial", label: "Cobertura parcial", count: partialCells },
+    { key: "insufficient", label: "Datos insuficientes", count: coverage ? criteria.reduce((sum, criterion) => sum + alternatives.filter((alternative) => rows.get(draftGeometryKey(alternative))?.find((cell) => cell.criterion_id === criterion.id)?.status === "insufficient_data").length, 0) : 0 },
+    { key: "incompatible", label: "Incompatibles", count: coverage ? criteria.reduce((sum, criterion) => sum + alternatives.filter((alternative) => rows.get(draftGeometryKey(alternative))?.find((cell) => cell.criterion_id === criterion.id)?.status === "incompatible").length, 0) : 0 },
+  ].filter((issue) => issue.count > 0);
+  const matrixStatus = coverageError ? "Error de recuperación" : coverage ? "Revisión cargada" : "Revisión pendiente";
+  return <div className="issue-review-panel">
+    {criteria.some(isSolarIssueCriterion) && <div className="issue-solar-preview-notice" role="status">
       {persistedSolarSelected
-        ? "Los criterios solares forman parte del borrador DSS. Solo se publicarán después de revisar el preview exacto de esta versión."
-        : "Los criterios solares seleccionados se guardan en el borrador DSS y requieren revisión exacta antes de publicarse."}
+        ? "Los criterios solares forman parte del borrador DSS y requieren una revisión exacta antes de publicarse."
+        : "Los criterios solares seleccionados requieren una revisión exacta antes de publicarse."}
     </div>}
-    <ul className="issue-selector-summary" aria-label="Cobertura de criterios">
-      {criteria.map((criterion) => <li key={criterion.id}>{criterionLabel(criterion)} · {criterionUnit(criterion.unit)}
-        <small>{countText(coverage, criterion, alternatives.length)}</small>
-        {isSolarIssueCriterion(criterion) && coverage?.compatibility[criterion.id]?.state !== "compatible"
-          && <small>El conjunto completo no es compatible para evaluación.</small>}
-      </li>)}
-    </ul>
-    <details className="issue-criteria-matrix">
-      <summary>Ver matriz</summary>
-      <div>
-        <table>
-          <thead><tr><th scope="col">Alternativa</th>{criteria.map((criterion) => <th scope="col" key={criterion.id}>{criterionLabel(criterion)} ({criterionUnit(criterion.unit)})</th>)}</tr></thead>
-          <tbody>{alternatives.map((alternative) => {
-            const key = draftGeometryKey(alternative);
-            return <tr key={key}>
-              <th scope="row">{alternative.name} <small>{projectNames.get(alternative.projectId)}</small></th>
-              {criteria.map((criterion) => {
-                const cell = rows.get(key)?.find((item) => item.criterion_id === criterion.id);
-                const isSolar = isSolarIssueCriterion(criterion);
-                const percent = cell?.quality?.coverage.valid_surface_percent;
-                const representativeness = cell?.quality?.representativeness;
-                const reason = isSolar ? solarReason(cell?.evaluation_reason) : null;
-                return <td className={isSolar ? "issue-solar-cell" : undefined} data-numeric={cell?.value !== null ? "true" : undefined} key={criterion.id}>
-                  <span>{cellValue(cell, criterion)}</span>
-                  {isSolar && cell && <details className="issue-solar-cell__details">
-                    <summary>{cell.evaluation_eligible ? "Evaluable" : "Solo informativo"}</summary>
-                    <small>
-                      {percent !== undefined && <>Cobertura efectiva: {formatValue(percent)}%</>}
-                      {cell.quality && <> · {cell.quality.counts.valid_cell_count} celdas válidas</>}
-                      {representativeness && <> · {representativeness.state === "single_cell" ? "Representatividad: una celda" : representativeness.state === "multiple_cells" ? "Varias celdas" : "Sin celdas válidas"}</>}
-                    </small>
-                  </details>}
-                  {isSolar && cell?.quality?.representativeness.warnings.map((warning) => <small className="issue-solar-cell__warning" key={warning}>{warning}</small>)}
-                  {reason && <small className="issue-solar-cell__reason">{reason}</small>}
-                  {!isSolar && cell?.status === "pending" && <small>Completa y guarda el análisis desde la ficha de esta geometría en GIS.</small>}
-                  {!isSolar && cell?.status === "partial_data" && <small>Datos parciales · solo informativo</small>}
-                  {!isSolar && cell?.status === "insufficient_data" && <small>No hay cobertura suficiente para este criterio.</small>}
-                </td>;
-              })}
-            </tr>;
-          })}</tbody>
-        </table>
+    <div className="issue-review-metrics" aria-label="Resumen de la revisión">
+      <div className="issue-review-metric"><strong>{alternatives.length}</strong><span>Alternativas</span></div>
+      <div className="issue-review-metric"><strong>{criteria.length}</strong><span>Criterios</span></div>
+      <div className="issue-review-metric issue-review-metric--availability" data-state={coverageError ? "error" : coverage ? "ready" : "pending"}>
+        <strong>{coverageError ? "Error" : coverage ? `${completeCells}/${totalCells}` : "—"}</strong>
+        <span>{coverageError ? "al recuperar" : "con datos utilizables"}</span>
       </div>
-    </details>
+    </div>
+    <div className="issue-review-table-header">
+      <div><h3>Matriz de revisión</h3><span data-state={coverageError ? "error" : coverage ? "ready" : "pending"}>
+        {coverageError ? "Error de recuperación" : coverage ? `${matrixStatus} · ${partialCells} con cobertura parcial` : matrixStatus}
+      </span></div>
+    </div>
+    {criteria.length === 0 ? <div className="issue-review-empty"><CircleHelp size={20} /><strong>Sin criterios GIS seleccionados</strong><span>Vuelve al paso Criterios para elegir qué comparar.</span></div> :
+      <div className="issue-criteria-matrix" role="region" aria-label="Matriz de resultados por alternativa" tabIndex={0}>
+        <table>
+          <thead><tr><th scope="col">Criterio</th>{alternatives.map((alternative) => <th scope="col" key={draftGeometryKey(alternative)}>
+            <strong>{alternative.name}</strong><small>{projectNames.get(alternative.projectId) ?? "Proyecto no disponible"}</small>
+          </th>)}</tr></thead>
+          <tbody>{criteria.map((criterion) => <tr key={criterion.id}>
+            <th scope="row"><strong>{criterionLabel(criterion)}</strong><small>{criterionUnit(criterion.unit)}</small></th>
+            {alternatives.map((alternative) => {
+              const cell = rows.get(draftGeometryKey(alternative))?.find((item) => item.criterion_id === criterion.id);
+              const isSolar = isSolarIssueCriterion(criterion);
+              const recoveryError = Boolean(coverageError);
+              const reason = isSolar ? solarReason(cell?.evaluation_reason) : null;
+              const value = cellValue(cell, criterion, recoveryError);
+              const state = cellState(cell, criterion, recoveryError);
+              return <td key={`${alternative.projectId}:${alternative.geometryId}:${criterion.id}`}>
+                <strong className="issue-matrix-value" data-state={state.toLocaleLowerCase("es").replaceAll(" ", "-")}>{value}</strong>
+                <span className="issue-matrix-state" data-state={state.toLocaleLowerCase("es").replaceAll(" ", "-")}>{state}</span>
+                {cell && (isSolar || cell.status !== "available") && <details className="issue-matrix-details">
+                  <summary>Detalles</summary><div>
+                    {isSolar && cell.quality && <span>Cobertura efectiva {formatValue(cell.quality.coverage.valid_surface_percent)}% · {cell.quality.counts.valid_cell_count} celdas válidas</span>}
+                    {isSolar && cell.quality?.representativeness && <span>{cell.quality.representativeness.state === "single_cell" ? "Representatividad: una celda" : cell.quality.representativeness.state === "multiple_cells" ? "Representatividad: varias celdas" : "Sin celdas válidas"}</span>}
+                    {reason && <span>{reason}</span>}
+                    {!isSolar && cell.status === "pending" && <span>Completa y guarda el análisis desde la ficha de esta geometría en GIS.</span>}
+                    {cell.status === "partial_data" && <span>El valor parcial es informativo y no se evalúa automáticamente.</span>}
+                    {cell.status === "insufficient_data" && <span>No hay cobertura suficiente para este criterio.</span>}
+                    {cell.status === "incompatible" && <span>Esta alternativa no es compatible con el criterio seleccionado.</span>}
+                    {isSolar && cell.quality?.representativeness.warnings.map((warning) => <span key={warning}>{warning}</span>)}
+                  </div>
+                </details>}
+                {!cell && recoveryError && <small className="issue-matrix-error">La revisión no devolvió datos para esta celda.</small>}
+              </td>;
+            })}
+          </tr>)}</tbody>
+        </table>
+      </div>}
+    {issues.length > 0 && <section className="issue-review-incidents" aria-label="Incidencias de cobertura">
+      <strong>Incidencias que requieren atención</strong>
+      <ul>{issues.map((issue) => <li key={issue.key}><span>{issue.label}</span><b>{issue.count}</b></li>)}</ul>
+    </section>}
   </div>;
 }

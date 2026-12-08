@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { AlertTriangle, ChevronRight, Folder, MapPin, Pentagon, Route, X } from "lucide-react";
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, ChevronRight, Folder, MapPin, Pentagon, RefreshCw, Route, X } from "lucide-react";
 import { IssueCriteriaStep, IssueCriteriaSummary, supportsSelection } from "@/components/IssueCriteriaStep";
 import {
   createIssuePreparationIdentity, getIssuePreparationCatalog, isCurrentIssuePreparationIdentity,
@@ -39,16 +39,17 @@ type ProjectFolderProps = {
   query: string;
   busy: boolean;
   selected: Set<string>;
+  selectedProjects: Set<string>;
   onToggle: (item: DraftGeometry) => void;
   onVisit: (projectId: string) => void;
 };
 
-function ProjectFolder({ project, query, busy, selected, onToggle, onVisit }: ProjectFolderProps) {
+function ProjectFolder({ project, query, busy, selected, selectedProjects, onToggle, onVisit }: ProjectFolderProps) {
   const [expanded, setExpanded] = useState(false);
   const [rows, setRows] = useState<StoredGeometry[] | null>(null);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
-  const open = expanded || Boolean(query);
+  const open = expanded || Boolean(query) || selectedProjects.has(project.id);
   useEffect(() => {
     if (!open || rows) return;
     const controller = new AbortController();
@@ -78,11 +79,13 @@ function ProjectFolder({ project, query, busy, selected, onToggle, onVisit }: Pr
         : visible.map((item) => {
           const geometry = asDraftGeometry(item);
           const Icon = geometryIcons[geometry.type];
-          return <label className="issue-selector-row" key={item.id}>
-            <input type="checkbox" checked={selected.has(draftGeometryKey(geometry))} disabled={busy} onChange={() => onToggle(geometry)} />
-            <Icon size={16} aria-hidden="true" />
-            <span>{item.name}</span>
-            <small>{geometryLabels[geometry.type]}</small>
+          const isSelected = selected.has(draftGeometryKey(geometry));
+          return <label className={`issue-geometry-option${isSelected ? " is-selected" : ""}`} key={item.id}>
+            <input type="checkbox" checked={isSelected} disabled={busy} onChange={() => onToggle(geometry)} />
+            <span className="issue-geometry-option__check" aria-hidden="true"><Check size={13} /></span>
+            <Icon size={18} aria-hidden="true" />
+            <span className="issue-geometry-option__copy"><strong>{item.name}</strong><small>{geometryLabels[geometry.type]}</small></span>
+            <small className="issue-geometry-option__action">{isSelected ? "Seleccionada" : "Añadir"}</small>
           </label>;
         })}
     </div>}
@@ -133,9 +136,15 @@ export function IssueDraftSelector({
   const solarCriterionIds = new Set(catalog?.criteria.filter(isSolarIssueCriterion).map(({ id }) => id) ?? []);
   const persistedSolarSelected = (draft?.gis.criteria ?? []).some((id) => solarCriterionIds.has(id));
   const selected = new Set(alternatives.map(draftGeometryKey));
+  const selectedProjects = new Set(alternatives.map((item) => item.projectId));
   const projectNames = new Map(projects.map((project) => [project.id, project.name]));
   const step = selection.step ?? 0;
   const showCoverage = step > 0;
+  const stepCopy = [
+    { title: "Elige las alternativas", description: "Busca proyectos y añade las geometrías que quieres comparar." },
+    { title: "Define los criterios", description: "Selecciona indicadores compatibles y revisa la disponibilidad de sus datos." },
+    { title: "Revisa los resultados", description: "Comprueba cada valor y resuelve las incidencias antes de continuar." },
+  ][step] ?? { title: "Preparación", description: "Prepara la selección para DSS." };
 
   const reload = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
@@ -354,22 +363,25 @@ export function IssueDraftSelector({
     closedby="none" onCancel={(event) => { event.preventDefault(); close(); }}
     onClose={(event) => { if (pending.current) event.currentTarget.showModal(); else onClose(); }}>
     <div className="project-manager-dialog__shell" aria-busy={loading || busy}>
-      <header className="project-manager-dialog__header">
-        <h2 id="issue-selector-title">{draft || draftId ? "Continuar creación del Issue" : "Crear Issue"}</h2>
+      <header className="project-manager-dialog__header issue-selector-header">
+        <div><span className="issue-dialog-eyebrow">CRETE VALLEY · GIS–DSS</span>
+          <h2 id="issue-selector-title">{draft || draftId ? "Continuar creación del Issue" : "Crear Issue"}</h2>
+          <p>Prepara alternativas y criterios para tu decisión.</p></div>
         <Button size="icon" variant="ghost" onClick={close} disabled={busy || savePending} aria-label="Cerrar preparación"><X size={18} /></Button>
       </header>
       <div className="issue-selector-body">
         <ol className="issue-stepper" aria-label="Pasos de preparación">
           {["Alternativas", "Criterios", "Revisión"].map((label, index) => <li key={label} aria-current={step === index ? "step" : undefined} data-complete={step > index || undefined}>
-            <span>{index + 1}</span><strong>{label}</strong>
+            <span className="issue-stepper__index">{step > index ? <Check size={14} aria-hidden="true" /> : index + 1}</span>
+            <span className="issue-stepper__copy"><strong>{label}</strong><small>{step > index ? "Completado" : step === index ? "En curso" : "Pendiente"}</small></span>
           </li>)}
         </ol>
-        <div className="issue-selector-heading">
-          <h3>{["Alternativas", "Criterios", "Revisión"][step]}</h3>
-          <span className="issue-selector-count" aria-live="polite">{alternatives.length} seleccionadas</span>
+        <div className="issue-step-heading">
+          <div><span className="issue-step-eyebrow">PASO {String(step + 1).padStart(2, "0")} / 03</span>
+            <h3>{stepCopy.title}</h3><p>{stepCopy.description}</p></div>
+          {draft && !draftId && !confirmReplacement && <Button variant="ghost" size="small" className="issue-new-draft"
+            disabled={editBlocked} onClick={() => setConfirmReplacement(true)}>Empezar otro borrador</Button>}
         </div>
-        {draft && !draftId && !confirmReplacement && <Button variant="ghost" size="small" className="issue-new-draft"
-          disabled={editBlocked} onClick={() => setConfirmReplacement(true)}>Empezar otro borrador</Button>}
         {confirmReplacement && <section className="issue-replace-draft" aria-label="Confirmar nuevo borrador">
           <p>Se descartarán el borrador activo y su selección GIS.</p>
           <Button size="small" variant="ghost" disabled={busy} onClick={() => setConfirmReplacement(false)}>Cancelar</Button>
@@ -394,16 +406,6 @@ export function IssueDraftSelector({
             </Button>
           </li>)}
         </ul>}
-        {step === 0 && alternatives.length > 0 && <ul className="issue-selected-alternatives" aria-label="Alternativas seleccionadas">
-          {alternatives.map((item) => {
-            const problem = problems.find(({ previous }) => draftGeometryKey(previous) === draftGeometryKey(item));
-            return <li key={draftGeometryKey(item)}>
-              <strong>{item.name}</strong>
-              <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"} · {geometryLabels[item.type]}</small>
-              {problem && <span role="status">{problem.replacement ? "Los datos han cambiado" : "Geometría no disponible"}</span>}
-            </li>;
-          })}
-        </ul>}
         {step > 0 && coverageError && <div className="project-manager-message project-manager-message--error" role="alert">
           <AlertTriangle size={16} /> {coverageError}
           <Button size="small" variant="ghost" onClick={() => setCoverageRetry((value) => value + 1)}>Reintentar cobertura</Button>
@@ -416,54 +418,92 @@ export function IssueDraftSelector({
           }}>Quitar incompatibles</Button>
         </div>}
         {loading || projectStatus.loading ? <p role="status">Cargando…</p> : step === 2 ? <>
-          {catalog && <Button variant="ghost" size="small" className="issue-refresh-review" disabled={editBlocked || !alternatives.length}
-            onClick={() => setCoverageRetry((value) => value + 1)}>{exactReviewing ? "Revisando resultados…" : "Actualizar revisión"}</Button>}
-          <ol className="issue-selector-summary">
-            {alternatives.map((item) => <li key={draftGeometryKey(item)}>{item.name} <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"}</small></li>)}
-          </ol>
-          {catalog && <IssueCriteriaSummary catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria}
-            projectNames={projectNames} persistedSolarSelected={persistedSolarSelected} />}
+          {catalog && <section className="issue-review-section">
+            <header className="issue-review-section__header">
+              <div><span className="issue-step-eyebrow">RESUMEN</span><h3>Revisión de la selección</h3></div>
+              <Button variant="outline" size="small" className="issue-refresh-review" disabled={editBlocked || !alternatives.length}
+                onClick={() => setCoverageRetry((value) => value + 1)}><RefreshCw size={15} aria-hidden="true" />
+                {exactReviewing ? "Actualizando…" : "Actualizar revisión"}</Button>
+            </header>
+            <IssueCriteriaSummary catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria}
+              projectNames={projectNames} persistedSolarSelected={persistedSolarSelected} coverageError={coverageError} />
+          </section>}
           {draft?.hasGeneratedSelection && !draft.generatedSelectionCurrent && <fieldset className="issue-merge-mode">
-            <legend>Alternativas y criterios GIS existentes</legend>
-            <label><input type="radio" name="issue-merge" checked={generateMode === "append"} onChange={() => setGenerateMode("append")} disabled={editBlocked} /> Añadir a la selección</label>
-            <label><input type="radio" name="issue-merge" checked={generateMode === "replace"} onChange={() => setGenerateMode("replace")} disabled={editBlocked} /> Reemplazar selección GIS</label>
-            <small>Reemplazar solo retira los elementos GIS; las alternativas y criterios manuales del Issue se conservan.</small>
+            <legend>Cómo aplicar la selección GIS</legend>
+            <label className={generateMode === "append" ? "is-selected" : ""}>
+              <input type="radio" name="issue-merge" checked={generateMode === "append"} onChange={() => setGenerateMode("append")} disabled={editBlocked} />
+              <span className="issue-merge-mode__radio" aria-hidden="true" />
+              <span><strong>Añadir alternativas GIS</strong><small>Conserva la selección GIS existente y suma estas alternativas.</small></span>
+            </label>
+            <label className={generateMode === "replace" ? "is-selected" : ""}>
+              <input type="radio" name="issue-merge" checked={generateMode === "replace"} onChange={() => setGenerateMode("replace")} disabled={editBlocked} />
+              <span className="issue-merge-mode__radio" aria-hidden="true" />
+              <span><strong>Reemplazar selección GIS</strong><small>Sustituye solo las alternativas y criterios GIS anteriores.</small></span>
+            </label>
+            <p>Las alternativas y criterios manuales del Issue se conservan en ambas opciones.</p>
           </fieldset>}
         </> : step === 1 ? (catalog ? <IssueCriteriaStep catalog={catalog} coverage={coverage} alternatives={alternatives} selected={selectedCriteria} disabled={editBlocked}
           onSelect={(criteria) => { void save({ ...selection, criteria }); }} /> : !coverageError && <p role="status">Cargando criterios…</p>) : <>
-          <input type="search" aria-label="Buscar proyectos o geometrías" placeholder="Buscar proyectos o geometrías…" value={query} onChange={(event) => setQuery(event.target.value)} />
-          {projects.length === 0 && !projectStatus.error && <p>No hay proyectos disponibles.</p>}
-          <div className="issue-selector-tree">
-            {projects.map((project) => <ProjectFolder key={project.id} project={project} query={query.trim().toLocaleLowerCase("es")} selected={selected}
-              busy={editBlocked} onVisit={visit} onToggle={(item) => {
-                if (alternatives.length >= 200 && !selected.has(draftGeometryKey(item))) {
-                  setError("Puedes seleccionar hasta 200 geometrías.");
-                  return;
-                }
-                void save({ ...selection, alternatives: toggleDraftGeometry(alternatives, item) });
-              }} />)}
+          <div className="issue-alternatives-layout">
+            <section className="issue-project-explorer" aria-label="Explorar proyectos GIS">
+              <header><div><h4>Proyectos GIS</h4><small>Selecciona geometrías guardadas para el análisis.</small></div></header>
+              <label className="issue-project-search"><span className="sr-only">Buscar proyectos o geometrías</span>
+                <input type="search" aria-label="Buscar proyectos o geometrías" placeholder="Buscar proyectos o geometrías…" value={query} onChange={(event) => setQuery(event.target.value)} />
+              </label>
+              {projects.length === 0 && !projectStatus.error ? <div className="issue-review-empty"><Folder size={20} /><strong>No hay proyectos disponibles</strong></div> :
+                <div className="issue-selector-tree">
+                  {projects.map((project) => <ProjectFolder key={project.id} project={project} query={query.trim().toLocaleLowerCase("es")} selected={selected} selectedProjects={selectedProjects}
+                    busy={editBlocked} onVisit={visit} onToggle={(item) => {
+                      if (alternatives.length >= 200 && !selected.has(draftGeometryKey(item))) {
+                        setError("Puedes seleccionar hasta 200 geometrías.");
+                        return;
+                      }
+                      void save({ ...selection, alternatives: toggleDraftGeometry(alternatives, item) });
+                    }} />)}
+                </div>}
+            </section>
+            <aside className="issue-selection-panel" aria-label="Alternativas seleccionadas">
+              <header><div><h4>Selección actual</h4><small>Las revisiones seleccionadas se mantienen exactas.</small></div>
+                <span className="issue-selection-count">{alternatives.length}</span></header>
+              {alternatives.length === 0 ? <div className="issue-review-empty"><Folder size={20} /><strong>Aún no hay alternativas</strong><span>Abre un proyecto y selecciona una geometría.</span></div> :
+                <ul className="issue-selected-list">
+                  {alternatives.map((item) => {
+                    const problem = problems.find(({ previous }) => draftGeometryKey(previous) === draftGeometryKey(item));
+                    const Icon = geometryIcons[item.type];
+                    return <li key={draftGeometryKey(item)}>
+                      <Icon size={18} aria-hidden="true" />
+                      <span className="issue-selected-list__copy"><strong>{item.name}</strong>
+                        <small>{projectNames.get(item.projectId) ?? "Proyecto no disponible"} · {geometryLabels[item.type]}</small>
+                        {problem && <small className="issue-selected-list__problem" role="status">{problem.replacement ? "Los datos han cambiado" : "Geometría no disponible"}</small>}
+                      </span>
+                      <Button variant="ghost" size="icon" aria-label={`Quitar ${item.name}`} disabled={editBlocked}
+                        onClick={() => { void save({ ...selection, alternatives: toggleDraftGeometry(alternatives, item) }); }}><X size={16} /></Button>
+                    </li>;
+                  })}
+                </ul>}
+            </aside>
           </div>
         </>}
       </div>
       <footer className="project-manager-dialog__footer">
         {step === 2 ? <>
-          <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 1 }); }}>Atrás</Button>
+          <Button size="small" variant="outline" className="issue-footer-back" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 1 }); }}><ArrowLeft size={16} aria-hidden="true" /> Atrás</Button>
           <Button size="small" disabled={editBlocked || conflict || problems.length > 0 || !alternatives.length
             || incompatibleCriteria.length > 0 || (selectedCriteria.length > 0 && !coverage)
             || (solarSelected && (!draft?.preparationReviewed || coverage?.solar_publication_eligibility.eligible !== true)) || !draft}
-            onClick={() => { void generate(); }}>{busy ? "Generando…" : draft?.generatedSelectionCurrent ? "Abrir borrador en DSS" : "Generar y abrir DSS"}</Button>
+            className="issue-footer-primary" onClick={() => { void generate(); }}>{busy ? "Generando…" : draft?.generatedSelectionCurrent ? "Abrir borrador en DSS" : "Generar y abrir DSS"}<ArrowRight size={16} aria-hidden="true" /></Button>
           {solarSelected && <small className="issue-solar-blocked">{coverage?.solar_publication_eligibility.eligible === true && draft?.preparationReviewed
             ? "La revisión está confirmada para esta versión del borrador."
             : coverage?.solar_publication_eligibility.eligible === false
               ? "La cobertura o compatibilidad solar no permite publicar esta selección."
               : "Revisa los resultados de esta selección antes de publicar."}</small>}
         </> : step === 1 ? <>
-          <Button size="small" variant="outline" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 0 }); }}>Atrás</Button>
+          <Button size="small" variant="outline" className="issue-footer-back" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 0 }); }}><ArrowLeft size={16} aria-hidden="true" /> Atrás</Button>
           <Button size="small" disabled={editBlocked || !catalog || problems.length > 0 || incompatibleCriteria.length > 0}
-            onClick={() => { void save({ ...selection, step: 2 }); }}>Continuar</Button>
+            className="issue-footer-primary" onClick={() => { void save({ ...selection, step: 2 }); }}>Continuar <ArrowRight size={16} aria-hidden="true" /></Button>
         </> : <>
-          <Button size="small" variant="outline" disabled={busy || savePending} onClick={close}>Cerrar</Button>
-          <Button size="small" disabled={editBlocked || !alternatives.length || problems.length > 0} onClick={() => { void goToCriteria(); }}>Continuar</Button>
+          <Button size="small" variant="outline" className="issue-footer-back" disabled={busy || savePending} onClick={close}>Cerrar</Button>
+          <Button size="small" className="issue-footer-primary" disabled={editBlocked || !alternatives.length || problems.length > 0} onClick={() => { void goToCriteria(); }}>Continuar <ArrowRight size={16} aria-hidden="true" /></Button>
         </>}
       </footer>
     </div>
