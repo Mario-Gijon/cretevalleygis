@@ -1688,6 +1688,45 @@ button {
   background: color-mix(in srgb, var(--surface-raised) 55%, transparent);
 }
 
+.surface-analysis-progress__issues {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.surface-analysis-progress__issues > li {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 4px 6px;
+  border-left: 2px solid color-mix(in srgb, var(--warning) 58%, var(--border));
+  background: color-mix(in srgb, var(--surface-raised) 55%, transparent);
+}
+
+.surface-analysis-progress__issues > li > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.surface-analysis-progress__issues > li > strong {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  text-align: right;
+}
+
+.surface-analysis-progress__issues > li > small {
+  grid-column: 1 / -1;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.35;
+}
+
 .surface-analysis-progress__task-icon {
   display: grid;
   color: var(--cv-blue);
@@ -4054,7 +4093,6 @@ button {
 
 .objective-comparison-footnote { font-size: 10px; }
 
-.drawn-elements-heading-actions { flex-wrap: wrap; }
 .drawn-elements-select {
   display: inline-flex;
   min-height: 30px;
@@ -4153,8 +4191,6 @@ button {
   .objective-comparison-config__body .comparison-control-section + .comparison-control-section { border-top: 1px solid var(--border); border-left: 0; }
   .objective-matrix-heading { align-items: flex-start; flex-direction: column; }
   .objective-matrix-actions { flex-wrap: wrap; }
-  .drawn-elements-heading { align-items: flex-start; }
-  .drawn-elements-heading-actions { justify-content: flex-end; }
   .drawn-elements-action-footer { align-items: stretch; }
   .drawn-elements-action-footer > span { width: 100%; }
   .project-switch-context { grid-template-columns: minmax(0, 1fr); }
@@ -4197,7 +4233,6 @@ button {
 .objective-matrix-quality,
 .objective-comparison-footnote { font-size: 11px; }
 
-.drawn-elements-heading-actions { flex-wrap: wrap; }
 .drawn-elements-select { display: inline-flex; min-height: 30px; align-items: center; gap: 5px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font: inherit; font-size: 11px; cursor: pointer; }
 .drawn-elements-select.is-active { border-color: var(--cv-blue); background: var(--accent-soft); }
 .drawn-elements-action-selection { display: grid; gap: 8px; margin: 0 0 9px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-soft); }
@@ -4252,8 +4287,6 @@ button {
   .objective-comparison-config__body .comparison-control-section + .comparison-control-section { border-top: 1px solid var(--border); border-left: 0; }
   .objective-matrix-heading { align-items: flex-start; flex-direction: column; }
   .objective-matrix-actions { flex-wrap: wrap; }
-  .drawn-elements-heading { align-items: flex-start; }
-  .drawn-elements-heading-actions { justify-content: flex-end; }
   .drawn-elements-action-footer { align-items: stretch; }
   .drawn-elements-action-footer > span { width: 100%; }
   .project-switch-context { grid-template-columns: minmax(0, 1fr); }
@@ -4270,11 +4303,19 @@ button {
 }
 
 .drawn-elements-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
+  min-width: 0;
   gap: 8px;
   margin: 0 2px 9px;
+}
+
+.drawn-elements-heading-actions {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px;
 }
 
 .drawn-elements-count {
@@ -5611,9 +5652,24 @@ button {
 }
 
 .terrain-3d-canvas .maplibregl-ctrl-attrib {
-  max-width: min(70vw, 510px);
+  max-width: min(360px, calc(100vw - 120px));
+  margin-right: 70px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised) !important;
+  color: var(--text) !important;
+  box-shadow: 0 1px 4px rgb(5 41 76 / 12%);
   font-family: "Inter Variable", Inter, sans-serif;
   font-size: 9px;
+  line-height: 1.4;
+}
+
+.terrain-3d-canvas .maplibregl-ctrl-attrib a {
+  color: var(--cv-blue);
+}
+
+.app-shell[data-theme="dark"] .terrain-3d-canvas .maplibregl-ctrl-attrib a {
+  color: #83d7d3;
 }
 
 .terrain-3d-canvas .maplibregl-ctrl-scale {
@@ -6281,10 +6337,11 @@ button {
 }
 
 .ol-attribution {
-  right: 10px !important;
+  right: 70px !important;
   bottom: 8px !important;
-  max-width: min(520px, calc(100% - 24px));
-  border: 1px solid rgb(220 228 235 / 90%) !important;
+  width: min(360px, calc(100% - 340px));
+  max-width: none;
+  border: 1px solid var(--border) !important;
   border-radius: 7px !important;
   background: var(--surface-raised) !important;
   color: var(--text) !important;
@@ -6339,11 +6396,30 @@ button {
     padding-right: 0;
     padding-left: 0;
   }
+
+  .ol-attribution {
+    right: 70px !important;
+    width: min(280px, calc(100% - 340px));
+  }
+
+  .terrain-3d-canvas .maplibregl-ctrl-attrib {
+    max-width: min(280px, calc(100vw - 120px));
+    margin-right: 70px;
+    transform: translateX(-64px);
+  }
 }
 
 @media (max-width: 720px) {
   .ol-attribution {
+    right: 8px !important;
     bottom: 52px !important;
+    width: min(360px, calc(100% - 24px));
+  }
+
+  .terrain-3d-canvas .maplibregl-ctrl-attrib {
+    max-width: min(340px, calc(100vw - 24px));
+    margin-right: 0;
+    transform: none;
   }
 
   .app-shell {

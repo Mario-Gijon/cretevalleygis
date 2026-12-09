@@ -25,7 +25,7 @@ function phaseLabel(phase: SurfaceAnalysisTaskPhase): string {
     case "calculating": return "Calculando";
     case "saving": return "Guardando";
     case "saved": return "Guardado";
-    case "temporary": return "Disponible temporalmente";
+    case "temporary": return "Temporal";
     case "partial": return "Cobertura parcial";
     case "no-data": return "Sin datos";
     case "unavailable": return "No disponible";
@@ -34,14 +34,33 @@ function phaseLabel(phase: SurfaceAnalysisTaskPhase): string {
   }
 }
 
+function taskMessageLabel(message: string): string {
+  switch (message) {
+    case "Guardado · cobertura parcial.":
+    case "Guardado · sin datos válidos.":
+    case "Snapshot guardado · cobertura parcial.":
+    case "Snapshot guardado · sin datos.":
+      return "Resultado guardado.";
+    case "Cobertura parcial · resultado temporal.":
+    case "Sin datos válidos · resultado temporal.":
+    case "Sin datos · resultado temporal.":
+    case "Disponible temporalmente · no se guardó.":
+      return "Resultado temporal.";
+    case "Snapshot guardado para esta revisión.":
+      return "Resultado guardado para esta revisión.";
+    default:
+      return message;
+  }
+}
+
 function runLabel(phase: SurfaceAnalysisProgress["phase"], tasks: SurfaceAnalysisProgress["tasks"]): string {
   switch (phase) {
     case "running": return "Análisis en curso";
     case "stopping": return "Deteniendo tras la tarea actual";
     case "completed": return tasks.length > 0 && tasks.every((task) => task.phase === "temporary")
-      ? "Resultado temporal listo"
-      : "Superficie analizada";
-    case "completed-with-issues": return "Análisis con incidencias";
+      ? "Análisis temporal completado"
+      : "Análisis completado";
+    case "completed-with-issues": return "Análisis completado";
     case "cancelled": return "Secuencia detenida";
   }
 }
@@ -53,16 +72,16 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
     && state.geometryRevision === geometryRevision);
   const currentState = currentRun ? state : null;
   const retryable = Boolean(currentState?.tasks.some((task) => task.phase === "error"));
-  const hasIssues = Boolean(currentState?.tasks.some((task) => task.phase === "partial" || task.phase === "no-data"
-    || task.phase === "unavailable" || task.phase === "error"));
+  const issueTasks = currentState?.tasks.filter((task) => task.phase === "partial" || task.phase === "no-data"
+    || task.phase === "unavailable" || task.phase === "error") ?? [];
   const activeTask = currentState?.tasks.find((task) => task.id === currentState.currentTaskId);
 
   useEffect(() => {
     if (active) setDetailsOpen(true);
     else if (currentState && (currentState.phase === "completed" || currentState.phase === "completed-with-issues" || currentState.phase === "cancelled")) {
-      setDetailsOpen(hasIssues);
+      setDetailsOpen(false);
     }
-  }, [active, currentState?.phase, hasIssues]);
+  }, [active, currentState?.phase]);
 
   return (
     <section className="surface-analysis-action" aria-label="Análisis completo de la superficie">
@@ -112,6 +131,17 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
           {currentState.totalTasks > 0 && <progress value={currentState.completedTasks} max={currentState.totalTasks} aria-label="Tareas completadas" />}
           {activeTask && currentState.phase !== "stopping" && <p className="surface-analysis-progress__current">{activeTask.label} · {phaseLabel(activeTask.phase)}</p>}
           {currentState.message && <p className="surface-analysis-progress__message">{currentState.message}</p>}
+          {!active && issueTasks.length > 0 && (
+            <ul className="surface-analysis-progress__issues" aria-label="Incidencias del análisis">
+              {issueTasks.map((task) => (
+                <li key={task.id} data-phase={task.phase}>
+                  <span>{task.label}</span>
+                  <strong>{phaseLabel(task.phase)}</strong>
+                  {task.message && <small>{taskMessageLabel(task.message)}</small>}
+                </li>
+              ))}
+            </ul>
+          )}
           <details className="surface-analysis-progress__details" open={detailsOpen} onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
             <summary><span>{detailsOpen ? "Ocultar tareas" : "Ver tareas"}</span><ChevronDown size={13} aria-hidden="true" /></summary>
             <ul className="surface-analysis-progress__tasks">
@@ -124,7 +154,7 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
                   <span className="surface-analysis-progress__task-phase">
                     {phaseLabel(task.phase)}{task.reused && <small> · Reutilizado</small>}
                   </span>
-                  {task.message && <small>{task.message}</small>}
+                  {task.message && task.phase !== "saved" && <small>{taskMessageLabel(task.message)}</small>}
                 </li>
               ))}
             </ul>

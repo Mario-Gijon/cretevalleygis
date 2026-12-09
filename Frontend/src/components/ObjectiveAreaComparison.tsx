@@ -993,22 +993,23 @@ export function ObjectiveAreaComparison({
             disabled={actionState === "saving"} onClick={() => setMode("persistent")}>
             <Database size={14} aria-hidden="true" /> Persistente
           </button>
-          <span>{mode === "temporary" ? "Cálculo local · no se guarda" : "Cálculo backend · proyecto PostgreSQL"}</span>
+          <span>{mode === "temporary" ? "Cálculo temporal · no se guarda" : "Resultados del proyecto"}</span>
         </div>
 
         {mode === "temporary" ? (
-          <div className="comparison-mode-note" role="status">La matriz temporal es orientativa y usa el catálogo local. No equivale a una comparación verificada ni escribe en PostgreSQL.</div>
+          <div className="comparison-mode-note" role="status">La matriz temporal es orientativa y no modifica el proyecto ni equivale a una comparación verificada.</div>
         ) : (
-          <div className="comparison-mode-note comparison-mode-note--server" role="status">
-            {catalogLoading ? "Consultando catálogo de criterios…" : catalogError
-              ? `El catálogo backend no está disponible. El modo temporal sigue funcionando. ${catalogError}`
-              : `Catálogo backend ${catalog?.catalog_version ?? ""} · ${catalog?.criteria.length ?? 0} criterios disponibles.`}
-            {savedState === "loading" && <span> Recuperando el borrador guardado…</span>}
-            {savedState === "none" && projectId && <span> Este proyecto todavía no tiene comparación guardada.</span>}
-            {savedState === "error" && savedError && <span> No se pudo recuperar: {savedError}</span>}
-            {saved && savedFreshnessCheck === "unknown" && <span> La vigencia del borrador no se ha podido comprobar.</span>}
-            {!projectId && <span> Selecciona un proyecto persistente para guardar una matriz.</span>}
-          </div>
+          (catalogLoading || catalogError || savedState === "loading" || savedState === "none" || savedState === "error" || (saved && savedFreshnessCheck === "unknown") || !projectId) && (
+            <div className="comparison-mode-note comparison-mode-note--server" role={catalogError || savedState === "error" ? "alert" : "status"}>
+              {catalogLoading && <span>Consultando criterios disponibles…</span>}
+              {catalogError && <span>El catálogo de criterios no está disponible. El modo temporal sigue funcionando. {catalogError}</span>}
+              {savedState === "loading" && <span>Recuperando la comparación guardada…</span>}
+              {savedState === "none" && projectId && <span>Este proyecto todavía no tiene una comparación guardada.</span>}
+              {savedState === "error" && savedError && <span>No se pudo recuperar: {savedError}</span>}
+              {saved && savedFreshnessCheck === "unknown" && <span>No se ha podido comprobar la vigencia de la comparación guardada.</span>}
+              {!projectId && <span>Selecciona un proyecto para guardar una matriz.</span>}
+            </div>
+          )
         )}
 
         <div className="objective-comparison-content">
@@ -1201,7 +1202,7 @@ export function ObjectiveAreaComparison({
                     {dssImportMode && <Button variant="primary" size="small" disabled={publicationBusy || (!selectedPublication && !canPublish)} title={selectedPublication ? "Importar la publicación inmutable seleccionada" : canPublish ? "Publicar una instantánea inmutable e importarla en el DSS" : "Guarda y confirma la comparación actual antes de importarla"} onClick={() => { void importToDss(); }}>
                       {publicationBusy ? <LoaderCircle size={13} className="spinner" aria-hidden="true" /> : <Download size={13} aria-hidden="true" />} Importar al DSS
                     </Button>}
-                    {!dssImportMode && saved && <Button variant="outline" size="small" disabled={!canPublish} title={canPublish ? "Crear una instantánea inmutable" : "Guarda y confirma la comparación seleccionada antes de publicarla"} onClick={() => { void publishSavedComparison(); }}>
+                    {!dssImportMode && saved && <Button variant="outline" size="small" disabled={!canPublish} title={canPublish ? "Crear una publicación inmutable" : "Guarda y confirma la comparación seleccionada antes de publicarla"} onClick={() => { void publishSavedComparison(); }}>
                       {publicationBusy ? <LoaderCircle size={13} className="spinner" aria-hidden="true" /> : <FilePlus2 size={13} aria-hidden="true" />} Publicar
                     </Button>}
                     {projectId && <Button variant="ghost" size="small" disabled={publicationsState === "loading"} onClick={() => { setShowPublications((current) => !current); setPublicationRefreshVersion((value) => value + 1); }}>
@@ -1219,17 +1220,17 @@ export function ObjectiveAreaComparison({
             <div className="objective-comparison-statusbar" aria-live="polite">
               {mode === "temporary" ? <span className="comparison-state-pill"><Cloud size={12} /> Comparación temporal orientativa</span>
                 : displayedServerKind === "preview" ? <span className={`comparison-state-pill${previewMatchesSelection ? "" : " comparison-state-pill--stale"}`}><Check size={12} /> {previewMatchesSelection ? "Previsualizada por servidor · no guardada" : "Previsualización desactualizada"}</span>
-                  : saved ? <span className={`comparison-state-pill${serverMatrixIsCurrent ? "" : " comparison-state-pill--stale"}`}><Database size={12} /> Guardada · {savedFreshnessCheck === "checking" ? "comprobando vigencia" : savedFreshnessCheck === "unknown" ? "vigencia sin comprobar" : `vigencia ${saved.validity.state}`}</span>
+                  : saved ? <span className={`comparison-state-pill${serverMatrixIsCurrent ? "" : " comparison-state-pill--stale"}`}><Database size={12} /> Guardada · {savedFreshnessCheck === "checking" ? "comprobando vigencia" : savedFreshnessCheck === "unknown" ? "vigencia sin comprobar" : saved.validity.state === "current" ? "vigente" : saved.validity.state === "pending" ? "pendiente" : saved.validity.state === "invalidated" ? "desactualizada" : "incompatible"}</span>
                     : <span className="comparison-state-pill"><Database size={12} /> Sin matriz guardada</span>}
               {mode === "persistent" && persistedDirty && <span className="comparison-state-pill comparison-state-pill--stale">Cambios pendientes</span>}
               {matrixExceedsTechnicalLimit && <span className="comparison-state-pill comparison-state-pill--stale">La matriz supera el límite técnico de {OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS.toLocaleString("es-ES")} celdas</span>}
               {saved && savedFreshnessCheck === "unknown" && <span>La vigencia no se ha podido comprobar; los valores guardados son históricos.</span>}
-              {actionState === "saving" && <span><LoaderCircle size={12} className="spinner" /> Guardando en PostgreSQL…</span>}
+              {actionState === "saving" && <span><LoaderCircle size={12} className="spinner" /> Guardando comparación…</span>}
               {actionMessage && <span role="status">{actionMessage}</span>}
               {actionError && <span className="comparison-inline-error" role="alert">{actionError}</span>}
               {publicationMessage && <span role="status">{publicationMessage}</span>}
               {publicationError && <span className="comparison-inline-error" role="alert">{publicationError}</span>}
-              {needsTerrainAnalysis && <span>{selectedAreas.length} áreas · {reusableCount} análisis reutilizables · {trackedCount} en curso · {pendingCount} pendientes</span>}
+              {needsTerrainAnalysis && <span>{selectedAreas.length} áreas · {reusableCount} análisis disponibles · {trackedCount} en curso · {pendingCount} pendientes</span>}
             </div>
 
             {remoteConflict && (
@@ -1258,7 +1259,7 @@ export function ObjectiveAreaComparison({
               <section className={`comparison-batch-status comparison-batch-status--${batchState.phase}`} role="status" aria-live="polite">
                 <div className="comparison-batch-status__heading">
                   <strong>{batchState.message}</strong>
-                  {(batchState.phase === "running" || batchState.phase === "stopping") && <span>{batchState.finishedCount} de {batchState.totalWorkCount} análisis terminados · {batchState.reusableCount} reutilizables</span>}
+                  {(batchState.phase === "running" || batchState.phase === "stopping") && <span>{batchState.finishedCount} de {batchState.totalWorkCount} análisis terminados · {batchState.reusableCount} análisis disponibles</span>}
                 </div>
                 {batchState.currentAreaName && <p><LoaderCircle size={13} className="spinner" aria-hidden="true" /> {batchState.currentAreaName} · {analysisStageLabel(batchState.currentStage)}</p>}
                 {batchState.errors.length > 0 && <ul>{batchState.errors.map((error) => <li key={error.areaId}><strong>{error.areaName}:</strong> {error.message}</li>)}</ul>}

@@ -1364,18 +1364,18 @@ export default function App() {
 
     const terrainStatus = (analysis: AreaAnalysisState, saved: boolean) => {
       const dataStatus = analysis.result?.data_status;
-      if (dataStatus === "no_valid_data") return { outcome: "no-data" as const, message: saved ? "Guardado · sin datos válidos." : "Sin datos válidos · resultado temporal." };
-      if (dataStatus === "partial_data") return { outcome: "partial" as const, message: saved ? "Guardado · cobertura parcial." : "Cobertura parcial · resultado temporal." };
+      if (dataStatus === "no_valid_data") return { outcome: "no-data" as const, message: saved ? "Resultado guardado." : "Resultado temporal." };
+      if (dataStatus === "partial_data") return { outcome: "partial" as const, message: saved ? "Resultado guardado." : "Resultado temporal." };
       return saved
         ? { outcome: "saved" as const, message: "Resultado guardado para esta revisión." }
-        : { outcome: "temporary" as const, message: "Disponible temporalmente · no se guardó." };
+        : { outcome: "temporary" as const, message: "Resultado temporal." };
     };
     const solarStatus = (result: SolarZonalStatistics, saved: boolean) => {
-      if (result.status === "no_data") return { outcome: "no-data" as const, message: saved ? "Snapshot guardado · sin datos." : "Sin datos · resultado temporal." };
-      if (result.status === "partial_data") return { outcome: "partial" as const, message: saved ? "Snapshot guardado · cobertura parcial." : "Cobertura parcial · resultado temporal." };
+      if (result.status === "no_data") return { outcome: "no-data" as const, message: saved ? "Resultado guardado." : "Resultado temporal." };
+      if (result.status === "partial_data") return { outcome: "partial" as const, message: saved ? "Resultado guardado." : "Resultado temporal." };
       return saved
-        ? { outcome: "saved" as const, message: "Snapshot guardado para esta revisión." }
-        : { outcome: "temporary" as const, message: "Disponible temporalmente · no se guardó." };
+        ? { outcome: "saved" as const, message: "Resultado guardado para esta revisión." }
+        : { outcome: "temporary" as const, message: "Resultado temporal." };
     };
     const terrainReusable = (analysis: AreaAnalysisState | undefined): analysis is AreaAnalysisState & { result: NonNullable<AreaAnalysisState["result"]> } => (
       Boolean(analysis?.state === "completed"
@@ -1627,7 +1627,7 @@ export default function App() {
                 return { outcome: "error" as const, message: "Otro guardado solar sigue en curso." };
               }
             }
-            setPhase("saving", "Verificando y guardando el snapshot…");
+            setPhase("saving", "Confirmando el guardado…");
             await solarPersistence.controller.save(
               solarIdentity,
               product.id,
@@ -1643,7 +1643,7 @@ export default function App() {
             if (saveState.status === "error" || saveState.status === "uncertain" || saveState.status === "conflict") {
               return { outcome: "error" as const, message: saveState.message || "El resultado está calculado, pero no se pudo guardar." };
             }
-            return { outcome: "error" as const, message: "El servidor no confirmó el snapshot. El resultado calculado sigue disponible." };
+            return { outcome: "error" as const, message: "El servidor no confirmó el guardado. El resultado calculado sigue disponible." };
           }
           if (persistentSolarEligible) {
             return { outcome: "error" as const, message: "El resultado no incluye una huella de ejecución válida y no puede confirmarse en la revisión guardada." };

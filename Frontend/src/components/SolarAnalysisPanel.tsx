@@ -295,12 +295,12 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
     ? item.is_latest_for_revision_and_product ? `Revisión actual ${item.geometry_revision} · último` : `Revisión actual ${item.geometry_revision} · anterior del producto`
     : `Revisión ${item.geometry_revision} · actual ${item.current_geometry_revision}`;
   const sourceAvailabilityLabel = (availability: string) => {
-    if (availability === "installed_verified") return "El producto está disponible y verificado; su identidad actual no se ha comparado con este snapshot.";
-    if (availability === "not_installed" || availability === "no_longer_in_catalog") return "El producto no está instalado o ya no figura en el catálogo. El análisis guardado sigue consultable.";
-    return "La disponibilidad actual del producto no se ha podido verificar. El snapshot guardado sigue consultable.";
+    if (availability === "installed_verified") return "La fuente está disponible; el resultado conserva la versión utilizada al calcularse.";
+    if (availability === "not_installed" || availability === "no_longer_in_catalog") return "La fuente ya no está disponible en el catálogo; el resultado guardado se puede consultar.";
+    return "No se pudo verificar la fuente actual; el resultado guardado se puede consultar.";
   };
   const resultBadge = historical
-    ? "Snapshot histórico"
+    ? "Resultado histórico"
     : state.status === "completed"
       ? persistenceState?.save.status === "saved" && savedForProduct?.execution_fingerprint === state.executionFingerprint ? "Guardado" : "Resultado temporal"
       : (state.status === "error" || state.status === "cancelled") && state.previousResult ? "Resultado anterior conservado"
@@ -403,23 +403,22 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
           </Button>
           {persistenceState?.save.status === "uncertain" && <p className="area-analysis-message" role="status">{persistenceState.save.message} Comprueba el historial antes de reintentar.</p>}
           {(persistenceState?.save.status === "error" || persistenceState?.save.status === "conflict") && <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>{persistenceState.save.message}</span></div>}
-          {persistenceState?.save.status === "saved" && savedForProduct?.execution_fingerprint === state.executionFingerprint && <p className="area-analysis-message" role="status">Snapshot confirmado por el servidor ({persistenceState.save.httpStatus === 201 ? "nuevo" : "ya existente"}).</p>}
         </div>
       )}
-      {savedForProduct && !historical && <p className="analysis-persistence-badge"><Check size={13} aria-hidden="true" /> Snapshot guardado para la revisión {savedForProduct.geometry_revision}. {sourceAvailabilityLabel(savedForProduct.source_availability)}</p>}
+      {savedForProduct && !historical && <p className="analysis-persistence-badge"><Check size={13} aria-hidden="true" /> Guardado · revisión {savedForProduct.geometry_revision}. {sourceAvailabilityLabel(savedForProduct.source_availability)}</p>}
 
       {historical && (
         <div className="analysis-notice analysis-notice--warning" role="status">
           <Clock3 size={15} aria-hidden="true" />
           <span>{historical.is_current_revision
             ? historical.is_latest_for_revision_and_product
-              ? `Snapshot de la revisión actual ${historical.geometry_revision}. Consultarlo no cambia la geometría ni el análisis guardado actual.`
+              ? `Resultado de la revisión actual ${historical.geometry_revision}. Consultarlo no cambia la geometría ni el análisis guardado actual.`
               : `Este análisis es anterior para la revisión ${historical.geometry_revision}; hay un resultado posterior para el mismo producto.`
             : `Este análisis pertenece a la revisión ${historical.geometry_revision} de «${historical.geometry_name}». La revisión actual es la ${historical.current_geometry_revision}.`}</span>
         </div>
       )}
       {historical && <p className="area-analysis-message">{sourceAvailabilityLabel(historical.source_availability)} Fecha de cálculo: {new Date(historical.calculated_at).toLocaleString("es-ES")} · algoritmo {historical.algorithm_version}.</p>}
-      {persistenceState?.selectedHistoryId && persistenceState.historicalDetail.status === "error" && <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>{persistenceState.historicalDetail.message} El snapshot se conserva en el servidor.</span></div>}
+      {persistenceState?.selectedHistoryId && persistenceState.historicalDetail.status === "error" && <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>{persistenceState.historicalDetail.message} El resultado se conserva en el servidor.</span></div>}
       {persistenceState?.selectedHistoryId && <Button variant="ghost" size="small" onClick={() => identity && persistence.controller.returnToCurrent(identity)}>Volver a la revisión actual</Button>}
       {displayResult && <SolarResults result={displayResult} />}
 
@@ -433,7 +432,7 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
           </div>
           {historyState.status === "loading" && <p className="area-analysis-message" role="status">Consultando historial…</p>}
           {historyState.status === "error" && <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>{historyState.message}</span><Button variant="ghost" size="small" onClick={() => loadHistory(historyPage?.offset ?? 0)}>Reintentar</Button></div>}
-          {historyPage && historyPage.items.length === 0 && historyState.status === "loaded" && <p className="area-analysis-message" role="status">No hay snapshots para este filtro.</p>}
+          {historyPage && historyPage.items.length === 0 && historyState.status === "loaded" && <p className="area-analysis-message" role="status">No hay resultados guardados para este filtro.</p>}
           {historyPage && historyPage.items.length > 0 && <ul className="solar-analysis-history__list">
             {historyPage.items.map((item) => <li key={item.id}>
               <button type="button" className="solar-analysis-history__item" aria-current={persistenceState?.selectedHistoryId === item.id ? "true" : undefined} onClick={() => {
@@ -451,7 +450,6 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
             <Button variant="ghost" size="small" disabled={historyPage.offset === 0 || historyState.status === "loading"} onClick={() => loadHistory(Math.max(0, historyPage.offset - historyPage.limit))}>Anterior</Button>
             <Button variant="ghost" size="small" disabled={!historyPage.has_more || historyState.status === "loading" || historyPage.next_offset === null} onClick={() => historyPage.next_offset !== null && loadHistory(historyPage.next_offset)}>Siguiente</Button>
           </div>}
-          {historyPage?.items.length && historical && <p className="area-analysis-message">Snapshot guardado y consultable · fuente actual: {historical.source_availability}.</p>}
         </details>
       )}
     </section>
