@@ -54,9 +54,14 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
   useEffect(() => {
     const availableIds = new Set(elements.map((element) => element.id));
     setActionSelectedIds((current) => current.filter((id) => availableIds.has(id)));
+    if (elements.length === 0) {
+      setActionSelectionOpen(false);
+      setActionSelectionQuery("");
+    }
   }, [elements]);
 
   useEffect(() => {
+    setActionSelectionOpen(false);
     setActionSelectedIds([]);
     setActionSelectionQuery("");
   }, [activeProjectId]);
@@ -67,18 +72,20 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
         <div>
           <h2 className="eyebrow" id="drawn-elements-title">ÁREAS Y ELEMENTOS</h2>
         </div>
-        <div className="drawn-elements-heading-actions">
-          {polygonCount >= 2 && (
-            <button type="button" className="drawn-elements-compare" onClick={() => onCompare()}>
-              <Scale size={14} aria-hidden="true" /> Comparar áreas
+        {elements.length > 0 && (
+          <div className="drawn-elements-heading-actions">
+            {polygonCount >= 2 && (
+              <button type="button" className="drawn-elements-compare" onClick={() => onCompare()}>
+                <Scale size={14} aria-hidden="true" /> Comparar áreas
+              </button>
+            )}
+            <button type="button" className={`drawn-elements-select${actionSelectionOpen ? " is-active" : ""}`} aria-pressed={actionSelectionOpen}
+              onClick={() => setActionSelectionOpen((current) => !current)}>
+              <ListChecks size={14} aria-hidden="true" /> {actionSelectionOpen ? "Cerrar selección" : "Seleccionar"}
             </button>
-          )}
-          <button type="button" className={`drawn-elements-select${actionSelectionOpen ? " is-active" : ""}`} aria-pressed={actionSelectionOpen}
-            onClick={() => setActionSelectionOpen((current) => !current)}>
-            <ListChecks size={14} aria-hidden="true" /> {actionSelectionOpen ? "Cerrar selección" : "Seleccionar"}
-          </button>
-          <span className="drawn-elements-count" aria-label={`${elements.length} elementos`}>{elements.length}</span>
-        </div>
+            <span className="drawn-elements-count" aria-label={`${elements.length} elementos`}>{elements.length}</span>
+          </div>
+        )}
       </div>
       {actionSelectionOpen && (
         <div className="drawn-elements-action-selection" aria-label="Selección para comparar u operar">
