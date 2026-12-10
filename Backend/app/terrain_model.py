@@ -135,6 +135,7 @@ def _open_derivative(
     reference: gdal.Dataset,
     reference_crs: osr.SpatialReference,
     expected_source_hash: str,
+    expected_style_version: str,
 ) -> tuple[gdal.Dataset, float | None, str]:
     """Open and validate one numeric Horn derivative against the DEM grid."""
     if path is None or not Path(path).is_file():
@@ -183,8 +184,7 @@ def _open_derivative(
             or dataset.GetMetadataItem("DERIVATIVE") != expected_product
             or dataset.GetMetadataItem("ALGORITHM") != "Horn"
             or dataset.GetMetadataItem("SOURCE_ELEVATION_SHA256") != expected_source_hash
-            or not style_version.startswith("horn-terrain-derivatives-")
-            or not style_version.removeprefix("horn-terrain-derivatives-").isdigit()
+            or style_version != expected_style_version
             or dataset.GetMetadataItem("HORIZONTAL_CRS") != _crs_label(reference_crs)
             or dataset.GetMetadataItem("HORIZONTAL_UNITS") != "m"
             or dataset.GetMetadataItem("VERTICAL_UNITS") != "m"
@@ -510,6 +510,7 @@ def extract_terrain_model(
             dataset,
             spatial_ref,
             str(derivative_source_elevation_sha256),
+            str(derivative_style_version),
         )
         aspect_dataset, aspect_nodata, aspect_data_version = _open_derivative(
             aspect_raster,
@@ -517,6 +518,7 @@ def extract_terrain_model(
             dataset,
             spatial_ref,
             str(derivative_source_elevation_sha256),
+            str(derivative_style_version),
         )
         if slope_data_version != aspect_data_version:
             raise TerrainModelError("incompatible_derivative_provenance", "Slope and aspect raster revisions do not match.", 409)

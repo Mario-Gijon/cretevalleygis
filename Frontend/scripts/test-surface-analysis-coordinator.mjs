@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { SurfaceAnalysisCoordinator } from "../src/lib/surface-analysis-coordinator.ts";
+import { SurfaceAnalysisCoordinator, surfaceAnalysisRunLabel } from "../src/lib/surface-analysis-coordinator.ts";
 
 const planBase = {
   surfaceId: "surface-qa",
@@ -37,6 +37,8 @@ assert.deepEqual(sequence, ["terrain", "era5-horizontal", "era5-optimal", "sarah
   "topography and all catalog products run sequentially");
 assert.equal(sequenceCoordinator.getSnapshot().phase, "completed-with-issues",
   "partial and no-data results are reported as incidents instead of full success");
+assert.equal(surfaceAnalysisRunLabel(sequenceCoordinator.getSnapshot().phase, sequenceCoordinator.getSnapshot().tasks),
+  "Análisis con incidencias", "a sequence with failed or partial tasks is not labelled as completed successfully");
 assert.equal(sequenceCoordinator.getSnapshot().completedTasks, 5);
 assert.equal(sequenceCoordinator.getSnapshot().tasks[3].phase, "partial");
 assert.equal(sequenceCoordinator.getSnapshot().tasks[4].phase, "no-data");

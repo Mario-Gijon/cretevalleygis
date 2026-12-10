@@ -43,10 +43,12 @@ from terrain_request import (
     MAX_RASTER_PIXELS,
     MAX_TILES_PER_RUN,
     PROCESSING_RESOLUTION_M,
+    LEGACY_TERRAIN_PREPARATION_VERSION,
+    TERRAIN_PREPARATION_VERSION,
     selected_tiles,
     validate_bbox_values,
 )
-from terrain_derivative_config import DERIVATIVE_STYLE_VERSION
+from terrain_derivative_config import DERIVATIVE_STYLE_VERSION, LEGACY_DERIVATIVE_STYLE_VERSION
 from terrain_style_config import REGIONAL_ELEVATION_STYLE_VERSION, regional_elevation_style
 from app.zonal_statistics import SCHEMA_VERSION as ZONAL_STATISTICS_SCHEMA_VERSION
 from app.zonal_statistics import calculate_zonal_terrain_statistics, geometry_bbox_wgs84
@@ -83,7 +85,16 @@ STYLE_REFRESH_SCRIPT_PATH = Path(os.environ.get(
 ))
 WMS_URL = os.environ.get("PUBLIC_QGIS_WMS_URL", "http://localhost:8085/ogc/world")
 ANALYSIS_ROOT = Path(os.environ.get("TERRAIN_ANALYSIS_ROOT", str(REGION_ROOT.parent / "analyses")))
-ANALYSIS_SCHEMA_VERSION = f"terrain-zonal-{ZONAL_STATISTICS_SCHEMA_VERSION}-{DERIVATIVE_STYLE_VERSION}"
+LEGACY_ANALYSIS_SCHEMA_VERSION = (
+    f"terrain-zonal-{ZONAL_STATISTICS_SCHEMA_VERSION}-{LEGACY_DERIVATIVE_STYLE_VERSION}"
+)
+ANALYSIS_SCHEMA_VERSION = (
+    f"terrain-zonal-{ZONAL_STATISTICS_SCHEMA_VERSION}-{DERIVATIVE_STYLE_VERSION}-{TERRAIN_PREPARATION_VERSION}"
+)
+SUPPORTED_ANALYSIS_SCHEMA_VERSIONS = {
+    LEGACY_ANALYSIS_SCHEMA_VERSION: LEGACY_TERRAIN_PREPARATION_VERSION,
+    ANALYSIS_SCHEMA_VERSION: TERRAIN_PREPARATION_VERSION,
+}
 COPERNICUS_SOURCE = "Copernicus DEM GLO-30 Public"
 ANALYSIS_ID_PATTERN = re.compile(r"^[0-9a-f]{16}$")
 ANALYSIS_STATUS_LABELS = {
@@ -480,6 +491,7 @@ class TerrainAnalysisJob:
     area_name: str
     geometry: dict[str, Any]
     bbox_wgs84: tuple[float, float, float, float]
+    processing_version: str = TERRAIN_PREPARATION_VERSION
     status: str = "queued"
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     started_at: str | None = None
@@ -674,6 +686,17 @@ def request_id_for(area_name: str, bbox_wgs84: tuple[float, float, float, float]
     canonical = {
         "area_name": area_name.casefold(),
         "bbox_wgs84": [round(value, 8) for value in bbox_wgs84],
+        "processing_version": TERRAIN_PREPARATION_VERSION,
+    }
+    payload = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
+
+
+def legacy_request_id_for(area_name: str, bbox_wgs84: tuple[float, float, float, float]) -> str:
+    """Recreate the pre-buffer cache key only to load immutable history."""
+    canonical = {
+        "area_name": area_name.casefold(),
+        "bbox_wgs84": [round(value, 8) for value in bbox_wgs84],
     }
     payload = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
@@ -811,6 +834,10 @@ def make_cartography_reference(project_path: Path, script_result: dict[str, Any]
             "horizontal_crs": script_result["crs"],
             "vertical_datum": script_result["vertical_datum"],
             "nodata": script_result["nodata"],
+            "processing_version": script_result["processing_version"],
+            "processing_halo_m": script_result["processing_halo_m"],
+            "processing_bounds_projected": script_result["processing_bounds_projected"],
+            "processing_grid_dimensions": script_result["processing_grid_dimensions"],
         },
         "storage": {
             "project_file": project,
@@ -828,6 +855,10 @@ def make_cartography_reference(project_path: Path, script_result: dict[str, Any]
             },
         },
         "preparation": {
+            "processing_version": script_result["processing_version"],
+            "processing_halo_m": script_result["processing_halo_m"],
+            "processing_bounds_projected": script_result["processing_bounds_projected"],
+            "processing_grid_dimensions": script_result["processing_grid_dimensions"],
             "source_tile_count": script_result["source_tile_count"],
             "source_downloaded_bytes": script_result["source_downloaded_bytes"],
             "reused": reused,
@@ -915,6 +946,21 @@ def sync_internal_terrain_cache(job: TerrainJob) -> None:
     shared.derivatives_error = job.derivatives_error
 
 
+def terrain_preparation_version(result: Any) -> str:
+    if not isinstance(result, dict):
+        return LEGACY_TERRAIN_PREPARATION_VERSION
+    preparation = result.get("preparation")
+    coverage = result.get("coverage")
+    version = (
+        preparation.get("processing_version")
+        if isinstance(preparation, dict) else None
+    ) or (
+        coverage.get("processing_version")
+        if isinstance(coverage, dict) else None
+    )
+    return version if isinstance(version, str) else LEGACY_TERRAIN_PREPARATION_VERSION
+
+
 def load_persisted_job(job_id: str) -> TerrainJob | None:
     if not re.fullmatch(r"[0-9a-f]{16}", job_id):
         return None
@@ -929,7 +975,15 @@ def load_persisted_job(job_id: str) -> TerrainJob | None:
         coverage = result["coverage"]
         area_name = coverage["area_name"]
         bbox = validate_bbox_values(coverage["extent_wgs84"])
-        if saved.get("job_id") != job_id or request_id_for(area_name, bbox) != job_id:
+        processing_version = terrain_preparation_version(result)
+        expected_job_id = (
+            request_id_for(area_name, bbox)
+            if processing_version == TERRAIN_PREPARATION_VERSION
+            else legacy_request_id_for(area_name, bbox)
+            if processing_version == LEGACY_TERRAIN_PREPARATION_VERSION
+            else None
+        )
+        if saved.get("job_id") != job_id or expected_job_id != job_id:
             return None
         result.setdefault("preparation", {})["reused"] = True
         derivatives_status = "completed" if discard_broken_derivative_references(result) else "idle"
@@ -1006,6 +1060,8 @@ def execute_job(job: TerrainJob) -> None:
         if not result_line:
             raise RuntimeError("Terrain preparation finished without its result metadata.")
         script_result = json.loads(result_line)
+        if script_result.get("processing_version") != TERRAIN_PREPARATION_VERSION:
+            raise RuntimeError("Terrain preparation returned an unsupported processing version.")
         result = make_cartography_reference(project_path, script_result, reused=False)
         if not result_is_ready(result):
             raise RuntimeError("Terrain preparation did not produce its project and both rasters.")
@@ -1216,9 +1272,16 @@ class AnalysisProcessingError(Exception):
         self.public_message = message
 
 
-def analysis_id_for(area_name: str, geometry: dict[str, Any], access_scope: str | None = None, project_id: str | None = None) -> str:
+def analysis_id_for(
+    area_name: str,
+    geometry: dict[str, Any],
+    access_scope: str | None = None,
+    project_id: str | None = None,
+    *,
+    schema_version: str = ANALYSIS_SCHEMA_VERSION,
+) -> str:
     canonical_geometry = {"type": geometry["type"], "coordinates": geometry["coordinates"]}
-    content = {"area_name": area_name.casefold(), "geometry": canonical_geometry, "version": ANALYSIS_SCHEMA_VERSION}
+    content = {"area_name": area_name.casefold(), "geometry": canonical_geometry, "version": schema_version}
     if access_scope is not None:
         content.update({"access_scope": access_scope, "project_id": project_id})
     payload = json.dumps(
@@ -1281,11 +1344,16 @@ def _terrain_covers_bbox(job: TerrainJob, bbox: tuple[float, float, float, float
         return False
 
 
-def _terrain_source_compatible(job: TerrainJob) -> bool:
+def _terrain_source_compatible(
+    job: TerrainJob,
+    processing_version: str = TERRAIN_PREPARATION_VERSION,
+) -> bool:
     if not result_is_ready(job.result):
         return False
     try:
         coverage = job.result["coverage"]
+        if terrain_preparation_version(job.result) != processing_version:
+            return False
         if not math.isclose(float(coverage["resolution_m"]), PROCESSING_RESOLUTION_M, abs_tol=1e-6):
             return False
         dataset = gdal.Open(job.result["storage"]["elevation_raster"], gdal.GA_ReadOnly)
@@ -1301,6 +1369,11 @@ def _terrain_source_compatible(job: TerrainJob) -> bool:
             and band.DataType == gdal.GDT_Float32
             and band.GetUnitType() in ("m", "metre", "meter", "metres", "meters")
             and dataset.GetMetadataItem("COPERNICUS_SOURCE") == COPERNICUS_SOURCE
+            and (
+                dataset.GetMetadataItem("TERRAIN_PREPARATION_VERSION") == TERRAIN_PREPARATION_VERSION
+                if processing_version == TERRAIN_PREPARATION_VERSION
+                else dataset.GetMetadataItem("TERRAIN_PREPARATION_VERSION") in {None, processing_version}
+            )
             and math.isclose(abs(transform[1]), PROCESSING_RESOLUTION_M, abs_tol=1e-6)
             and math.isclose(abs(transform[5]), PROCESSING_RESOLUTION_M, abs_tol=1e-6)
         )
@@ -1308,14 +1381,24 @@ def _terrain_source_compatible(job: TerrainJob) -> bool:
         return False
 
 
-def _derivatives_compatible(job: TerrainJob) -> bool:
+def _derivatives_compatible(
+    job: TerrainJob,
+    processing_version: str = TERRAIN_PREPARATION_VERSION,
+) -> bool:
     if not derivatives_are_ready(job.result):
         return False
     try:
         metadata = job.result["derivatives"]
         coverage = job.result["coverage"]
+        expected_derivative_version = (
+            DERIVATIVE_STYLE_VERSION
+            if processing_version == TERRAIN_PREPARATION_VERSION
+            else LEGACY_DERIVATIVE_STYLE_VERSION
+        )
         return (
-            metadata.get("version") == DERIVATIVE_STYLE_VERSION
+            metadata.get("version") == expected_derivative_version
+            and metadata.get("preparation_version", LEGACY_TERRAIN_PREPARATION_VERSION) == processing_version
+            and terrain_preparation_version(job.result) == processing_version
             and metadata.get("source") == COPERNICUS_SOURCE
             and metadata.get("algorithm") == "Horn"
             and metadata.get("resolution_m") == PROCESSING_RESOLUTION_M
@@ -1333,10 +1416,11 @@ def terrain_compatible_for_analysis(
     bbox: tuple[float, float, float, float],
     *,
     require_derivatives: bool = False,
+    processing_version: str = TERRAIN_PREPARATION_VERSION,
 ) -> bool:
-    if not _terrain_covers_bbox(job, bbox) or not _terrain_source_compatible(job):
+    if not _terrain_covers_bbox(job, bbox) or not _terrain_source_compatible(job, processing_version):
         return False
-    return not require_derivatives or _derivatives_compatible(job)
+    return not require_derivatives or _derivatives_compatible(job, processing_version)
 
 
 def find_covering_terrain_job(bbox: tuple[float, float, float, float]) -> TerrainJob | None:
@@ -1351,7 +1435,11 @@ def find_covering_terrain_job(bbox: tuple[float, float, float, float]) -> Terrai
             if persisted is not None:
                 candidates[persisted.job_id] = persisted
 
-    matches = [candidate for candidate in candidates.values() if terrain_compatible_for_analysis(candidate, bbox)]
+    matches = [
+        candidate
+        for candidate in candidates.values()
+        if terrain_compatible_for_analysis(candidate, bbox, require_derivatives=True)
+    ]
     if not matches:
         return None
 
@@ -1471,6 +1559,7 @@ def analysis_execution_fingerprint(job: TerrainAnalysisJob) -> str:
         "geometry": job.geometry,
         "persistent_geometry_bindings": sorted(bindings, key=lambda item: (str(item.get("geometry_id")), int(item.get("geometry_revision") or 0))),
         "analysis_schema_version": ANALYSIS_SCHEMA_VERSION,
+        "terrain_preparation_version": terrain_preparation_version(terrain_result),
         "zonal_schema_version": ZONAL_STATISTICS_SCHEMA_VERSION,
         "source": job.source,
         "resolution_m": job.resolution_m,
@@ -1532,6 +1621,7 @@ def persist_analysis_job(job: TerrainAnalysisJob) -> None:
         payload = {
             "analysis_id": snapshot.analysis_id,
             "analysis_version": ANALYSIS_SCHEMA_VERSION,
+            "processing_version": snapshot.processing_version,
             "area_name": snapshot.area_name,
             "access_scope": snapshot.access_scope,
             "project_id": snapshot.project_id,
@@ -1583,15 +1673,22 @@ def load_persisted_analysis(analysis_id: str) -> TerrainAnalysisJob | None:
         saved = json.loads(path.read_text(encoding="utf-8"))
         area_name = saved["area_name"]
         geometry = saved["geometry"]
+        saved_schema_version = saved.get("analysis_version")
+        processing_version = SUPPORTED_ANALYSIS_SCHEMA_VERSIONS.get(saved_schema_version)
         if (
             saved.get("analysis_id") != analysis_id
-            or saved.get("analysis_version") != ANALYSIS_SCHEMA_VERSION
-            or analysis_id_for(area_name, geometry, saved.get("access_scope"), saved.get("project_id")) != analysis_id
+            or processing_version is None
+            or analysis_id_for(
+                area_name,
+                geometry,
+                saved.get("access_scope"),
+                saved.get("project_id"),
+                schema_version=saved_schema_version,
+            ) != analysis_id
         ):
             return None
         bbox = geometry_bbox_wgs84(geometry)
         bbox = validate_bbox_values(tuple(round(value, 8) for value in bbox))
-        selected_tiles(bbox)
         if tuple(saved.get("bbox_wgs84", ())) != bbox:
             return None
         result = saved.get("result")
@@ -1601,7 +1698,12 @@ def load_persisted_analysis(analysis_id: str) -> TerrainAnalysisJob | None:
         if not isinstance(terrain_job_id, str) or not re.fullmatch(r"[0-9a-f]{16}", terrain_job_id):
             return None
         terrain_job = jobs.get(terrain_job_id) or load_persisted_job(terrain_job_id)
-        if terrain_job is None or not terrain_compatible_for_analysis(terrain_job, bbox, require_derivatives=True):
+        if terrain_job is None or not terrain_compatible_for_analysis(
+            terrain_job,
+            bbox,
+            require_derivatives=True,
+            processing_version=processing_version,
+        ):
             return None
         raster_paths = analysis_raster_paths(terrain_job.result)
         if raster_paths is None or saved.get("raster_paths") != raster_paths:
@@ -1633,6 +1735,7 @@ def load_persisted_analysis(analysis_id: str) -> TerrainAnalysisJob | None:
             area_name=area_name,
             geometry=geometry,
             bbox_wgs84=bbox,
+            processing_version=processing_version,
             status="completed",
             created_at=saved.get("created_at", datetime.now(timezone.utc).isoformat()),
             started_at=saved.get("started_at"),
@@ -1657,16 +1760,26 @@ def load_persisted_analysis(analysis_id: str) -> TerrainAnalysisJob | None:
         return None
 
 
-def analysis_job_data_is_current(job: TerrainAnalysisJob) -> bool:
+def analysis_job_source_files_available(job: TerrainAnalysisJob) -> bool:
     if job.status != "completed" or not job.terrain_job_id or not job.raster_paths or not job.raster_fingerprints:
         return False
     terrain_job = jobs.get(job.terrain_job_id) or load_persisted_job(job.terrain_job_id)
     if terrain_job is None or not terrain_compatible_for_analysis(
-        terrain_job, job.bbox_wgs84, require_derivatives=True
+        terrain_job,
+        job.bbox_wgs84,
+        require_derivatives=True,
+        processing_version=job.processing_version,
     ):
         return False
     paths = analysis_raster_paths(terrain_job.result)
     return paths == job.raster_paths and raster_fingerprints(paths or {}) == job.raster_fingerprints
+
+
+def analysis_job_data_is_current(job: TerrainAnalysisJob) -> bool:
+    return (
+        job.processing_version == TERRAIN_PREPARATION_VERSION
+        and analysis_job_source_files_available(job)
+    )
 
 
 def _set_analysis_status(job: TerrainAnalysisJob, stage: str) -> None:
@@ -2305,7 +2418,7 @@ def extract_terrain_model_for_analysis(
             validate_terrain_model_geometry(geometry)
         except TerrainModelError as error:
             raise HTTPException(status_code=error.status_code, detail={"code": error.code, "message": error.public_message}) from error
-        if not analysis_job_data_is_current(job):
+        if not analysis_job_source_files_available(job):
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail={"code": "terrain_data_unavailable", "message": "The completed analysis data is no longer available."},
@@ -2373,10 +2486,10 @@ def extract_terrain_model_for_analysis(
             derivative_style_version=(derivative_provenance or {}).get("version") if include_derivatives else None,
         )
         fingerprints_after = raster_fingerprints(job.raster_paths or {})
-        data_still_current = analysis_job_data_is_current(job)
+        data_still_available = analysis_job_source_files_available(job)
         with jobs_lock:
             reservation_lost = active_job_id != reservation_id
-        if reservation_lost or fingerprints_after != fingerprints_before or not data_still_current:
+        if reservation_lost or fingerprints_after != fingerprints_before or not data_still_available:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail={"code": "terrain_data_changed", "message": "The elevation source changed during extraction; request the model again."},

@@ -72,10 +72,14 @@ class TerrainJobAuthorizationTests(unittest.TestCase):
                 "elevation_style": {"version": main.REGIONAL_ELEVATION_STYLE_VERSION},
                 "resolution_m": 30,
                 "horizontal_crs": "EPSG:32635",
+                "processing_version": main.TERRAIN_PREPARATION_VERSION,
             },
             "storage": paths,
             "cartography": {"layers": {}},
-            "preparation": {"reused": False},
+            "preparation": {
+                "reused": False,
+                "processing_version": main.TERRAIN_PREPARATION_VERSION,
+            },
         }
         job.status = "completed"
         job.completed_at = datetime.now(timezone.utc).isoformat()
@@ -92,7 +96,12 @@ class TerrainJobAuthorizationTests(unittest.TestCase):
             path = folder / filename
             path.write_bytes(b"synthetic public terrain derivative")
             job.result["storage"][key] = str(path)
-        job.result["derivatives"] = {"algorithm": "Horn", "source": "Copernicus DEM GLO-30 Public"}
+        job.result["derivatives"] = {
+            "algorithm": "Horn",
+            "source": "Copernicus DEM GLO-30 Public",
+            "version": main.DERIVATIVE_STYLE_VERSION,
+            "preparation_version": main.TERRAIN_PREPARATION_VERSION,
+        }
         job.derivatives_status = "completed"
         job.derivatives_completed_at = datetime.now(timezone.utc).isoformat()
         main.write_persisted_job(job)

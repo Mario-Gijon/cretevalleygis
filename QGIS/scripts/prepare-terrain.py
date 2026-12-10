@@ -38,7 +38,14 @@ from terrain_derivative_config import (
     DERIVATIVE_STYLE_VERSION,
     derivative_metadata,
 )
-from terrain_request import local_metric_crs, parse_bbox_text, selected_tiles
+from terrain_request import (
+    TERRAIN_PREPARATION_VERSION,
+    TerrainProcessingGrid,
+    local_metric_crs,
+    parse_bbox_text,
+    selected_tiles,
+    terrain_processing_grid,
+)
 
 
 DATA_ROOT = Path("/io/data/terrain")
@@ -231,18 +238,6 @@ def area_slug(name: str) -> str:
     return slug[:48] or "terrain-area"
 
 
-def write_cutline(bbox: tuple[float, float, float, float], path: Path) -> None:
-    west, south, east, north = bbox
-    ring = [[west, south], [east, south], [east, north], [west, north], [west, south]]
-    feature_collection = {
-        "type": "FeatureCollection",
-        "name": "terrain_bbox",
-        "crs": {"type": "name", "properties": {"name": "EPSG:4326"}},
-        "features": [{"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [ring]}}],
-    }
-    path.write_text(json.dumps(feature_collection))
-
-
 def valid_raster(path: Path, *, min_width: int = 2) -> bool:
     dataset = gdal.Open(str(path), gdal.GA_ReadOnly) if path.is_file() else None
     if not dataset:
@@ -263,6 +258,54 @@ def raster_stats(path: Path) -> tuple[float, float]:
         raise RuntimeError(f"Elevation statistics are not finite for {path}")
     dataset = None
     return minimum, maximum
+
+
+def warp_elevation_tiles(
+    source_paths: list[Path],
+    destination: Path,
+    processing_grid: TerrainProcessingGrid,
+    *,
+    source_nodata: float | None,
+) -> Path:
+    """Warp adjacent source tiles onto the explicit buffered analysis grid."""
+    if not source_paths:
+        raise RuntimeError("No Copernicus source tiles were selected")
+    warp_options = {
+        "format": "GTiff",
+        "dstSRS": processing_grid.crs,
+        "outputBounds": list(processing_grid.projected_bounds),
+        "width": processing_grid.width,
+        "height": processing_grid.height,
+        "resampleAlg": "bilinear",
+        "dstNodata": SOURCE_NODATA,
+        "creationOptions": RASTER_CREATION_OPTIONS,
+        "multithread": False,
+    }
+    if source_nodata is not None:
+        warp_options["srcNodata"] = source_nodata
+    elevation = gdal.Warp(
+        str(destination),
+        [str(path) for path in source_paths],
+        options=gdal.WarpOptions(**warp_options),
+    )
+    if (
+        elevation is None
+        or elevation.RasterCount != 1
+        or elevation.RasterXSize != processing_grid.width
+        or elevation.RasterYSize != processing_grid.height
+    ):
+        elevation = None
+        raise RuntimeError("GDAL could not create the expected buffered terrain processing grid")
+    band = elevation.GetRasterBand(1)
+    band.SetNoDataValue(SOURCE_NODATA)
+    band.SetUnitType("m")
+    band.SetDescription("Elevation in metres above EGM2008")
+    elevation.SetMetadataItem("AREA_OR_POINT", "Point")
+    elevation.SetMetadataItem("COPERNICUS_SOURCE", PRODUCT)
+    elevation.SetMetadataItem("TERRAIN_PREPARATION_VERSION", TERRAIN_PREPARATION_VERSION)
+    elevation.FlushCache()
+    elevation = None
+    return destination
 
 
 def natural_earth_land_10m() -> Path:
@@ -346,11 +389,17 @@ def build_derived(
     source_sha256: str,
     area_name: str,
     bbox: tuple[float, float, float, float],
+    processing_grid: TerrainProcessingGrid,
 ) -> tuple[Path, Path, dict]:
     slug = area_slug(area_name)
     bbox_text = ",".join(f"{value:.8f}" for value in bbox)
     dst_crs = local_metric_crs(bbox)
-    signature = hashlib.sha256(f"{source_sha256}|{bbox_text}|{dst_crs}|30m-v1".encode()).hexdigest()[:16]
+    if processing_grid.crs != dst_crs or processing_grid.resolution_m != 30:
+        raise RuntimeError("The buffered terrain grid does not match the requested CRS and 30 m resolution")
+    signature = hashlib.sha256(
+        f"{source_sha256}|{bbox_text}|{dst_crs}|{TERRAIN_PREPARATION_VERSION}|"
+        f"{processing_grid.projected_bounds}|{processing_grid.width}x{processing_grid.height}".encode()
+    ).hexdigest()[:16]
     area_dir = DERIVED_ROOT / slug
     version_dir = area_dir / signature
     elevation_path = version_dir / "elevation.tif"
@@ -359,6 +408,9 @@ def build_derived(
     entry = manifest["tiles"].get(f"{slug}:{signature}", {})
     if (
         entry.get("source_sha256") == source_sha256
+        and entry.get("processing_version") == TERRAIN_PREPARATION_VERSION
+        and entry.get("processing_bounds_projected") == list(processing_grid.projected_bounds)
+        and entry.get("processing_grid_dimensions") == [processing_grid.width, processing_grid.height]
         and valid_raster(elevation_path)
         and valid_raster(hillshade_path)
         and entry.get("elevation_sha256") == sha256_file(elevation_path)
@@ -380,43 +432,21 @@ def build_derived(
 
     area_dir.mkdir(parents=True, exist_ok=True)
     staging_dir = Path(tempfile.mkdtemp(prefix=f".{signature}-", dir=area_dir))
-    cutline_path = staging_dir / "clip.geojson"
     temp_elevation = staging_dir / "elevation.tif"
     temp_hillshade = staging_dir / "hillshade.tif"
     temp_land_mask = staging_dir / "land-mask.tif"
-    write_cutline(bbox, cutline_path)
     source_dataset = gdal.Open(str(source_paths[0]), gdal.GA_ReadOnly)
     if not source_dataset:
         raise RuntimeError(f"Cannot open original Copernicus tile: {source_paths[0]}")
     input_nodata = source_dataset.GetRasterBand(1).GetNoDataValue()
     source_dataset = None
-    warp_options = {
-        "format": "GTiff",
-        "dstSRS": dst_crs,
-        "cutlineDSName": str(cutline_path),
-        "cropToCutline": True,
-        "xRes": 30,
-        "yRes": 30,
-        "resampleAlg": "bilinear",
-        "dstNodata": SOURCE_NODATA,
-        "creationOptions": RASTER_CREATION_OPTIONS,
-        "multithread": False,
-    }
-    if input_nodata is not None:
-        warp_options["srcNodata"] = input_nodata
     try:
-        elevation = gdal.Warp(
-            str(temp_elevation), [str(path) for path in source_paths], options=gdal.WarpOptions(**warp_options)
+        warp_elevation_tiles(
+            source_paths,
+            temp_elevation,
+            processing_grid,
+            source_nodata=input_nodata,
         )
-        if elevation is None or elevation.RasterCount != 1 or elevation.RasterXSize < 2 or elevation.RasterYSize < 2:
-            raise RuntimeError("GDAL could not clip a valid terrain patch from the selected source tiles")
-        band = elevation.GetRasterBand(1)
-        band.SetNoDataValue(SOURCE_NODATA)
-        band.SetUnitType("m")
-        band.SetDescription("Elevation in metres above EGM2008")
-        elevation.SetMetadataItem("AREA_OR_POINT", "Point")
-        elevation.SetMetadataItem("COPERNICUS_SOURCE", PRODUCT)
-        elevation = None
         source_mosaic = staging_dir / "source-mosaic.vrt"
         mosaic = gdal.BuildVRT(str(source_mosaic), [str(path) for path in source_paths])
         if mosaic is None:
@@ -450,7 +480,6 @@ def build_derived(
             raise RuntimeError("GDAL created an invalid terrain derivative")
 
         # Keep only source and deliverable rasters in the persistent volume.
-        cutline_path.unlink(missing_ok=True)
         temp_land_mask.unlink(missing_ok=True)
         minimum, maximum = raster_stats(temp_elevation)
         final_dir = version_dir
@@ -465,6 +494,10 @@ def build_derived(
         hillshade_path = final_dir / "hillshade.tif"
         record = {
             "source_sha256": source_sha256,
+            "processing_version": TERRAIN_PREPARATION_VERSION,
+            "processing_halo_m": processing_grid.halo_m,
+            "processing_bounds_projected": list(processing_grid.projected_bounds),
+            "processing_grid_dimensions": [processing_grid.width, processing_grid.height],
             "elevation_sha256": sha256_file(elevation_path),
             "hillshade_sha256": sha256_file(hillshade_path),
             "area_name": area_name,
@@ -540,6 +573,7 @@ def derivative_dataset_metadata(
     dataset.SetMetadataItem("NODATA", f"{SOURCE_NODATA:g}")
     dataset.SetMetadataItem("DATA_ROLE", role)
     dataset.SetMetadataItem("STYLE_VERSION", DERIVATIVE_STYLE_VERSION)
+    dataset.SetMetadataItem("TERRAIN_PREPARATION_VERSION", TERRAIN_PREPARATION_VERSION)
     if north_reference:
         dataset.SetMetadataItem("NORTH_REFERENCE", north_reference)
 
@@ -621,6 +655,7 @@ def derive_slope_aspect(
     cache_valid = bool(
         manifest
         and manifest.get("version") == DERIVATIVE_STYLE_VERSION
+        and manifest.get("preparation_version") == TERRAIN_PREPARATION_VERSION
         and manifest.get("source_elevation_sha256") == elevation_hash
         and cache_template is not None
         and all(
@@ -671,6 +706,8 @@ def derive_slope_aspect(
         raise RuntimeError("Prepared elevation vertical units are not metres")
     if source.GetProjection() == "":
         raise RuntimeError("Prepared elevation has no CRS metadata")
+    if source.GetMetadataItem("TERRAIN_PREPARATION_VERSION") != TERRAIN_PREPARATION_VERSION:
+        raise RuntimeError("Prepared elevation was created by an incompatible terrain preparation pipeline")
 
     staging_dir = Path(tempfile.mkdtemp(prefix=".terrain-derivatives-", dir=directory))
     temporary_slope = staging_dir / "slope-percent.tif"
@@ -760,6 +797,9 @@ def derive_slope_aspect(
                 display_band.WriteArray(aspect_values, 0, y)
         raw_aspect = None
         slope_data = None
+        display.FlushCache()
+        display_band = None
+        display = None
         overview_levels = [
             factor for factor in (2, 4, 8, 16)
             if min(width, height) // factor >= 1
@@ -776,8 +816,6 @@ def derive_slope_aspect(
                 overview_dataset.BuildOverviews(resampling, overview_levels)
                 overview_dataset.FlushCache()
                 overview_dataset = None
-        display.FlushCache()
-        display = None
 
         temporary_paths = (temporary_slope, temporary_aspect, temporary_display)
         grid_template = gdal.Open(str(elevation_path), gdal.GA_ReadOnly)
@@ -813,11 +851,13 @@ def derive_slope_aspect(
             aspect_min=aspect_min,
             aspect_max=aspect_max,
             source_elevation_sha256=elevation_hash,
+            preparation_version=TERRAIN_PREPARATION_VERSION,
             reused=False,
             storage_bytes=storage_bytes,
         )
         manifest = {
             "version": DERIVATIVE_STYLE_VERSION,
+            "preparation_version": TERRAIN_PREPARATION_VERSION,
             "source_elevation_sha256": elevation_hash,
             "products": {
                 name: {"file": path.name, "sha256": sha256_file(path), "bytes": path.stat().st_size}
@@ -1014,6 +1054,7 @@ def main() -> None:
         return
 
     bbox = args.bbox
+    processing_grid = terrain_processing_grid(bbox)
     stems = selected_tiles(bbox)
     source_manifest = read_manifest(SOURCE_MANIFEST)
     downloaded_bytes = 0
@@ -1030,7 +1071,7 @@ def main() -> None:
 
     combined_source_hash = hashlib.sha256("".join(sorted(digest for _, digest in sources)).encode()).hexdigest()
     elevation_path, hillshade_path, record = build_derived(
-        [path for path, _ in sources], combined_source_hash, args.name, bbox
+        [path for path, _ in sources], combined_source_hash, args.name, bbox, processing_grid
     )
 
     QgsApplication.setPrefixPath(os.environ.get("QGIS_PREFIX_PATH", "/usr"), True)
@@ -1052,6 +1093,10 @@ def main() -> None:
     result = {
         "area_name": args.name,
         "bbox_wgs84": list(bbox),
+        "processing_version": TERRAIN_PREPARATION_VERSION,
+        "processing_halo_m": processing_grid.halo_m,
+        "processing_bounds_projected": list(processing_grid.projected_bounds),
+        "processing_grid_dimensions": [processing_grid.width, processing_grid.height],
         "elevation_min_m": record["elevation_min_m"],
         "elevation_max_m": record["elevation_max_m"],
         "elevation_style": elevation_style,

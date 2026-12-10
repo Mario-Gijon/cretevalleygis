@@ -15,7 +15,7 @@ from app.terrain_model import COPERNICUS_SOURCE, TerrainModelError, extract_terr
 
 
 TEST_SOURCE_ELEVATION_SHA256 = "a" * 64
-TEST_DERIVATIVE_VERSION = "horn-terrain-derivatives-2"
+TEST_DERIVATIVE_VERSION = "horn-terrain-derivatives-3-buffered"
 
 
 class TerrainModelTests(unittest.TestCase):
@@ -107,6 +107,7 @@ class TerrainModelTests(unittest.TestCase):
         transform: tuple[float, ...] | None = None,
         unit: str | None = None,
         source_hash: str = TEST_SOURCE_ELEVATION_SHA256,
+        style_version: str = TEST_DERIVATIVE_VERSION,
     ) -> Path:
         path = Path(self.temp_dir.name) / f"synthetic-{label}.tif"
         array = np.asarray(values, dtype=np.float32)
@@ -133,7 +134,7 @@ class TerrainModelTests(unittest.TestCase):
         dataset.SetMetadataItem("VERTICAL_UNITS", "m")
         dataset.SetMetadataItem("VERTICAL_DATUM", "EGM2008")
         dataset.SetMetadataItem("DATA_ROLE", "numeric-analysis-data")
-        dataset.SetMetadataItem("STYLE_VERSION", TEST_DERIVATIVE_VERSION)
+        dataset.SetMetadataItem("STYLE_VERSION", style_version)
         if nodata is not None:
             dataset.SetMetadataItem("NODATA", f"{nodata:g}")
         if label == "aspect":
@@ -163,16 +164,20 @@ class TerrainModelTests(unittest.TestCase):
         aspect_transform: tuple[float, ...] | None = None,
         slope_unit: str = "percent",
         aspect_unit: str = "degree",
+        raster_style_version: str = TEST_DERIVATIVE_VERSION,
+        manifest_style_version: str = TEST_DERIVATIVE_VERSION,
     ) -> dict:
         slope_values = np.zeros((self.height, self.width), dtype=np.float32) if slope_values is None else slope_values
         aspect_values = np.zeros((self.height, self.width), dtype=np.float32) if aspect_values is None else aspect_values
         slope_path = self._write_derivative(
             "slope", slope_values, nodata=slope_nodata, mask=slope_mask,
             crs=slope_crs, transform=slope_transform, unit=slope_unit,
+            style_version=raster_style_version,
         )
         aspect_path = self._write_derivative(
             "aspect", aspect_values, nodata=aspect_nodata, mask=aspect_mask,
             crs=aspect_crs, transform=aspect_transform, unit=aspect_unit,
+            style_version=raster_style_version,
         )
         return extract_terrain_model(
             geometry or self._polygon(),
@@ -186,7 +191,7 @@ class TerrainModelTests(unittest.TestCase):
             slope_raster=slope_path,
             aspect_raster=aspect_path,
             derivative_source_elevation_sha256=TEST_SOURCE_ELEVATION_SHA256,
-            derivative_style_version=TEST_DERIVATIVE_VERSION,
+            derivative_style_version=manifest_style_version,
         )
 
     def _output_index_for_source_pixel(self, result: dict, row: int, column: int) -> tuple[int, int]:
@@ -524,6 +529,22 @@ class TerrainModelTests(unittest.TestCase):
                 include_derivatives=True, slope_raster=slope_path, aspect_raster=None,
             )
         self.assertEqual(missing_aspect_error.exception.code, "aspect_raster_unavailable")
+
+    def test_buffered_derivative_version_is_accepted_only_when_raster_matches_analysis(self) -> None:
+        result = self._extract_with_derivatives()
+        self.assertEqual(result["derivatives"]["derivative_version"], TEST_DERIVATIVE_VERSION)
+
+        with self.assertRaises(TerrainModelError) as mismatch:
+            self._extract_with_derivatives(manifest_style_version="horn-terrain-derivatives-3")
+        self.assertEqual(mismatch.exception.code, "incompatible_derivative_provenance")
+
+    def test_historical_derivative_version_remains_valid_when_exactly_matching(self) -> None:
+        legacy_version = "horn-terrain-derivatives-2"
+        result = self._extract_with_derivatives(
+            raster_style_version=legacy_version,
+            manifest_style_version=legacy_version,
+        )
+        self.assertEqual(result["derivatives"]["derivative_version"], legacy_version)
 
     def test_maximum_dimension_256_is_accepted_and_inputs_remain_unchanged(self) -> None:
         self.width = self.height = 320

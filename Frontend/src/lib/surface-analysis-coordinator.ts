@@ -52,6 +52,21 @@ export type SurfaceAnalysisRunOptions = {
   retryFailedOnly?: boolean;
 };
 
+export function surfaceAnalysisRunLabel(
+  phase: SurfaceAnalysisRunPhase,
+  tasks: readonly SurfaceAnalysisTaskState[],
+): string {
+  switch (phase) {
+    case "running": return "Análisis en curso";
+    case "stopping": return "Deteniendo tras la tarea actual";
+    case "completed": return tasks.length > 0 && tasks.every((task) => task.phase === "temporary")
+      ? "Análisis temporal completado"
+      : "Análisis completado";
+    case "completed-with-issues": return "Análisis con incidencias";
+    case "cancelled": return "Secuencia detenida";
+  }
+}
+
 type ActiveRun = {
   planKey: string;
   stopRequested: boolean;

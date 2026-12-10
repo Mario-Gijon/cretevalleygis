@@ -4,7 +4,8 @@ Numeric GeoTIFFs remain the analysis source. These classes describe only their
 QGIS rendering and the legends returned by the local API.
 """
 
-DERIVATIVE_STYLE_VERSION = "horn-terrain-derivatives-2"
+LEGACY_DERIVATIVE_STYLE_VERSION = "horn-terrain-derivatives-2"
+DERIVATIVE_STYLE_VERSION = "horn-terrain-derivatives-3-buffered"
 
 # QgsColorRampShader.Discrete chooses the first ramp item whose value is
 # greater than or equal to the raster value. These values are therefore the
@@ -82,12 +83,14 @@ def derivative_metadata(
     aspect_min: float | None,
     aspect_max: float | None,
     source_elevation_sha256: str,
+    preparation_version: str,
     reused: bool,
     storage_bytes: int,
 ) -> dict:
     """Return API metadata alongside the original numeric products."""
     return {
         "version": DERIVATIVE_STYLE_VERSION,
+        "preparation_version": preparation_version,
         "area_name": area_name,
         "source": "Copernicus DEM GLO-30 Public",
         "resolution_m": resolution_m,

@@ -1,7 +1,7 @@
 import { AlertCircle, Check, CheckCircle2, ChevronDown, LoaderCircle, Play, RotateCw, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import type { SurfaceAnalysisProgress, SurfaceAnalysisTaskPhase } from "@/lib/surface-analysis-coordinator";
+import { surfaceAnalysisRunLabel, type SurfaceAnalysisProgress, type SurfaceAnalysisTaskPhase } from "@/lib/surface-analysis-coordinator";
 
 type SurfaceAnalysisActionProps = {
   surfaceId: string;
@@ -50,18 +50,6 @@ function taskMessageLabel(message: string): string {
       return "Resultado guardado para esta revisión.";
     default:
       return message;
-  }
-}
-
-function runLabel(phase: SurfaceAnalysisProgress["phase"], tasks: SurfaceAnalysisProgress["tasks"]): string {
-  switch (phase) {
-    case "running": return "Análisis en curso";
-    case "stopping": return "Deteniendo tras la tarea actual";
-    case "completed": return tasks.length > 0 && tasks.every((task) => task.phase === "temporary")
-      ? "Análisis temporal completado"
-      : "Análisis completado";
-    case "completed-with-issues": return "Análisis completado";
-    case "cancelled": return "Secuencia detenida";
   }
 }
 
@@ -125,7 +113,7 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
       {currentState && (
         <div className="surface-analysis-progress" role="status" aria-live="polite">
           <div className="surface-analysis-progress__heading">
-            <strong>{runLabel(currentState.phase, currentState.tasks)}</strong>
+            <strong>{surfaceAnalysisRunLabel(currentState.phase, currentState.tasks)}</strong>
             <span>{currentState.completedTasks} de {currentState.totalTasks} tareas</span>
           </div>
           {currentState.totalTasks > 0 && <progress value={currentState.completedTasks} max={currentState.totalTasks} aria-label="Tareas completadas" />}

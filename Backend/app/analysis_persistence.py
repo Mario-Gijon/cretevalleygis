@@ -196,6 +196,7 @@ class ProvenanceUnavailable(Exception):
 
 def build_provenance(job: Any, terrain_result: dict[str, Any]) -> dict[str, Any]:
     """Capture verified metadata; file paths stay private and out of PostgreSQL/API."""
+    main = _runtime()
     derivatives = terrain_result.get("derivatives")
     coverage = terrain_result.get("coverage")
     if not isinstance(derivatives, dict) or not isinstance(coverage, dict):
@@ -218,6 +219,9 @@ def build_provenance(job: Any, terrain_result: dict[str, Any]) -> dict[str, Any]
         not isinstance(products, dict)
         or manifest.get("source_elevation_sha256") != source_elevation_sha256
         or manifest.get("version") != derivatives.get("version")
+        or manifest.get("preparation_version") != main.TERRAIN_PREPARATION_VERSION
+        or derivatives.get("preparation_version") != main.TERRAIN_PREPARATION_VERSION
+        or main.terrain_preparation_version(terrain_result) != main.TERRAIN_PREPARATION_VERSION
     ):
         raise ProvenanceUnavailable
 
@@ -293,6 +297,7 @@ def build_provenance(job: Any, terrain_result: dict[str, Any]) -> dict[str, Any]
         "horizontal_units": result.get("crs", {}).get("horizontal_units"),
         "vertical_units": "m",
         "derivative_algorithm": derivatives.get("algorithm"),
+        "terrain_preparation_version": main.terrain_preparation_version(terrain_result),
         "derivative_configuration_version": derivatives.get("version"),
         "derivative_source_elevation_sha256": source_elevation_sha256,
         "zonal_statistics_schema_version": result.get("schema_version"),
@@ -362,27 +367,36 @@ def _detail_response(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _persistent_analysis_algorithm_compatible(row: dict[str, Any], main: Any) -> bool:
-    if row["analysis_schema_version"] != main.ANALYSIS_SCHEMA_VERSION:
+    schema_version = row["analysis_schema_version"]
+    expected_preparation_version = main.SUPPORTED_ANALYSIS_SCHEMA_VERSIONS.get(schema_version)
+    if expected_preparation_version is None:
         return False
     provenance = row["provenance"] if isinstance(row["provenance"], dict) else {}
     derivative_version = provenance.get("derivative_configuration_version")
     derivative_algorithm = provenance.get("derivative_algorithm")
+    preparation_version = provenance.get("terrain_preparation_version", main.LEGACY_TERRAIN_PREPARATION_VERSION)
+    if preparation_version != expected_preparation_version:
+        return False
     expected_algorithm_version = (
         f"zonal:{main.ZONAL_STATISTICS_SCHEMA_VERSION};"
         f"derivatives:{derivative_version};{derivative_algorithm}"
     )
+    if schema_version == main.ANALYSIS_SCHEMA_VERSION:
+        expected_algorithm_version += f";preparation:{preparation_version}"
     return row["analysis_algorithm_version"] == expected_algorithm_version
 
 
 def _persistent_model_job_match(row: dict[str, Any], job: Any, main: Any) -> tuple[bool, str | None]:
-    """Compare one current in-memory/manifest job with the immutable DB snapshot."""
-    if row["analysis_schema_version"] != main.ANALYSIS_SCHEMA_VERSION:
+    """Compare the exact versioned source job with its immutable DB snapshot."""
+    expected_preparation_version = main.SUPPORTED_ANALYSIS_SCHEMA_VERSIONS.get(row["analysis_schema_version"])
+    if expected_preparation_version is None:
         return False, "analysis_configuration_changed"
     if not _persistent_analysis_algorithm_compatible(row, main):
         return False, "analysis_algorithm_changed"
     provenance = row["provenance"] if isinstance(row["provenance"], dict) else {}
     if (
         job.status != "completed"
+        or job.processing_version != expected_preparation_version
         or canonical_json_bytes(job.geometry) != canonical_json_bytes(row["geometry_snapshot"])
         or job.result != row["result_payload"]
         or job.source != row["source"]
@@ -420,6 +434,8 @@ def _persistent_model_job_match(row: dict[str, Any], job: Any, main: Any) -> tup
     terrain_derivatives = terrain.result.get("derivatives", {}) if terrain and isinstance(terrain.result, dict) else {}
     if terrain_derivatives.get("source_elevation_sha256") != provenance.get("derivative_source_elevation_sha256"):
         return False, "analysis_derivative_source_mismatch"
+    if main.terrain_preparation_version(terrain.result if terrain else None) != expected_preparation_version:
+        return False, "analysis_preparation_version_mismatch"
     return True, None
 
 
@@ -558,7 +574,8 @@ async def persist_geometry_analysis(
             algorithm_version = (
                 f"zonal:{main.ZONAL_STATISTICS_SCHEMA_VERSION};"
                 f"derivatives:{provenance.get('derivative_configuration_version')};"
-                f"{provenance.get('derivative_algorithm')}"
+                f"{provenance.get('derivative_algorithm')};"
+                f"preparation:{provenance.get('terrain_preparation_version')}"
             )
             content_fingerprint = analysis_content_fingerprint(
                 geometry_id=geometry_id,
@@ -746,7 +763,7 @@ async def get_persisted_analysis_model_availability(
     try:
         job = await asyncio.to_thread(_job_snapshot, row["analysis_job_id"], validate_current=False)
         content_matches, mismatch_reason = await asyncio.to_thread(_persistent_model_job_match, row, job, main)
-        source_current = content_matches and await asyncio.to_thread(main.analysis_job_data_is_current, job)
+        source_current = content_matches and await asyncio.to_thread(main.analysis_job_source_files_available, job)
     except HTTPException:
         job = None
         content_matches = False
@@ -759,8 +776,14 @@ async def get_persisted_analysis_model_availability(
         compatibility = "compatible" if _persistent_analysis_algorithm_compatible(row, main) else "incompatible"
         reason = mismatch_reason
     else:
-        schema_current = row["analysis_schema_version"] == main.ANALYSIS_SCHEMA_VERSION
-        analysis_compatible = schema_current and mismatch_reason != "analysis_algorithm_changed"
+        analysis_compatible = (
+            _persistent_analysis_algorithm_compatible(row, main)
+            and mismatch_reason not in {
+                "analysis_algorithm_changed",
+                "analysis_configuration_changed",
+                "analysis_preparation_version_mismatch",
+            }
+        )
         compatibility = "compatible" if analysis_compatible else "incompatible"
         source_status = "available" if source_current else "unavailable" if content_matches else "incompatible"
         model_status = "available" if source_current and analysis_compatible and row["data_status"] != "no_valid_data" else (

@@ -139,6 +139,8 @@ class AnalysisPersistenceUnitTests(unittest.TestCase):
         self.assertEqual(missing_table.detail, "GIS analysis persistence is not prepared yet.")
 
     def test_provenance_uses_sha256_and_never_persists_private_paths(self) -> None:
+        import app.main as main
+
         with TemporaryDirectory() as directory:
             root = Path(directory)
             paths = {
@@ -150,7 +152,8 @@ class AnalysisPersistenceUnitTests(unittest.TestCase):
             paths["slope"].write_bytes(b"numeric slopes")
             paths["aspect"].write_bytes(b"numeric aspect")
             derivatives = {
-                "version": "Horn-v2",
+                "version": main.DERIVATIVE_STYLE_VERSION,
+                "preparation_version": main.TERRAIN_PREPARATION_VERSION,
                 "source_elevation_sha256": hashlib.sha256(paths["elevation"].read_bytes()).hexdigest(),
                 "algorithm": "Horn",
             }
@@ -164,6 +167,7 @@ class AnalysisPersistenceUnitTests(unittest.TestCase):
                 }
             (root / "terrain-derivatives.json").write_text(json.dumps({
                 "version": derivatives["version"],
+                "preparation_version": main.TERRAIN_PREPARATION_VERSION,
                 "source_elevation_sha256": derivatives["source_elevation_sha256"],
                 "products": products,
             }), encoding="utf-8")
@@ -195,7 +199,9 @@ class AnalysisPersistenceUnitTests(unittest.TestCase):
                     "elevation_min_m": 0,
                     "elevation_max_m": 2450,
                     "nodata": -9999,
+                    "processing_version": main.TERRAIN_PREPARATION_VERSION,
                 },
+                "preparation": {"processing_version": main.TERRAIN_PREPARATION_VERSION},
             }
             provenance = build_provenance(job, terrain)
             encoded = json.dumps(provenance)
