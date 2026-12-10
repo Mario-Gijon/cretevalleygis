@@ -1,13 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import {
   ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GripVertical, Info, RefreshCw,
-  MapPinned, ScanLine, Waves, Droplets,
+  MapPinned, ScanLine, Waves, Droplets, Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { OPEN_FREE_MAP_STYLES, type BaseMapId, type OpenFreeMapId, type OpenFreeMapStatus } from "@/lib/base-maps";
 import {
-  GEOGRAPHIC_OVERLAYS, HIGH_RESOLUTION_IMAGERY, highResolutionImageryResolution,
+  DEFAULT_CARTOGRAPHIC_LAYER_ORDER, GEOGRAPHIC_OVERLAYS, HIGH_RESOLUTION_IMAGERY, highResolutionImageryResolution,
   GLOBAL_CONTOUR_LAYER,
   SOLAR_CARTOGRAPHIC_LAYER_ID,
   type CartographicLayerId, type GeographicOverlayId,
@@ -475,6 +475,53 @@ function activeLabel(id: CartographicLayerId): string {
   return GEOGRAPHIC_OVERLAYS[id.slice(11) as GeographicOverlayId].title;
 }
 
+const ACTIVE_LAYER_SELECTION_PREFERENCE = "cv-gis-active-cartographic-layers";
+const ISOLATED_LAYER_SELECTION_PREFERENCE = "cv-gis-isolated-active-cartographic-layers";
+
+function useActiveLayerSelection(
+  preferenceKey: string,
+  initialSelection: CartographicLayerId[],
+  requiredLayerId: CartographicLayerId | null = null,
+) {
+  const [selectedLayers, setSelectedLayers] = useState<CartographicLayerId[]>(() => {
+    try {
+      const saved = window.localStorage.getItem(preferenceKey);
+      if (saved === null) return requiredLayerId && !initialSelection.includes(requiredLayerId) ? [...initialSelection, requiredLayerId] : initialSelection;
+      const parsed = JSON.parse(saved) as unknown;
+      if (!Array.isArray(parsed)) return initialSelection;
+      const savedSelection = parsed.filter((id): id is CartographicLayerId =>
+        typeof id === "string" && DEFAULT_CARTOGRAPHIC_LAYER_ORDER.includes(id as CartographicLayerId));
+      return [...new Set(requiredLayerId ? [...savedSelection, requiredLayerId] : savedSelection)];
+    } catch {
+      return requiredLayerId && !initialSelection.includes(requiredLayerId) ? [...initialSelection, requiredLayerId] : initialSelection;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(preferenceKey, JSON.stringify(selectedLayers));
+    } catch {
+      // The layer selection remains available for this session if storage is unavailable.
+    }
+  }, [preferenceKey, selectedLayers]);
+
+  useEffect(() => {
+    if (!requiredLayerId) return;
+    setSelectedLayers((current) => current.includes(requiredLayerId) ? current : [...current, requiredLayerId]);
+  }, [requiredLayerId]);
+
+  const includeLayer = (id: CartographicLayerId) => {
+    setSelectedLayers((current) => current.includes(id) ? current : [...current, id]);
+  };
+  const removeLayer = (id: CartographicLayerId) => {
+    setSelectedLayers((current) => current.filter((layerId) => layerId !== id));
+  };
+
+  const selectedLayerIds = new Set(selectedLayers);
+  if (requiredLayerId) selectedLayerIds.add(requiredLayerId);
+  return { selectedLayerIds, includeLayer, removeLayer };
+}
+
 export function CartographicLayerPanel(props: Props) {
   if (props.mode === "isolated") return <IsolatedTerrainLayerPanel props={props} />;
   return <GlobalCartographicLayerPanel props={props} />;
@@ -504,10 +551,11 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
     else if (id === GLOBAL_CONTOUR_LAYER.id) props.onContoursVisibleChange(visible);
     else props.onOverlayVisibilityChange(id.slice(11) as GeographicOverlayId, visible);
   };
-  const visibleForMode = (id: CartographicLayerId) => mode === "2d"
-    ? isVisible(id)
-    : id === "high-resolution-imagery" || id === "nasa-observation" || id === SOLAR_CARTOGRAPHIC_LAYER_ID || id === GLOBAL_CONTOUR_LAYER.id || id === "topography:hillshade" ? isVisible(id) : false;
-  const activeLayers = props.layerOrder.filter((id) => visibleForMode(id));
+  const supportedInMode = (id: CartographicLayerId) => mode === "2d"
+    || id === "high-resolution-imagery" || id === "nasa-observation" || id === SOLAR_CARTOGRAPHIC_LAYER_ID || id === GLOBAL_CONTOUR_LAYER.id || id === "topography:hillshade";
+  const visibleLayerIds = props.layerOrder.filter(isVisible);
+  const activeSelection = useActiveLayerSelection(ACTIVE_LAYER_SELECTION_PREFERENCE, visibleLayerIds);
+  const activeLayers = props.layerOrder.filter((id) => activeSelection.selectedLayerIds.has(id) && supportedInMode(id));
   const layerReorder = useActiveLayerReordering(activeLayers, props.onReorderLayer);
   const latestAvailableIndex = props.nasaDates.length - 1;
   const currentDateIndex = props.effectiveNasaDate ? props.nasaDates.indexOf(props.effectiveNasaDate) : -1;
@@ -521,7 +569,15 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
   const sourceAttribution = visibleSource ? HIGH_RESOLUTION_IMAGERY[visibleSource].attribution.replace(/<[^>]+>/g, "") : "";
   const statusLabel = (status: ExplorationTerrainStatus) => status === "active" ? "Disponible" : status === "partial" ? "Cobertura parcial" : status === "loading" ? "Cargando…" : status === "no-coverage" ? "Sin datos en esta zona" : status === "overzoom" ? "Detalle disponible hasta zoom 15" : status === "unavailable" ? "WebGL no disponible" : "Desactivado";
 
-  const toggleVisualLayer = (id: CartographicLayerId) => setVisible(id, !isVisible(id));
+  const setLayerVisibility = (id: CartographicLayerId, visible: boolean) => {
+    if (visible) activeSelection.includeLayer(id);
+    setVisible(id, visible);
+  };
+  const toggleVisualLayer = (id: CartographicLayerId) => setLayerVisibility(id, !isVisible(id));
+  const removeActiveLayer = (id: CartographicLayerId) => {
+    setVisible(id, false);
+    activeSelection.removeLayer(id);
+  };
   const renderOpacity = (label: string, id: string, value: number, onChange: (value: number) => void, max = 100) => (
     <label className="topographic-opacity" htmlFor={id}>
       <span>{label}</span><output>{value}%</output>
@@ -756,13 +812,13 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
           <span className={"overlay-symbol overlay-symbol--" + id} aria-hidden="true"><Icon size={15} /></span>
           <span className="layer-copy"><span className="layer-title">{layer.title}</span></span>
           {!props.overlayAvailability[id] && <span className="layer-unavailable">No disponible</span>}
-          <Switch checked={props.overlayVisibility[id]} onCheckedChange={(visible) => props.onOverlayVisibilityChange(id, visible)} aria-label={(props.overlayVisibility[id] ? "Ocultar " : "Mostrar ") + layer.title} />
+          <Switch checked={props.overlayVisibility[id]} onCheckedChange={(visible) => setLayerVisibility(`geographic:${id}`, visible)} aria-label={(props.overlayVisibility[id] ? "Ocultar " : "Mostrar ") + layer.title} />
         </div>;
       })}
         <div className="overlay-layer-row">
           <span className="overlay-symbol overlay-symbol--contours" aria-hidden="true"><ScanLine size={15} /></span>
           <span className="layer-copy"><span className="layer-title">{GLOBAL_CONTOUR_LAYER.title}</span></span>
-          <Switch checked={props.contoursVisible} onCheckedChange={props.onContoursVisibleChange} aria-label={(props.contoursVisible ? "Ocultar " : "Mostrar ") + GLOBAL_CONTOUR_LAYER.title} />
+          <Switch checked={props.contoursVisible} onCheckedChange={(visible) => setLayerVisibility(GLOBAL_CONTOUR_LAYER.id, visible)} aria-label={(props.contoursVisible ? "Ocultar " : "Mostrar ") + GLOBAL_CONTOUR_LAYER.title} />
         </div>
       </div>
     </section>}
@@ -770,15 +826,16 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
     <section className="layer-section active-layer-order" aria-labelledby="active-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
       {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <>
-        <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
+        <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-visible={isVisible(id) ? "true" : "false"} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
           <details className="active-layer-accordion">
             <summary><ActiveLayerDragHandle label={activeLabel(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{activeLabel(id)}</span></summary>
             {renderSettings(id)}
           </details>
           <div className="active-layer-actions">
-            <Switch checked={isVisible(id)} onCheckedChange={(visible) => setVisible(id, visible)} aria-label={"Desactivar " + activeLabel(id)} />
-            <Button variant="ghost" size="icon" aria-label={"Bajar " + activeLabel(id)} disabled={index === activeLayers.length - 1} onClick={() => props.onMoveLayer(id, 1)}><ChevronDown size={14} /></Button>
-            <Button variant="ghost" size="icon" aria-label={"Subir " + activeLabel(id)} disabled={index === 0} onClick={() => props.onMoveLayer(id, -1)}><ChevronUp size={14} /></Button>
+            <Switch checked={isVisible(id)} onCheckedChange={(visible) => setVisible(id, visible)} aria-label={(isVisible(id) ? "Desactivar " : "Activar ") + activeLabel(id)} />
+            <Button variant="ghost" size="icon" className="active-layer-remove" aria-label={"Retirar " + activeLabel(id) + " de Capas activas"} title="Retirar de Capas activas" onClick={() => removeActiveLayer(id)}><Trash2 size={14} /></Button>
+            <Button variant="ghost" size="icon" aria-label={"Bajar " + activeLabel(id)} disabled={index === layerReorder.orderedLayers.length - 1} onClick={() => { const neighbor = layerReorder.orderedLayers[index + 1]; if (neighbor) props.onReorderLayer(id, neighbor); }}><ChevronDown size={14} /></Button>
+            <Button variant="ghost" size="icon" aria-label={"Subir " + activeLabel(id)} disabled={index === 0} onClick={() => { const neighbor = layerReorder.orderedLayers[index - 1]; if (neighbor) props.onReorderLayer(id, neighbor); }}><ChevronUp size={14} /></Button>
           </div>
         </div>)}</div>
       </>}
@@ -809,11 +866,23 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
     else if (id === GLOBAL_CONTOUR_LAYER.id) layers.onContoursVisibleChange(value);
     else if (id.startsWith("geographic:")) layers.onOverlayVisibilityChange(id.slice(11) as GeographicOverlayId, value);
   };
-  const activeLayers = layers.layerOrder.filter((id) =>
-    id === "high-resolution-imagery" || id === "nasa-observation"
-      ? visible(id)
-      : (id === SOLAR_CARTOGRAPHIC_LAYER_ID || id.startsWith("topography:") || id === GLOBAL_CONTOUR_LAYER.id || id.startsWith("geographic:")) && visible(id));
+  const visibleLayerIds = layers.layerOrder.filter(visible);
+  const activeSelection = useActiveLayerSelection(
+    ISOLATED_LAYER_SELECTION_PREFERENCE,
+    visibleLayerIds,
+    layers.topographicElevationRequired ? "topography:elevation" : null,
+  );
+  const activeLayers = layers.layerOrder.filter((id) => activeSelection.selectedLayerIds.has(id));
   const layerReorder = useActiveLayerReordering(activeLayers, layers.onReorderLayer);
+  const setLayerVisibility = (id: CartographicLayerId, value: boolean) => {
+    if (value) activeSelection.includeLayer(id);
+    setVisible(id, value);
+  };
+  const removeActiveLayer = (id: CartographicLayerId) => {
+    if (id === "topography:elevation" && layers.topographicElevationRequired) return;
+    setVisible(id, false);
+    activeSelection.removeLayer(id);
+  };
   const renderOpacity = (label: string, id: string, value: number, onChange: (value: number) => void) => (
     <label className="topographic-opacity" htmlFor={id}>
       <span>{label}</span><output>{value}%</output>
@@ -931,7 +1000,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
               : layers.topographicInfo[layerId],
           })),
         ] as Array<{ id: CartographicLayerId; title: string; preview: string; subtitle: string; info: string }>).map((item) => <div className="visual-layer-card-wrap" key={item.id}>
-          <button type="button" className={"visual-layer-card" + (visible(item.id) ? " is-active" : "")} aria-pressed={visible(item.id)} aria-label={(visible(item.id) ? "Desactivar " : "Activar ") + item.title} disabled={item.id.startsWith("topography:") ? !layers.topographicAvailability[item.id.slice(11) as TopographicLayerId] || item.id === "topography:elevation" && layers.topographicElevationRequired : item.id === SOLAR_CARTOGRAPHIC_LAYER_ID && !layers.solarProduct?.cartographic.available} onClick={() => setVisible(item.id, !visible(item.id))}>
+          <button type="button" className={"visual-layer-card" + (visible(item.id) ? " is-active" : "")} aria-pressed={visible(item.id)} aria-label={(visible(item.id) ? "Desactivar " : "Activar ") + item.title} disabled={item.id.startsWith("topography:") ? !layers.topographicAvailability[item.id.slice(11) as TopographicLayerId] || item.id === "topography:elevation" && layers.topographicElevationRequired : item.id === SOLAR_CARTOGRAPHIC_LAYER_ID && !layers.solarProduct?.cartographic.available} onClick={() => setLayerVisibility(item.id, !visible(item.id))}>
             <span className={"base-map-preview base-map-preview--" + item.preview} aria-hidden="true" />
             <span className="visual-layer-card__copy"><strong>{item.title}</strong><small>{item.subtitle}</small></span><span className="visual-layer-card__state" aria-hidden="true">{visible(item.id) ? "●" : ""}</span>
           </button>
@@ -949,22 +1018,23 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
           <span className={"overlay-symbol overlay-symbol--" + id} aria-hidden="true"><Icon size={15} /></span>
           <span className="layer-copy"><span className="layer-title">{GEOGRAPHIC_OVERLAYS[id].title}</span></span>
           <InfoTip label={`Información de ${GEOGRAPHIC_OVERLAYS[id].title}`}>{`${GEOGRAPHIC_OVERLAYS[id].description} · Natural Earth · QGIS Server local.`}</InfoTip>
-          <Switch checked={layers.overlayVisibility[id]} onCheckedChange={(value) => layers.onOverlayVisibilityChange(id, value)} aria-label={(layers.overlayVisibility[id] ? "Ocultar " : "Mostrar ") + GEOGRAPHIC_OVERLAYS[id].title} />
+          <Switch checked={layers.overlayVisibility[id]} onCheckedChange={(value) => setLayerVisibility(`geographic:${id}`, value)} aria-label={(layers.overlayVisibility[id] ? "Ocultar " : "Mostrar ") + GEOGRAPHIC_OVERLAYS[id].title} />
         </div>;
       })}
         <div className="overlay-layer-row">
           <span className="overlay-symbol overlay-symbol--contours" aria-hidden="true"><ScanLine size={15} /></span>
           <span className="layer-copy"><span className="layer-title">{GLOBAL_CONTOUR_LAYER.title}</span></span>
           <InfoTip label="Información de curvas de nivel">{`${GLOBAL_CONTOUR_LAYER.description} · ${GLOBAL_CONTOUR_LAYER.source}.`}</InfoTip>
-          <Switch checked={layers.contoursVisible} onCheckedChange={layers.onContoursVisibleChange} aria-label={(layers.contoursVisible ? "Ocultar " : "Mostrar ") + GLOBAL_CONTOUR_LAYER.title} />
+          <Switch checked={layers.contoursVisible} onCheckedChange={(value) => setLayerVisibility(GLOBAL_CONTOUR_LAYER.id, value)} aria-label={(layers.contoursVisible ? "Ocultar " : "Mostrar ") + GLOBAL_CONTOUR_LAYER.title} />
         </div>
       </div>
     </section>
     <section className="layer-section active-layer-order" aria-labelledby="isolated-active-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="isolated-active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
-      {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
+      {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-visible={visible(id) ? "true" : "false"} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
         <details className="active-layer-accordion"><summary><ActiveLayerDragHandle label={title(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{title(id)}</span></summary>{renderSettings(id)}</details>
-        <div className="active-layer-actions"><Switch checked={visible(id)} disabled={id === "topography:elevation" && layers.topographicElevationRequired} onCheckedChange={(value) => setVisible(id, value)} aria-label={"Desactivar " + title(id)} />
+        <div className="active-layer-actions"><Switch checked={visible(id)} disabled={id === "topography:elevation" && layers.topographicElevationRequired} onCheckedChange={(value) => setVisible(id, value)} aria-label={(visible(id) ? "Desactivar " : "Activar ") + title(id)} />
+          <Button variant="ghost" size="icon" className="active-layer-remove" aria-label={"Retirar " + title(id) + " de Capas activas"} title="Retirar de Capas activas" disabled={id === "topography:elevation" && layers.topographicElevationRequired} onClick={() => removeActiveLayer(id)}><Trash2 size={14} /></Button>
           <Button variant="ghost" size="icon" aria-label={"Bajar " + title(id)} disabled={index === layerReorder.orderedLayers.length - 1} onClick={() => { const neighbor = layerReorder.orderedLayers[index + 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronDown size={14} /></Button>
           <Button variant="ghost" size="icon" aria-label={"Subir " + title(id)} disabled={index === 0} onClick={() => { const neighbor = layerReorder.orderedLayers[index - 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronUp size={14} /></Button>
         </div>
