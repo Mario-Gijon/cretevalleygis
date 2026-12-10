@@ -7,6 +7,7 @@ import {
   isCurrentIssuePreparationIdentity,
   previewIssuePreparation,
 } from "../src/lib/issue-preparation-api.ts";
+import { OBJECTIVE_CRITERIA } from "../src/lib/objective-criteria.ts";
 
 const projectId = "a0000000-0000-0000-0000-000000000001";
 const geometryId = "b0000000-0000-0000-0000-000000000002";
@@ -19,11 +20,29 @@ const solarIds = [
 ];
 const solarId = solarIds[0];
 const productId = "pvgis6.annual_irradiation.era5.horizontal.2014-2024";
+const evaluationPolicyVersion = "objective-evaluation-policy-1.0.0";
 
 function catalogResponse() {
+  const objectiveCriteria = OBJECTIVE_CRITERIA.map((criterion) => ({
+    id: criterion.id, name: criterion.name, description: criterion.description,
+    category: criterion.category, unit: criterion.unit, dependencies: [...criterion.dependencies],
+    method: criterion.category === "geometry" ? "geodesic" : "result.statistics",
+    definition_version: "1.0.0", geometry_types: ["Polygon", "MultiPolygon"],
+    preview_available: true, publication_available: true,
+    eligibility_policy: {
+      policy_id: criterion.id === "geometry-area-ha" ? "geometry-area-geometry-only-v1"
+        : criterion.id === "geometry-perimeter-m" ? "geometry-perimeter-geometry-only-v1" : `${criterion.id}-fixture-v1`,
+      policy_version: evaluationPolicyVersion,
+      requires_analysis: criterion.category !== "geometry",
+      requires_complete_valid_footprint: criterion.category !== "geometry",
+      minimum_valid_samples: criterion.category === "geometry" ? 0 : 1,
+      requires_directional_samples: criterion.category === "aspect",
+    },
+  }));
   return {
     schema_version: "issue-preparation-catalog-1.0.0",
     catalog_version: "objective-criteria-1.0.0",
+    evaluation_policy_version: evaluationPolicyVersion,
     solar_catalog_version: "solar-objective-criteria-1.0.0",
     categories: [
       { id: "geometry", name: "Geometría" }, { id: "elevation", name: "Elevación" },
@@ -31,7 +50,7 @@ function catalogResponse() {
       { id: "solar", name: "Energía solar" },
     ],
     criteria: [
-      { id: "geometry-area-ha", name: "Superficie", description: "Área", category: "geometry", unit: "ha", dependencies: [], method: "geometry", definition_version: "1.0.0", geometry_types: ["Polygon", "MultiPolygon"], preview_available: true, publication_available: true },
+      ...objectiveCriteria,
       ...Array.from({ length: 4 }, (_, index) => ({
         id: solarIds[index], name: `Irradiación ${index}`, description: "Media anual", category: "solar", unit: "kWh/m²/year", dependencies: [],
         method: "solar-method", definition_version: "1.0.0", geometry_types: ["Polygon", "MultiPolygon"], preview_available: true,
@@ -70,11 +89,13 @@ function solarCell({ status = "partial_data", reference = 1767.864013671875, eva
 
 function previewResponse(cell) {
   return {
-    schema_version: "issue-preparation-preview-1.0.0", catalog_version: "objective-criteria-1.0.0",
-    preparation_format_version: "issue-preparation-sha256-v1", preparation_fingerprint: "f".repeat(64),
+    schema_version: "issue-preparation-preview-1.1.0", catalog_version: "objective-criteria-1.0.0",
+    preparation_format_version: "issue-preparation-sha256-v2", preparation_fingerprint: "f".repeat(64),
+    objective_policy_version: evaluationPolicyVersion,
     solar_publication_eligibility: cell.evaluation_eligible
       ? { state: "eligible", eligible: true, reasons: [] }
       : { state: "blocked", eligible: false, reasons: [{ reason: "solar_cell_not_eligible" }] },
+    objective_publication_eligibility: { state: "not_requested", eligible: true, reasons: [] },
     solar_catalog_version: "solar-objective-criteria-1.0.0", criteria: [solarId],
     compatibility: { [solarId]: {
       state: "compatible", reason: "alternative_not_individually_eligible", evaluation_eligible: false,
@@ -83,6 +104,17 @@ function previewResponse(cell) {
       insufficient_data_count: 0,
     } },
     alternatives: [{ projectId, geometryId, geometryRevision: 3, cells: [cell] }],
+  };
+}
+
+function objectiveCell(criterionId, value) {
+  const criterion = catalogResponse().criteria.find(({ id }) => id === criterionId);
+  return {
+    criterion_id: criterionId, unit: criterion.unit, status: "available", data_status: "available",
+    eligibility_policy_id: criterion.eligibility_policy.policy_id,
+    eligibility_policy_version: evaluationPolicyVersion,
+    value, reference_value: value, evaluation_value: value, evaluation_eligible: true,
+    evaluation_reason: null, comparability: { state: "comparable" },
   };
 }
 
@@ -109,7 +141,9 @@ test("catalog and solar preview validate while preserving partial reference valu
     assert.equal(cell.evaluation_eligible, false);
     assert.deepEqual(cell.individual_eligibility, { state: "informational", reason: "partial_coverage" });
     assert.equal(cell.quality.coverage.valid_surface_percent, 49.9999999999944);
-    assert.equal(hasIncompatibleIssueCells(coverage), false, "partial solar coverage remains informative rather than incompatible");
+    assert.equal(cell.status, "partial_data", "partial solar reference data remains visible in the review");
+    assert.equal(cell.value, 1767.864013671875);
+    assert.equal(hasIncompatibleIssueCells(coverage), true, "a selected partial criterion remains ineligible for evaluation");
     const incompatible = structuredClone(coverage);
     incompatible.alternatives[0].cells.push({ criterion_id: "terrain-slope-mean", unit: "%", value: null, status: "incompatible" });
     assert.equal(hasIncompatibleIssueCells(incompatible), true, "any incompatible matrix cell blocks generation");
@@ -166,7 +200,8 @@ test("mixed preview preserves traditional zero and a globally eligible solar val
   complete.quality.coverage.valid_within_extent_percent = 100;
   const mixed = previewResponse(complete);
   mixed.criteria = [solarId, "geometry-area-ha"];
-  mixed.alternatives[0].cells.push({ criterion_id: "geometry-area-ha", unit: "ha", status: "available", value: 0 });
+  mixed.alternatives[0].cells.push(objectiveCell("geometry-area-ha", 0));
+  mixed.objective_publication_eligibility = { state: "eligible", eligible: true, reasons: [] };
   mixed.compatibility[solarId] = {
     ...mixed.compatibility[solarId], state: "compatible", reason: null, evaluation_eligible: true,
     individual_available_count: 1, individual_eligible_count: 1, evaluation_eligible_count: 1,

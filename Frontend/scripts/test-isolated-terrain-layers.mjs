@@ -16,7 +16,8 @@ assert.equal(saved.opacities.hillshade, 40);
 
 const lower = ["high-resolution-imagery", "topography:slope", "solar-irradiation"];
 const upper = ["high-resolution-imagery", "solar-irradiation", "topography:slope"];
-assert.ok(cartographicLayerRenderOrder(lower, "topography:slope") < cartographicLayerRenderOrder(lower, "solar-irradiation"));
-assert.ok(cartographicLayerRenderOrder(upper, "topography:slope") > cartographicLayerRenderOrder(upper, "solar-irradiation"));
+// Earlier layers are rendered on top, matching MapView's descending z-index.
+assert.ok(cartographicLayerRenderOrder(lower, "topography:slope") > cartographicLayerRenderOrder(lower, "solar-irradiation"));
+assert.ok(cartographicLayerRenderOrder(upper, "topography:slope") < cartographicLayerRenderOrder(upper, "solar-irradiation"));
 
 console.log("Isolated terrain layer preference and render-order checks passed.");
