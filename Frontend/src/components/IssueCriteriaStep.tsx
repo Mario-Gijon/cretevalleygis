@@ -28,17 +28,23 @@ function criterionUnit(unit: string): string {
   return unit.replaceAll("/year", "/año");
 }
 
+function stateKey(value: string): string {
+  return value.toLocaleLowerCase("es").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
 function countText(coverage: IssueCoverage | null, criterion: IssuePreparationCriterion, alternativeCount: number): string {
   if (!coverage) return "Esperando datos";
   const cells = coverage.alternatives.flatMap(({ cells: matrix }) => matrix.filter((cell) => cell.criterion_id === criterion.id));
   const complete = cells.filter((cell) => cell.status === "available").length;
+  const eligible = cells.filter((cell) => cell.evaluation_eligible === true).length;
   const partial = cells.filter((cell) => cell.status === "partial_data").length;
   const pending = cells.filter((cell) => cell.status === "pending").length;
   const insufficient = cells.filter((cell) => cell.status === "insufficient_data").length;
   const incompatible = cells.filter((cell) => cell.status === "incompatible").length;
   if (!isSolarIssueCriterion(criterion)) {
     if (complete === 0 && pending === 0 && partial === 0 && insufficient === 0 && incompatible === 0) return "Sin datos";
-    return [complete > 0 && `${complete}/${alternativeCount} con datos`, pending > 0 && `${pending} sin análisis`,
+    return [complete > 0 && `${eligible}/${alternativeCount} evaluables${eligible < complete ? ` · ${complete - eligible} requieren revisión` : ""}`, pending > 0 && `${pending} sin análisis`,
       partial > 0 && `${partial} parcial${partial === 1 ? "" : "es"}`,
       insufficient > 0 && `${insufficient} insuficiente${insufficient === 1 ? "" : "s"}`,
       incompatible > 0 && `${incompatible} incompatible${incompatible === 1 ? "" : "s"}`].filter(Boolean).join(" · ");
@@ -54,6 +60,7 @@ function countText(coverage: IssueCoverage | null, criterion: IssuePreparationCr
 
 function statusTone(value: string): string {
   if (value.includes("incompatible")) return "incompatible";
+  if (value.includes("requieren revisión") || value.includes("Representatividad limitada")) return "limited";
   if (value.includes("parcial")) return "partial";
   if (value.includes("sin análisis") || value.includes("faltan análisis") || value.includes("Esperando")) return "pending";
   if (value.includes("Sin datos")) return "empty";
@@ -73,13 +80,25 @@ function cellValue(cell: IssueCoverageCell | undefined, criterion: IssuePreparat
 function cellState(cell: IssueCoverageCell | undefined, criterion: IssuePreparationCriterion, recoveryError: boolean): string {
   if (!cell) return recoveryError ? "Error" : "Sin revisar";
   if (isSolarIssueCriterion(criterion) && cell.value !== null && !cell.evaluation_eligible) return "Solo informativo";
+  if (!isSolarIssueCriterion(criterion) && cell.status === "available" && cell.evaluation_eligible !== true) {
+    if (cell.evaluation_reason === "physical_variable_undefined") return "No aplicable";
+    if (cell.evaluation_reason === "incomparable_scientific_sources") return "No comparable";
+    if (cell.evaluation_reason === "insufficient_representative_samples") return "Representatividad limitada";
+    if (cell.evaluation_reason === "incomplete_coverage") return "Cobertura incompleta";
+    return "Solo informativo";
+  }
+  if (!isSolarIssueCriterion(criterion) && cell.evaluation_eligible === true
+    && cell.representativeness?.state === "single_sample"
+    && criterion.eligibility_policy?.policy_id.includes("native-resolution")) return "Estimación · resolución nativa";
   switch (cell.status) {
     case "available": return "Disponible";
     case "pending": return "Sin análisis";
     case "partial_data": return "Parcial";
     case "insufficient_data": return "Insuficiente";
     case "incompatible": return "Incompatible";
+    case "not_applicable": return "No aplicable";
   }
+  return "Sin datos";
 }
 
 function solarReason(reason: string | null | undefined): string | null {
@@ -95,6 +114,21 @@ function solarReason(reason: string | null | undefined): string | null {
     geometry_incompatible: "Este criterio solo admite superficies.",
   };
   return messages[reason] ?? "El criterio no es evaluable con el conjunto actual.";
+}
+
+function objectiveReason(reason: string): string {
+  const messages: Record<string, string> = {
+    analysis_pending: "Completa y guarda el análisis topográfico desde la ficha de esta geometría.",
+    insufficient_data: "La fuente no contiene muestras válidas para este criterio.",
+    incomplete_coverage: "Los datos válidos no cubren toda la superficie.",
+    coverage_unverified: "No se pudo verificar la cobertura completa dentro del límite de cálculo.",
+    insufficient_representative_samples: "Hay datos, pero una sola muestra no permite representar este criterio.",
+    physical_variable_undefined: "La orientación no está definida físicamente en una superficie completamente plana.",
+    incomparable_scientific_sources: "Las alternativas usan fuentes o versiones científicas incompatibles.",
+    analysis_configuration_incompatible: "El análisis guardado no es compatible con la revisión de la geometría.",
+    geometry_incompatible: "Este criterio solo admite superficies.",
+  };
+  return messages[reason] ?? "El valor de referencia no cumple la política de evaluación automática.";
 }
 
 export function IssueCriteriaStep({
@@ -212,7 +246,7 @@ export function IssueCriteriaSummary({
   const totalCells = criteria.length * alternatives.length;
   const completeCells = coverage ? criteria.reduce((count, criterion) => count + alternatives.filter((alternative) => {
     const cell = rows.get(draftGeometryKey(alternative))?.find((item) => item.criterion_id === criterion.id);
-    return cell?.status === "available" && (!isSolarIssueCriterion(criterion) || cell.evaluation_eligible === true);
+    return cell?.evaluation_eligible === true;
   }).length, 0) : 0;
   const partialCells = coverage ? criteria.reduce((count, criterion) => count + alternatives.filter((alternative) =>
     rows.get(draftGeometryKey(alternative))?.find((item) => item.criterion_id === criterion.id)?.status === "partial_data").length, 0) : 0;
@@ -234,7 +268,7 @@ export function IssueCriteriaSummary({
       <div className="issue-review-metric"><strong>{criteria.length}</strong><span>Criterios</span></div>
       <div className="issue-review-metric issue-review-metric--availability" data-state={coverageError ? "error" : coverage ? "ready" : "pending"}>
         <strong>{coverageError ? "Error" : coverage ? `${completeCells}/${totalCells}` : "—"}</strong>
-        <span>{coverageError ? "al recuperar" : "con datos utilizables"}</span>
+        <span>{coverageError ? "al recuperar" : "evaluables"}</span>
       </div>
     </div>
     <div className="issue-review-table-header">
@@ -264,18 +298,31 @@ export function IssueCriteriaSummary({
               const value = cellValue(cell, criterion, recoveryError);
               const state = cellState(cell, criterion, recoveryError);
               return <td key={`${alternative.projectId}:${alternative.geometryId}:${criterion.id}`}>
-                <strong className="issue-matrix-value" data-state={state.toLocaleLowerCase("es").replaceAll(" ", "-")}>{value}</strong>
-                <span className="issue-matrix-state" data-state={state.toLocaleLowerCase("es").replaceAll(" ", "-")}>{state}</span>
-                {cell && (isSolar || cell.status !== "available") && <details className="issue-matrix-details">
+                <strong className="issue-matrix-value" data-state={stateKey(state)}>{value}</strong>
+                <span className="issue-matrix-state" data-state={stateKey(state)}>{state}</span>
+                {cell && (isSolar || cell.status !== "available" || cell.evaluation_eligible !== true
+                  || cell.representativeness?.state === "single_sample") && <details className="issue-matrix-details">
                   <summary>Detalles</summary><div>
-                    {isSolar && cell.quality && <span>Cobertura efectiva {formatValue(cell.quality.coverage.valid_surface_percent)}% · {cell.quality.counts.valid_cell_count} celdas válidas</span>}
+                    {!isSolar && cell.evaluation_reason && <span>{objectiveReason(cell.evaluation_reason)}</span>}
+                    {!isSolar && cell.representativeness?.state === "single_sample"
+                      && <span>Una muestra; la estimación describe la fuente a su resolución nativa.</span>}
+                    {!isSolar && cell.quality?.coverage_state && <span>Cobertura efectiva: {cell.quality.effective_valid_coverage_percent ?? cell.quality.valid_coverage_percent ?? "—"}%</span>}
+                    {!isSolar && cell.representativeness?.sample_count != null && <span>Muestras válidas: {cell.representativeness.sample_count}</span>}
+                    {!isSolar && cell.quality?.resolution_m && <span>Resolución: {cell.quality.resolution_m.x} × {cell.quality.resolution_m.y} m</span>}
+                    {!isSolar && cell.quality?.coverage_method && <span>Método de cobertura: {cell.quality.coverage_method}</span>}
+                    {!isSolar && cell.quality?.nodata != null && <span>NoData: {cell.quality.nodata}</span>}
+                    {!isSolar && typeof cell.provenance?.analysis_schema_version === "string" && <span>Versión de análisis: {cell.provenance.analysis_schema_version}</span>}
+                    {!isSolar && typeof cell.provenance?.analysis_algorithm_version === "string" && <span>Algoritmo: {cell.provenance.analysis_algorithm_version}</span>}
+                    {!isSolar && cell.quality?.source && <span>Fuente: {cell.quality.source}{cell.quality.source_version ? ` · ${cell.quality.source_version}` : ""}</span>}
+                    {!isSolar && cell.comparability?.message && <span>{cell.comparability.message}</span>}
+                    {isSolar && cell.quality?.coverage && cell.quality.counts && <span>Cobertura efectiva {formatValue(cell.quality.coverage.valid_surface_percent)}% · {cell.quality.counts.valid_cell_count} celdas válidas</span>}
                     {isSolar && cell.quality?.representativeness && <span>{cell.quality.representativeness.state === "single_cell" ? "Representatividad: una celda" : cell.quality.representativeness.state === "multiple_cells" ? "Representatividad: varias celdas" : "Sin celdas válidas"}</span>}
                     {reason && <span>{reason}</span>}
                     {!isSolar && cell.status === "pending" && <span>Completa y guarda el análisis desde la ficha de esta geometría en GIS.</span>}
                     {cell.status === "partial_data" && <span>El valor parcial es informativo y no se evalúa automáticamente.</span>}
                     {cell.status === "insufficient_data" && <span>No hay cobertura suficiente para este criterio.</span>}
                     {cell.status === "incompatible" && <span>Esta alternativa no es compatible con el criterio seleccionado.</span>}
-                    {isSolar && cell.quality?.representativeness.warnings.map((warning) => <span key={warning}>{warning}</span>)}
+                    {isSolar && cell.quality?.representativeness?.warnings?.map((warning) => <span key={warning}>{warning}</span>)}
                   </div>
                 </details>}
                 {!cell && recoveryError && <small className="issue-matrix-error">La revisión no devolvió datos para esta celda.</small>}

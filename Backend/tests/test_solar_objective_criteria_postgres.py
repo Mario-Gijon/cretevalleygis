@@ -495,7 +495,7 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
         self.assertEqual(preview_status, 200, issue_preview)
         self.assertEqual(preview_headers.get("Cache-Control"), "no-store")
         self.assertRegex(issue_preview["preparation_fingerprint"], r"^[0-9a-f]{64}$")
-        self.assertEqual(issue_preview["preparation_format_version"], "issue-preparation-sha256-v1")
+        self.assertEqual(issue_preview["preparation_format_version"], "issue-preparation-sha256-v2")
         self.assertTrue(issue_preview["solar_publication_eligibility"]["eligible"])
         self.assertEqual(issue_preview["criteria"], preview_request["criteria"])
         self.assertEqual(set(issue_preview["compatibility"]), set(preview_request["criteria"][:4]))
@@ -587,7 +587,7 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
                 "GET", f"/api/objective-comparison-publications/{published_ref['id']}"
             )
             self.assertEqual(read_status, 200, document)
-            self.assertEqual(document["publication_schema_version"], "objective-comparison-publication-1.2")
+            self.assertEqual(document["publication_schema_version"], "objective-comparison-publication-1.3")
             comparison_content = dict(document["comparison"])
             published_comparison_fingerprint = comparison_content.pop("content_fingerprint")
             self.assertIn("solar_catalog_version", comparison_content)

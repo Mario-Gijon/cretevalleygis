@@ -24,6 +24,8 @@ from app.objective_criteria import (
     analysis_variable,
     criterion_value,
     catalog_response,
+    evaluation_policy,
+    OBJECTIVE_EVALUATION_POLICY_VERSION,
 )
 
 
@@ -212,16 +214,24 @@ def _quality(variable: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
     return {
         "valid_coverage_percent": quality.get("valid_coverage_percent"),
+        "effective_valid_coverage_percent": quality.get("effective_valid_coverage_percent"),
+        "coverage_state": quality.get("coverage_state"),
+        "coverage_method": quality.get("coverage_method"),
+        "center_sample_surface_estimate_percent": quality.get("center_sample_surface_estimate_percent"),
         "valid_pixel_fraction_of_included_percent": quality.get("valid_pixel_fraction_of_included_percent"),
         "valid_pixel_count": quality.get("valid_pixel_count"),
         "included_pixel_count": quality.get("included_pixel_count"),
         "valid_surface_area_m2": quality.get("valid_surface_area_m2"),
+        "representativeness": quality.get("representativeness"),
+        "direction_pixel_count": quality.get("direction_pixel_count"),
         "raster_footprint_coverage_percent": quality.get("raster_footprint_coverage_percent"),
         "resolution_m": quality.get("resolution_m"),
         "crs": quality.get("crs"),
         "source": quality.get("source"),
         "source_version": quality.get("source_version"),
         "source_date": quality.get("source_date"),
+        "source_reference_period": quality.get("source_reference_period"),
+        "technical_generation_timestamp": quality.get("technical_generation_timestamp"),
         "nodata": quality.get("nodata"),
         "denominator_pixel_count": (
             distribution.get("denominator_pixel_count") if isinstance(distribution, dict) else None
@@ -245,35 +255,82 @@ def _cell(
     dependency = criterion.dependencies[0] if criterion.dependencies else None
     variable = analysis_variable(analysis_result, dependency) if dependency else None
 
+    policy = evaluation_policy(criterion_id)
     if not geometry_compatible:
         cell_status = "incompatible"
+        data_status = "incompatible"
         quality = None
     elif dependency is None:
         cell_status = "available" if value is not None else "insufficient_data"
+        data_status = "available" if value is not None else "insufficient_data"
         quality = None
     elif incompatible:
         cell_status = "incompatible"
+        data_status = "incompatible"
         value = None
         quality = None
     elif analysis is None:
         cell_status = "incompatible" if incompatible else "pending"
+        data_status = "incompatible" if incompatible else "pending"
         value = None
         quality = None
     elif analysis["data_status"] == "no_valid_data" or (isinstance(variable, dict) and variable.get("status") == "no_data") or value is None:
         cell_status = "insufficient_data"
-        value = None
+        data_status = "insufficient_data"
+        if value is None:
+            value = None
         quality = _quality(variable)
     elif isinstance(variable, dict) and variable.get("status") == "partial_data":
         cell_status = "partial_data"
+        data_status = "partial_data"
         quality = _quality(variable)
     else:
         cell_status = "available"
+        data_status = "available"
         quality = _quality(variable)
+
+    # Directional aspect percentages have no physical meaning on a completely
+    # flat surface. The flat-area proportion remains a separate valid criterion.
+    if (criterion_id.startswith("aspect-") and criterion_id != "aspect-flat-percent"
+        and cell_status == "available" and isinstance(quality, dict)
+        and quality.get("direction_pixel_count") == 0):
+        cell_status = "not_applicable"
+        data_status = "not_applicable"
+        value = None
+
+    evaluation_reason: str | None = None
+    if not geometry_compatible:
+        evaluation_reason = "geometry_incompatible"
+    elif dependency is None:
+        evaluation_reason = None if value is not None else "missing_reference_value"
+    elif cell_status == "pending":
+        evaluation_reason = "analysis_pending"
+    elif cell_status == "incompatible":
+        evaluation_reason = "analysis_configuration_incompatible"
+    elif cell_status == "not_applicable":
+        evaluation_reason = "physical_variable_undefined"
+    elif cell_status == "insufficient_data":
+        evaluation_reason = "insufficient_data"
+    elif cell_status == "partial_data":
+        coverage_state = (quality or {}).get("coverage_state")
+        evaluation_reason = "coverage_unverified" if coverage_state == "unverified" else "incomplete_coverage"
+    elif not isinstance(quality, dict) or quality.get("coverage_state") != "complete":
+        evaluation_reason = "coverage_unverified" if isinstance(quality, dict) and quality.get("coverage_state") == "unverified" else "incomplete_coverage"
+    elif int(quality.get("valid_pixel_count") or 0) < int(policy["minimum_valid_samples"]):
+        evaluation_reason = "insufficient_representative_samples"
+    elif policy["requires_directional_samples"] and int(quality.get("direction_pixel_count") or 0) == 0:
+        evaluation_reason = "physical_variable_undefined"
+
+    evaluation_eligible = evaluation_reason is None and value is not None
+    if evaluation_reason is None and not evaluation_eligible:
+        evaluation_reason = "missing_reference_value"
 
     provenance: dict[str, Any] = {
         "method": criterion.method if dependency is None else "stored-zonal-statistics-and-pixel-counts",
         "catalog_version": OBJECTIVE_CRITERIA_CATALOG_VERSION,
         "criterion_definition_version": criterion.definition_version,
+        "evaluation_policy_id": policy["policy_id"],
+        "evaluation_policy_version": OBJECTIVE_EVALUATION_POLICY_VERSION,
         "geometry_id": str(item.geometry_id),
         "geometry_revision": item.geometry_revision,
         "geometry_fingerprint": geometry_row["geometry_fingerprint"],
@@ -297,7 +354,16 @@ def _cell(
     return {
         "criterion_id": criterion.id,
         "definition_version": criterion.definition_version,
+        "eligibility_policy_id": policy["policy_id"],
+        "eligibility_policy_version": OBJECTIVE_EVALUATION_POLICY_VERSION,
         "value": value,
+        "reference_value": value,
+        "evaluation_value": value if evaluation_eligible else None,
+        "evaluation_eligible": evaluation_eligible,
+        "evaluation_reason": evaluation_reason,
+        "data_status": data_status,
+        "representativeness": (quality or {}).get("representativeness") if quality else None,
+        "comparability": {"state": "comparable", "reason": None},
         "unit": criterion.unit,
         "status": cell_status,
         "quality": quality,
@@ -318,12 +384,15 @@ def _resolution_signature(value: Any) -> tuple[float, float] | None:
 def _mark_cross_alternative_incomparability(
     alternatives: list[dict[str, Any]], criterion_ids: list[str]
 ) -> None:
-    """Prevent automatic evaluation when one criterion mixes known source scales."""
+    """Resolve scientific comparability without changing spatial data status."""
     compared_fields = {
         "resolution_m": lambda cell: _resolution_signature((cell.get("quality") or {}).get("resolution_m")),
         "source": lambda cell: (cell.get("quality") or {}).get("source"),
         "source_version": lambda cell: (cell.get("quality") or {}).get("source_version"),
         "source_date": lambda cell: (cell.get("quality") or {}).get("source_date"),
+        "source_reference_period": lambda cell: (cell.get("quality") or {}).get("source_reference_period"),
+        "analysis_schema_version": lambda cell: (cell.get("provenance") or {}).get("analysis_schema_version"),
+        "analysis_algorithm_version": lambda cell: (cell.get("provenance") or {}).get("analysis_algorithm_version"),
     }
     for criterion_id in criterion_ids:
         definition = CRITERION_BY_ID[criterion_id]
@@ -335,9 +404,9 @@ def _mark_cross_alternative_incomparability(
             for cell in alternative.get("cells", [])
             if cell.get("criterion_id") == criterion_id
             and cell.get("status") in {"available", "partial_data"}
-            and isinstance(cell.get("value"), (int, float))
-            and not isinstance(cell.get("value"), bool)
-            and math.isfinite(cell["value"])
+            and isinstance(cell.get("reference_value", cell.get("value")), (int, float))
+            and not isinstance(cell.get("reference_value", cell.get("value")), bool)
+            and math.isfinite(cell.get("reference_value", cell.get("value")))
         ]
         if len(cells) < 2:
             continue
@@ -349,23 +418,26 @@ def _mark_cross_alternative_incomparability(
                 different_fields.append(field)
         if not different_fields:
             continue
-        warning = (
-            "Selected alternatives use different " + ", ".join(different_fields)
-            + "; inspect the source scales before comparing these values automatically."
-        )
+        warning = "Las alternativas usan distintas procedencias científicas en: " + ", ".join(different_fields) + "."
         for cell in cells:
-            cell["status"] = "partial_data"
+            cell["evaluation_eligible"] = False
+            cell["evaluation_value"] = None
+            cell["evaluation_reason"] = "incomparable_scientific_sources"
+            cell["comparability"] = {
+                "state": "incompatible",
+                "reason": "different_scientific_sources",
+                "different_properties": different_fields,
+                "message": warning,
+            }
             quality = cell.get("quality")
             if isinstance(quality, dict):
                 quality["comparability"] = {
-                    "status": "different_source_scale",
+                    "status": "incompatible",
                     "different_properties": different_fields,
                 }
-                quality.setdefault("warnings", []).append(warning)
             provenance = cell.get("provenance")
             if isinstance(provenance, dict):
-                provenance["comparability"] = "different_source_scale"
-                provenance["warnings"] = [*provenance.get("warnings", []), warning]
+                provenance["comparability"] = "incompatible"
 
 
 async def _calculate(
@@ -415,7 +487,7 @@ async def _calculate(
         })
     _mark_cross_alternative_incomparability(alternatives, payload.criteria)
     return {
-        "schema_version": "objective-comparison-1.1",
+        "schema_version": "objective-comparison-1.2",
         "catalog_version": OBJECTIVE_CRITERIA_CATALOG_VERSION,
         "project_id": str(project_id),
         "criteria": [CRITERION_BY_ID[criterion_id].as_dict() for criterion_id in payload.criteria],
@@ -510,6 +582,31 @@ def _publication_criteria(document: dict[str, Any]) -> list[dict[str, Any]]:
                 "definition_available": False,
             })
     return result
+
+
+def _has_current_objective_policy(document: dict[str, Any]) -> bool:
+    if (document.get("schema_version") != "objective-comparison-1.2"
+        or document.get("catalog_version") != OBJECTIVE_CRITERIA_CATALOG_VERSION):
+        return False
+    criterion_ids = document.get("selection", {}).get("criteria", [])
+    for alternative in document.get("alternatives", []):
+        by_id = {cell.get("criterion_id"): cell for cell in alternative.get("cells", [])}
+        for criterion_id in criterion_ids:
+            cell = by_id.get(criterion_id)
+            policy = evaluation_policy(criterion_id)
+            if (not isinstance(cell, dict)
+                or cell.get("eligibility_policy_id") != policy["policy_id"]
+                or cell.get("eligibility_policy_version") != OBJECTIVE_EVALUATION_POLICY_VERSION
+                or cell.get("reference_value") != cell.get("value")
+                or not isinstance(cell.get("evaluation_eligible"), bool)
+                or (cell.get("evaluation_eligible") is True
+                    and (cell.get("evaluation_value") != cell.get("reference_value")
+                         or isinstance(cell.get("evaluation_value"), bool)
+                         or not isinstance(cell.get("evaluation_value"), (int, float))
+                         or not math.isfinite(cell["evaluation_value"])))
+                or (cell.get("evaluation_eligible") is False and cell.get("evaluation_value") is not None)):
+                return False
+    return True
 
 
 async def _publication_analysis_snapshots(
@@ -613,17 +710,20 @@ def publication_document(
         "cell_count": len(cells),
         "null_value_count": null_value_count,
         "partial_value_count": partial_value_count,
+        "evaluation_ineligible_count": sum(cell.get("evaluation_eligible") is not True for cell in cells),
+        "incomplete_coverage_count": sum(cell.get("data_status") == "partial_data" for cell in cells),
+        "pending_data_count": sum(cell.get("data_status") == "pending" for cell in cells),
+        "insufficient_data_count": sum(cell.get("data_status") == "insufficient_data" for cell in cells),
+        "incomparable_count": sum((cell.get("comparability") or {}).get("state") == "incompatible" for cell in cells),
+        "not_applicable_count": sum(cell.get("status") == "not_applicable" for cell in cells),
         "analysis_count": len(analyses),
         "analysis_results_available": sum(item["availability"] == "available" for item in analyses),
         "analysis_results_unavailable": sum(item["availability"] != "available" for item in analyses),
-        "partial": any(cell.get("value") is None or cell.get("status") != "available" for cell in cells)
+        "partial": any(cell.get("data_status") == "partial_data" or cell.get("status") == "partial_data" for cell in cells)
         or any(item["availability"] != "available" for item in analyses),
     }
     result = {
-        "publication_schema_version": (
-            "objective-comparison-publication-1.2" if solar_cells
-            else "objective-comparison-publication-1.1"
-        ),
+        "publication_schema_version": "objective-comparison-publication-1.3",
         "source": source,
         "criteria": _publication_criteria(document),
         "comparison": document,
@@ -646,11 +746,9 @@ def publication_document(
                 for cell in solar_cells
             ),
         })
-        result.update({
-            "solar_analyses": snapshots,
-            "solar_compatibility": solar_compatibility or {},
-            "preparation_identity": preparation_identity,
-        })
+        result.update({"solar_analyses": snapshots, "solar_compatibility": solar_compatibility or {}})
+    if preparation_identity is not None:
+        result["preparation_identity"] = preparation_identity
     return result
 
 
@@ -700,6 +798,11 @@ async def create_objective_comparison_publication(
                 raise HTTPException(status_code=412, detail="The comparison changed since it was read.")
             document = _json_document(saved["comparison_payload"])
             document = {**document, "content_fingerprint": saved["content_fingerprint"].strip()}
+            if not _has_current_objective_policy(document):
+                raise HTTPException(status_code=409, detail={
+                    "code": "comparison_review_required",
+                    "message": "Recalcula y revisa la comparación con la política de elegibilidad actual antes de publicarla.",
+                })
             geometry_ids = [UUID(item["geometry_id"]) for item in document["selection"]["alternatives"]]
             geometry_cursor = await connection.execute(
                 "SELECT id, geometry_revision FROM gis.geometries WHERE project_id = %s AND id = ANY(%s)",

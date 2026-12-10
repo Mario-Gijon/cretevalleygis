@@ -112,7 +112,9 @@ def _validate_issue_solar_publication(
     provenance = reference["provenance"]
     publication_id = provenance.get("publicationId")
     snapshot_id = provenance.get("snapshotId")
-    if publication.get("publication_schema_version") != "objective-comparison-publication-1.2" \
+    if publication.get("publication_schema_version") not in {
+        "objective-comparison-publication-1.2", "objective-comparison-publication-1.3"
+    } \
             or str(publication.get("id")) != publication_id \
             or reference.get("geometryId") != geometry_id:
         raise HTTPException(status_code=409, detail="The referenced solar publication does not match the Issue source.")

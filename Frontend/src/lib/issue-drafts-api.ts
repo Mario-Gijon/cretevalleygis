@@ -45,6 +45,20 @@ export function hasExactSolarPreparation({
     && /^[a-f0-9]{64}$/.test(preparationFingerprint ?? ""));
 }
 
+export function hasExactIssuePreparation({
+  criteriaSelected, preparationReviewed, objectiveEligible, solarSelected, solarEligible, preparationFingerprint,
+}: {
+  criteriaSelected: boolean;
+  preparationReviewed: boolean;
+  objectiveEligible: boolean;
+  solarSelected: boolean;
+  solarEligible: boolean;
+  preparationFingerprint?: string | null;
+}): boolean {
+  return !criteriaSelected || (preparationReviewed && objectiveEligible
+    && (!solarSelected || solarEligible) && /^[a-f0-9]{64}$/.test(preparationFingerprint ?? ""));
+}
+
 async function draftRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await protectedFetch(`/dss-auth/gis/drafts/${path}`, { credentials: "same-origin", ...init });
   const result = await response.json().catch(() => null);

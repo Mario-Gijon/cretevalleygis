@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from fastapi import FastAPI, HTTPException
 
 from app.auth import Principal
+from app.objective_criteria import OBJECTIVE_EVALUATION_POLICY_VERSION
 from app.issue_preparation import (
     IssuePreparationSelection,
     IssuePreviewSelection,
@@ -198,6 +199,7 @@ class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
             })
 
         catalog = _preparation_catalog()
+        self.assertEqual(catalog["evaluation_policy_version"], OBJECTIVE_EVALUATION_POLICY_VERSION)
         solar = [item for item in catalog["criteria"] if item["category"] == "solar"]
         self.assertEqual(len(solar), 4)
         self.assertTrue(all(item["preview_available"] and item["publication_available"] for item in solar))
@@ -213,7 +215,9 @@ class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
             "draftVersion": 7,
             "alternatives": [{"projectId": PROJECT_A, "geometryId": UUID(int=7), "version": "a" * 64}],
         }
-        traditional = IssuePublicationSelection.model_validate({**common, "criteria": ["geometry-area-ha"]})
+        traditional = IssuePublicationSelection.model_validate({
+            **common, "criteria": ["geometry-area-ha"], "preparationFingerprint": "a" * 64,
+        })
         solar = IssuePublicationSelection.model_validate({
             **common, "criteria": [SOLAR_OBJECTIVE_CRITERIA[0].id], "preparationFingerprint": "b" * 64,
         })
@@ -331,7 +335,7 @@ class IssuePreparationTests(unittest.IsolatedAsyncioTestCase):
             solar_compatibility={"solar-criterion": {"state": "compatible"}},
             preparation_identity={"fingerprint": "a" * 64},
         )
-        self.assertEqual(document["publication_schema_version"], "objective-comparison-publication-1.2")
+        self.assertEqual(document["publication_schema_version"], "objective-comparison-publication-1.3")
         self.assertEqual(document["completeness"]["analysis_count"], 0)
         self.assertEqual(document["completeness"]["solar_snapshot_count"], 1)
         self.assertEqual(document["completeness"]["solar_evaluation_eligible_count"], 1)

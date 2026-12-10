@@ -21,8 +21,9 @@ from terrain_derivative_config import ASPECT_LEGEND, SLOPE_BREAKS
 from terrain_request import MAX_RASTER_PIXELS
 
 
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.2"
 CHUNK_ROWS = 256
+MAX_EXACT_COVERAGE_WINDOW_CELLS = 2_000_000
 # prepare-terrain.py uses this threshold when identifying flat cells whose raw
 # GDAL aspect value remains NoData.
 FLAT_SLOPE_THRESHOLD_PERCENT = 1e-6
@@ -313,6 +314,112 @@ def _raster_footprint_coverage_percent(
     return min(100.0, area * 100.0 / polygon_area_m2)
 
 
+def _effective_valid_footprint(
+    dataset: gdal.Dataset,
+    valid_mask: np.ndarray | None,
+    window: tuple[int, int, int, int] | None,
+    geometry: ogr.Geometry,
+    polygon_area_m2: float,
+) -> dict[str, Any]:
+    """Measure the exact union of valid pixel footprints inside a polygon.
+
+    Statistics still use the established pixel-center sample. This separate
+    spatial check vectorizes valid cells and measures their intersection with
+    the geometry in EPSG:6933. Large windows fail closed at a fixed cell bound.
+    """
+    if window is None:
+        return {
+            "state": "no_data",
+            "valid_surface_area_m2": 0.0,
+            "valid_coverage_percent": 0.0,
+            "method": "valid-pixel-footprint-intersection-equal-area-6933-v1",
+        }
+    if valid_mask is None:
+        return {
+            "state": "unverified" if valid_mask is None else "no_data",
+            "valid_surface_area_m2": None if valid_mask is None else 0.0,
+            "valid_coverage_percent": None if valid_mask is None else 0.0,
+            "method": "valid-pixel-footprint-intersection-equal-area-6933-v1",
+        }
+    xoff, yoff, width, height = window
+    if width * height > MAX_EXACT_COVERAGE_WINDOW_CELLS:
+        return {
+            "state": "unverified",
+            "valid_surface_area_m2": None,
+            "valid_coverage_percent": None,
+            "method": "resource-bound-exceeded",
+        }
+    if not np.any(valid_mask):
+        return {
+            "state": "no_data",
+            "valid_surface_area_m2": 0.0,
+            "valid_coverage_percent": 0.0,
+            "method": "valid-pixel-footprint-intersection-equal-area-6933-v1",
+        }
+
+    source_transform = dataset.GetGeoTransform()
+    mask_transform = (
+        source_transform[0] + xoff * source_transform[1] + yoff * source_transform[2],
+        source_transform[1],
+        source_transform[2],
+        source_transform[3] + xoff * source_transform[4] + yoff * source_transform[5],
+        source_transform[4],
+        source_transform[5],
+    )
+    raster = gdal.GetDriverByName("MEM").Create("", width, height, 1, gdal.GDT_Byte)
+    raster.SetGeoTransform(mask_transform)
+    raster.SetProjection(dataset.GetProjectionRef())
+    raster.GetRasterBand(1).WriteArray(valid_mask.astype(np.uint8, copy=False))
+
+    vector = ogr.GetDriverByName("Memory").CreateDataSource("valid-cell-footprints")
+    raster_srs = _raster_crs(dataset)
+    layer = vector.CreateLayer("valid_cells", srs=raster_srs, geom_type=ogr.wkbPolygon)
+    layer.CreateField(ogr.FieldDefn("value", ogr.OFTInteger))
+    footprint_band = raster.GetRasterBand(1)
+    if gdal.Polygonize(footprint_band, footprint_band, layer, 0, [], callback=None) != 0:
+        raise RuntimeError("could not polygonize valid raster cells")
+
+    equal_area = osr.SpatialReference()
+    if equal_area.ImportFromEPSG(6933) != 0:
+        raise ValueError("could not initialize the equal-area coordinate system")
+    equal_area.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    to_equal_area = osr.CoordinateTransformation(raster_srs, equal_area)
+    covered_area_m2 = 0.0
+    layer.ResetReading()
+    for feature in layer:
+        cell_region = feature.GetGeometryRef()
+        if cell_region is None:
+            continue
+        try:
+            clipped = cell_region.Intersection(geometry)
+        except RuntimeError as error:
+            raise ValueError("could not intersect valid pixel footprints with the polygon") from error
+        if clipped is None or clipped.IsEmpty():
+            continue
+        try:
+            if clipped.Transform(to_equal_area) != 0:
+                raise ValueError("could not transform valid pixel coverage to equal-area coordinates")
+            covered_area_m2 += float(clipped.GetArea())
+        except (RuntimeError, ValueError) as error:
+            raise ValueError("could not measure valid pixel footprint coverage") from error
+    if not math.isfinite(covered_area_m2) or covered_area_m2 < 0:
+        raise ValueError("valid pixel footprint coverage is invalid")
+
+    # This is solely an overlay floating-point tolerance (1e-9 relative or
+    # one square millimetre), not a scientific percentage allowance.
+    area_tolerance_m2 = max(1e-6, polygon_area_m2 * 1e-9)
+    if covered_area_m2 >= polygon_area_m2 - area_tolerance_m2:
+        coverage_state = "complete"
+    else:
+        coverage_state = "partial"
+    return {
+        "state": coverage_state,
+        "valid_surface_area_m2": min(covered_area_m2, polygon_area_m2),
+        "valid_coverage_percent": min(100.0, covered_area_m2 * 100.0 / polygon_area_m2),
+        "method": "valid-pixel-footprint-intersection-equal-area-6933-v1",
+    }
+
+
 class _Accumulator:
     """Streaming population statistics and category counts."""
 
@@ -438,13 +545,14 @@ def _variable_result(
     polygon_area_m2: float,
     pixel_area_m2: float,
     raster_footprint_coverage_percent: float,
+    effective_coverage: dict[str, Any],
     resolution_m: list[float],
     distribution: dict[str, Any] | None = None,
     warnings: list[str] | None = None,
     include_summary: bool = True,
 ) -> dict[str, Any]:
     valid_pixel_fraction = accumulator.count * 100 / included_pixel_count if included_pixel_count else 0.0
-    valid_coverage = min(100.0, accumulator.count * pixel_area_m2 * 100 / polygon_area_m2)
+    center_sample_surface_estimate = min(100.0, accumulator.count * pixel_area_m2 * 100 / polygon_area_m2)
     variable_warnings = list(warnings or [])
     if accumulator.count == 0:
         variable_warnings.append(f"No valid {label} pixels intersect the polygon.")
@@ -453,45 +561,47 @@ def _variable_result(
             variable_warnings.append(
                 f"Only {accumulator.count} of {included_pixel_count} included {label} pixels contain valid data."
             )
-        if raster_footprint_coverage_percent < 100.0 - 1e-6:
-            variable_warnings.append(
-                f"The raster footprint covers {raster_footprint_coverage_percent:.1f}% of the polygon."
-            )
+        if effective_coverage["state"] == "partial":
+            variable_warnings.append("Valid raster cells do not cover the full polygon footprint.")
+        elif effective_coverage["state"] == "unverified":
+            variable_warnings.append("Exact valid-pixel coverage could not be verified within the resource limit.")
         if accumulator.count == 1:
             variable_warnings.append(
-                f"Only one valid {label} pixel intersects the polygon; spatial variability cannot be assessed."
+                f"One valid {label} sample represents the source at its native resolution; spatial variability cannot be assessed."
             )
 
     nodata = band.GetNoDataValue()
     if nodata is not None and not math.isfinite(nodata):
         nodata = None
     result: dict[str, Any] = {
-        "status": (
-            "no_data" if accumulator.count == 0 else
-            "partial_data" if (
-                accumulator.count < included_pixel_count
-                or raster_footprint_coverage_percent < 100.0 - 1e-6
-                or accumulator.count == 1
-            ) else "available"
-        ),
+        "status": "no_data" if accumulator.count == 0 else "available" if effective_coverage["state"] == "complete" else "partial_data",
+        "data_status": "no_valid_data" if accumulator.count == 0 else "available",
         "unit": unit,
         "statistics": accumulator.summary() if include_summary else None,
         "quality": {
             "included_pixel_count": included_pixel_count,
             "valid_pixel_count": accumulator.count,
-            "valid_coverage_percent": _json_number(valid_coverage),
+            "valid_coverage_percent": _json_number(effective_coverage["valid_coverage_percent"]) if effective_coverage["valid_coverage_percent"] is not None else None,
+            "effective_valid_coverage_percent": _json_number(effective_coverage["valid_coverage_percent"]) if effective_coverage["valid_coverage_percent"] is not None else None,
+            "coverage_state": effective_coverage["state"],
+            "coverage_method": effective_coverage["method"],
+            "center_sample_surface_estimate_percent": _json_number(center_sample_surface_estimate),
             "valid_pixel_fraction_of_included_percent": _json_number(valid_pixel_fraction),
-            "valid_surface_area_m2": _json_number(accumulator.count * pixel_area_m2),
+            "valid_surface_area_m2": _json_number(effective_coverage["valid_surface_area_m2"]) if effective_coverage["valid_surface_area_m2"] is not None else None,
             "raster_footprint_coverage_percent": _json_number(raster_footprint_coverage_percent),
+            "representativeness": {
+                "state": "none" if accumulator.count == 0 else "single_sample" if accumulator.count == 1 else "multiple_samples",
+                "sample_count": accumulator.count,
+            },
             "resolution_m": {"x": _json_number(resolution_m[0]), "y": _json_number(resolution_m[1])},
             "crs": _crs_label(_raster_crs(dataset)),
             "source": _source_metadata(dataset),
             "source_version": _source_detail_metadata(
                 dataset, ("PRODUCT_VERSION", "DATA_VERSION", "VERSION")
             ),
-            "source_date": _source_detail_metadata(
-                dataset, ("ACQUISITION_DATE", "DATA_DATE", "DATE", "TIFFTAG_DATETIME")
-            ),
+            "source_date": _source_detail_metadata(dataset, ("ACQUISITION_DATE", "DATA_DATE", "DATE")),
+            "source_reference_period": _source_detail_metadata(dataset, ("REFERENCE_PERIOD", "PERIOD", "TIME_RANGE")),
+            "technical_generation_timestamp": _source_detail_metadata(dataset, ("TIFFTAG_DATETIME", "DATE_CREATED")),
             "nodata": nodata,
         },
         "warnings": variable_warnings,
@@ -571,6 +681,10 @@ def calculate_zonal_terrain_statistics(
     elevation_acc = _Accumulator()
     slope_acc = _Accumulator(len(SLOPE_BREAKS))
     aspect_acc = _Accumulator(len(ASPECT_LEGEND))
+    exact_coverage_available = window is not None and width * height <= MAX_EXACT_COVERAGE_WINDOW_CELLS
+    elevation_footprint_mask = np.zeros((height, width), dtype=bool) if exact_coverage_available else None
+    slope_footprint_mask = np.zeros((height, width), dtype=bool) if exact_coverage_available else None
+    aspect_footprint_mask = np.zeros((height, width), dtype=bool) if exact_coverage_available else None
     aspect_flat_count = 0
     slope_invalid_count = 0
     aspect_invalid_count = 0
@@ -590,22 +704,24 @@ def calculate_zonal_terrain_statistics(
             for band in (elevation_band, slope_band, aspect_band)
         ]
 
-        elevation_valid = row_mask & _is_valid(
-            elevation_values, elevation_band.GetNoDataValue(), raster_masks[0]
-        )
+        elevation_raw_valid = _is_valid(elevation_values, elevation_band.GetNoDataValue(), raster_masks[0])
+        elevation_valid = row_mask & elevation_raw_valid
         elevation_acc.add(elevation_values[elevation_valid])
 
-        slope_valid = row_mask & _is_valid(slope_values, slope_band.GetNoDataValue(), raster_masks[1])
-        slope_valid &= slope_values >= 0
+        slope_raw_valid = _is_valid(slope_values, slope_band.GetNoDataValue(), raster_masks[1])
+        slope_raw_valid &= slope_values >= 0
+        slope_valid = row_mask & slope_raw_valid
         slope_invalid_count += int(np.count_nonzero(
             row_mask & _is_valid(slope_values, slope_band.GetNoDataValue(), raster_masks[1]) & (slope_values < 0)
         ))
         valid_slopes = slope_values[slope_valid]
         slope_acc.add(valid_slopes, _slope_category_counts(valid_slopes))
 
-        raw_aspect_valid = row_mask & _is_valid(aspect_values, aspect_band.GetNoDataValue(), raster_masks[2])
-        direction_valid = raw_aspect_valid & (aspect_values >= 0) & (aspect_values <= 360)
-        aspect_invalid_count += int(np.count_nonzero(raw_aspect_valid & ~direction_valid))
+        raw_aspect_valid = _is_valid(aspect_values, aspect_band.GetNoDataValue(), raster_masks[2])
+        direction_footprint_valid = raw_aspect_valid & (aspect_values >= 0) & (aspect_values <= 360)
+        direction_valid = row_mask & direction_footprint_valid
+        aspect_invalid_count += int(np.count_nonzero(row_mask & raw_aspect_valid & ~direction_footprint_valid))
+        flat_footprint = ~raw_aspect_valid & slope_raw_valid & (slope_values <= FLAT_SLOPE_THRESHOLD_PERCENT)
         flat = (
             row_mask
             & ~raw_aspect_valid
@@ -620,6 +736,12 @@ def calculate_zonal_terrain_statistics(
             _aspect_category_counts(directions, flat_count),
         )
 
+        if exact_coverage_available:
+            target = slice(row_offset, row_offset + rows)
+            elevation_footprint_mask[target] = elevation_raw_valid
+            slope_footprint_mask[target] = slope_raw_valid
+            aspect_footprint_mask[target] = direction_footprint_valid | flat_footprint
+
     # Flat cells have valid aspect coverage but no directional angle. Add them
     # after streaming so the numeric accumulator never treats them as angles.
     aspect_acc.count += aspect_flat_count
@@ -633,6 +755,15 @@ def calculate_zonal_terrain_statistics(
 
     slope_distribution = _slope_distribution(slope_acc.category_counts, slope_acc.count)
     aspect_distribution = _aspect_distribution(aspect_acc.category_counts, aspect_acc.count)
+    elevation_coverage = _effective_valid_footprint(
+        elevation_ds, elevation_footprint_mask, window, raster_geometry, polygon_area
+    )
+    slope_coverage = _effective_valid_footprint(
+        slope_ds, slope_footprint_mask, window, raster_geometry, polygon_area
+    )
+    aspect_coverage = _effective_valid_footprint(
+        aspect_ds, aspect_footprint_mask, window, raster_geometry, polygon_area
+    )
     slope_result = _variable_result(
         label="slope",
         unit="%",
@@ -643,6 +774,7 @@ def calculate_zonal_terrain_statistics(
         polygon_area_m2=polygon_area,
         pixel_area_m2=pixel_area_m2,
         raster_footprint_coverage_percent=raster_footprint_coverage,
+        effective_coverage=slope_coverage,
         resolution_m=resolution_m,
         distribution=slope_distribution,
         warnings=slope_warnings,
@@ -657,12 +789,14 @@ def calculate_zonal_terrain_statistics(
         polygon_area_m2=polygon_area,
         pixel_area_m2=pixel_area_m2,
         raster_footprint_coverage_percent=raster_footprint_coverage,
+        effective_coverage=aspect_coverage,
         resolution_m=resolution_m,
         distribution=aspect_distribution,
         warnings=aspect_warnings,
         include_summary=False,
     )
     aspect_result["flat_pixel_count"] = aspect_flat_count
+    aspect_result["quality"]["direction_pixel_count"] = aspect_acc.count - aspect_flat_count
     aspect_result["quality"]["north_reference"] = "grid_north"
     elevation_result = _variable_result(
         label="elevation",
@@ -674,6 +808,7 @@ def calculate_zonal_terrain_statistics(
         polygon_area_m2=polygon_area,
         pixel_area_m2=pixel_area_m2,
         raster_footprint_coverage_percent=raster_footprint_coverage,
+        effective_coverage=elevation_coverage,
         resolution_m=resolution_m,
     )
     if elevation_result["statistics"] is not None:

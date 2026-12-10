@@ -7642,7 +7642,17 @@ button {
 .issue-matrix-state[data-state="insuficiente"] { background: color-mix(in srgb, #c98228 10%, var(--surface)); color: #85591e; }
 .issue-matrix-state[data-state="incompatible"],
 .issue-matrix-state[data-state="error"] { background: color-mix(in srgb, #b34842 9%, var(--surface)); color: #a13e38; }
+.issue-matrix-state[data-state="representatividad-limitada"],
+.issue-matrix-state[data-state="solo-informativo"],
+.issue-matrix-state[data-state="cobertura-incompleta"] { background: color-mix(in srgb, #c98228 10%, var(--surface)); color: #85591e; }
+.issue-matrix-state[data-state="no-comparable"] { background: color-mix(in srgb, #b34842 9%, var(--surface)); color: #a13e38; }
+.issue-matrix-state[data-state="estimacion-resolucion-nativa"] { background: color-mix(in srgb, var(--cv-teal) 11%, var(--surface)); color: #28725f; }
 .app-shell[data-theme="dark"] .issue-matrix-state[data-state="disponible"] { color: #91d2b8; }
+.app-shell[data-theme="dark"] .issue-matrix-state[data-state="representatividad-limitada"],
+.app-shell[data-theme="dark"] .issue-matrix-state[data-state="solo-informativo"],
+.app-shell[data-theme="dark"] .issue-matrix-state[data-state="cobertura-incompleta"] { color: #efc57c; }
+.app-shell[data-theme="dark"] .issue-matrix-state[data-state="no-comparable"] { color: #f0aaa1; }
+.app-shell[data-theme="dark"] .issue-matrix-state[data-state="estimacion-resolucion-nativa"] { color: #91d2b8; }
 .app-shell[data-theme="dark"] .issue-matrix-state[data-state="parcial"],
 .app-shell[data-theme="dark"] .issue-matrix-state[data-state="sin-análisis"],
 .app-shell[data-theme="dark"] .issue-matrix-state[data-state="insuficiente"] { color: #efc57c; }

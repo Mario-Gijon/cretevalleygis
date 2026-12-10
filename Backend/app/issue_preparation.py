@@ -25,6 +25,7 @@ from app.objective_comparisons import (
     _database_error,
     _fingerprint,
     _json_document,
+    _mark_cross_alternative_incomparability,
     _publication_analysis_snapshots,
     publication_document,
     canonical_json_bytes,
@@ -32,7 +33,10 @@ from app.objective_comparisons import (
     geometry_sha256,
     MAX_MATRIX_CELLS,
 )
-from app.objective_criteria import CRITERION_BY_ID, OBJECTIVE_CRITERIA_CATALOG_VERSION, catalog_response
+from app.objective_criteria import (
+    CRITERION_BY_ID, OBJECTIVE_CRITERIA_CATALOG_VERSION,
+    OBJECTIVE_EVALUATION_POLICY_VERSION, catalog_response, evaluation_policy,
+)
 from app.routers.projects import _version
 from app.solar_objective_criteria import (
     SOLAR_OBJECTIVE_CRITERIA_BY_ID,
@@ -48,7 +52,7 @@ from app.solar_zonal_fingerprints import geometry_fingerprint as solar_geometry_
 
 
 router = APIRouter(prefix="/api/issue-preparation", tags=["Issue preparation"])
-PREPARATION_FINGERPRINT_FORMAT = "issue-preparation-sha256-v1"
+PREPARATION_FINGERPRINT_FORMAT = "issue-preparation-sha256-v2"
 PREPARATION_FINGERPRINT_RE = r"^[0-9a-f]{64}$"
 
 
@@ -152,6 +156,10 @@ async def prepare_issue_comparisons(
         payload = ObjectiveComparisonRequest.model_construct(alternatives=alternatives, criteria=selection.criteria)
         result[project_id] = await _calculate(connection, project_id, payload, lock_geometries=lock, geometries=subset)
         result[project_id]["project_name"] = names_by_project[project_id]
+    _mark_cross_alternative_incomparability(
+        [alternative for comparison in result.values() for alternative in comparison["alternatives"]],
+        selection.criteria,
+    )
     return result
 
 
@@ -173,6 +181,7 @@ def _preparation_catalog() -> dict[str, Any]:
     return {
         "schema_version": "issue-preparation-catalog-1.0.0",
         "catalog_version": traditional["catalog_version"],
+        "evaluation_policy_version": traditional["evaluation_policy_version"],
         "solar_catalog_version": solar["catalog_version"],
         "categories": [*traditional["categories"], {"id": "solar", "name": "Energía solar"}],
         "criteria": criteria,
@@ -246,6 +255,7 @@ def _solar_compatibility_summary(resolved: dict[str, Any]) -> dict[str, Any]:
 def _criterion_identity(criterion_id: str) -> dict[str, Any]:
     traditional = CRITERION_BY_ID.get(criterion_id)
     if traditional is not None:
+        policy = evaluation_policy(criterion_id)
         return {
             "id": traditional.id,
             "definition_version": traditional.definition_version,
@@ -254,6 +264,8 @@ def _criterion_identity(criterion_id: str) -> dict[str, Any]:
             "dependencies": list(traditional.dependencies),
             "method": traditional.method,
             "geometry_types": list(traditional.geometry_types),
+            "eligibility_policy_id": policy["policy_id"],
+            "eligibility_policy_version": OBJECTIVE_EVALUATION_POLICY_VERSION,
         }
     solar = SOLAR_OBJECTIVE_CRITERIA_BY_ID[criterion_id]
     return {
@@ -313,6 +325,15 @@ def _preparation_fingerprint_payload(
                 "value": cell.get("value"),
                 "unit": cell.get("unit"),
                 "status": cell.get("status"),
+                "reference_value": cell.get("reference_value"),
+                "evaluation_value": cell.get("evaluation_value"),
+                "evaluation_eligible": cell.get("evaluation_eligible"),
+                "evaluation_reason": cell.get("evaluation_reason"),
+                "eligibility_policy_id": cell.get("eligibility_policy_id"),
+                "eligibility_policy_version": cell.get("eligibility_policy_version"),
+                "data_status": cell.get("data_status"),
+                "representativeness": cell.get("representativeness"),
+                "comparability": cell.get("comparability"),
                 "quality": cell.get("quality"),
                 "provenance": cell.get("provenance"),
             })
@@ -367,6 +388,7 @@ def _preparation_fingerprint_payload(
             "objective": OBJECTIVE_CRITERIA_CATALOG_VERSION,
             "solar": SOLAR_OBJECTIVE_CATALOG_VERSION if solar_ids else None,
         },
+        "objective_policy_version": OBJECTIVE_EVALUATION_POLICY_VERSION,
         "solar_policy_id": next(iter(SOLAR_OBJECTIVE_CRITERIA_BY_ID.values())).eligibility_policy_id if solar_ids else None,
         "traditional_reviewed_cells_identity": {
             "canonicalization": "sha256-canonical-json-v1",
@@ -411,6 +433,30 @@ def _solar_publication_eligibility(resolved: dict[str, Any] | None, solar_ids: l
     return {"state": "eligible" if not reasons else "blocked", "eligible": not reasons, "reasons": reasons}
 
 
+def _objective_publication_eligibility(
+    comparisons: dict[UUID, dict[str, Any]], selection: _IssueSelection, criterion_ids: list[str],
+) -> dict[str, Any]:
+    if not criterion_ids:
+        return {"state": "not_requested", "eligible": True, "reasons": []}
+    alternatives = {
+        UUID(item["geometry_id"]): item
+        for comparison in comparisons.values() for item in comparison["alternatives"]
+    }
+    reasons = []
+    for selected in selection.alternatives:
+        alternative = alternatives[selected.geometry_id]
+        for criterion_id in criterion_ids:
+            cell = next(cell for cell in alternative["cells"] if cell["criterion_id"] == criterion_id)
+            if cell.get("evaluation_eligible") is not True:
+                reasons.append({
+                    "criterion_id": criterion_id,
+                    "geometry_id": str(selected.geometry_id),
+                    "reason": cell.get("evaluation_reason") or cell.get("status"),
+                    "message": (cell.get("comparability") or {}).get("message"),
+                })
+    return {"state": "eligible" if not reasons else "blocked", "eligible": not reasons, "reasons": reasons}
+
+
 def _published_solar_cell(cell: dict[str, Any]) -> dict[str, Any]:
     value = cell.get("evaluation_value")
     if cell.get("evaluation_eligible") is not True or isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -442,6 +488,7 @@ def _preparation_identity(fingerprint: str, fingerprint_body: dict[str, Any]) ->
         "actor_user_id": fingerprint_body["actor_user_id"],
         "selection": fingerprint_body["selection"],
         "catalog_versions": fingerprint_body["catalog_versions"],
+        "objective_policy_version": fingerprint_body["objective_policy_version"],
         "solar_policy_id": fingerprint_body["solar_policy_id"],
         "traditional_reviewed_cells_identity": fingerprint_body["traditional_reviewed_cells_identity"],
         "solar_global_compatibility": fingerprint_body["solar_global_compatibility"],
@@ -648,12 +695,16 @@ async def preview_issue_preparation(
         for alternative in (solar_resolved or {}).get("alternatives", [])
     }
     fingerprint_body = _preparation_fingerprint_payload(principal, payload, comparisons, solar_resolved)
+    objective_ids = [criterion_id for criterion_id in payload.criteria if criterion_id in CRITERION_BY_ID]
+    objective_eligibility = _objective_publication_eligibility(comparisons, payload, objective_ids)
     solar_eligibility = _solar_publication_eligibility(solar_resolved, solar_ids)
     coverage = {
-        "schema_version": "issue-preparation-preview-1.0.0",
+        "schema_version": "issue-preparation-preview-1.1.0",
         "preparation_format_version": PREPARATION_FINGERPRINT_FORMAT,
         "preparation_fingerprint": _preparation_fingerprint(fingerprint_body),
         "solar_publication_eligibility": solar_eligibility,
+        "objective_publication_eligibility": objective_eligibility,
+        "objective_policy_version": OBJECTIVE_EVALUATION_POLICY_VERSION,
         "catalog_version": OBJECTIVE_CRITERIA_CATALOG_VERSION,
         "solar_catalog_version": SOLAR_OBJECTIVE_CATALOG_VERSION if solar_ids else None,
         "criteria": list(payload.criteria),
@@ -662,7 +713,7 @@ async def preview_issue_preparation(
             {
                 "projectId": str(item.project_id),
                 "geometryId": str(item.geometry_id),
-                "geometryRevision": revisions_by_geometry[item.geometry_id] if solar_ids else comparison_alternatives[item.geometry_id]["geometry_revision"],
+                "geometryRevision": comparison_alternatives[item.geometry_id]["geometry_revision"],
                 "cells": [
                     (
                         _compact_solar_cell(next(
@@ -672,7 +723,10 @@ async def preview_issue_preparation(
                         if criterion_id in SOLAR_OBJECTIVE_CRITERIA_BY_ID
                         else next(
                             {field: cell.get(field) for field in (
-                                "criterion_id", "unit", "status", "value", "quality", "provenance",
+                                "criterion_id", "definition_version", "eligibility_policy_id",
+                                "eligibility_policy_version", "unit", "status", "data_status", "value",
+                                "reference_value", "evaluation_value", "evaluation_eligible",
+                                "evaluation_reason", "representativeness", "comparability", "quality", "provenance",
                             )}
                             for cell in comparison_alternatives[item.geometry_id]["cells"]
                             if cell["criterion_id"] == criterion_id
@@ -697,9 +751,8 @@ class IssuePublicationSelection(_IssueSelection):
     @model_validator(mode="after")
     def check_publication_criteria(self) -> IssuePublicationSelection:
         _validate_publication_selection(self.criteria, self.alternatives)
-        solar_selected = any(criterion_id in SOLAR_OBJECTIVE_CRITERIA_BY_ID for criterion_id in self.criteria)
-        if solar_selected and self.preparation_fingerprint is None:
-            raise ValueError("preparationFingerprint is required when solar criteria are selected.")
+        if self.criteria and self.preparation_fingerprint is None:
+            raise ValueError("preparationFingerprint is required when GIS criteria are selected.")
         return self
 
 
@@ -781,7 +834,7 @@ async def publish_issue_preparation(
                         "code": "publication_set_conflict",
                         "message": "This draft version already has a different or incomplete immutable GIS publication set.",
                     })
-                if solar_ids and any(
+                if payload.criteria and any(
                     (document.get("preparation_identity") or {}).get("fingerprint") != payload.preparation_fingerprint
                     for document in existing_by_id.values()
                 ):
@@ -820,13 +873,21 @@ async def publish_issue_preparation(
                     )
                 fingerprint_body = _preparation_fingerprint_payload(principal, payload, comparisons, solar_resolved)
                 computed_fingerprint = _preparation_fingerprint(fingerprint_body)
-                if solar_ids and not hmac.compare_digest(computed_fingerprint, payload.preparation_fingerprint or ""):
+                if payload.criteria and not hmac.compare_digest(computed_fingerprint, payload.preparation_fingerprint or ""):
                     raise HTTPException(status_code=409, detail={
                         "code": "preparation_changed",
                         "message": "La preparación cambió desde la revisión. Actualiza y revisa de nuevo los valores antes de publicar.",
                         "preparation_format_version": PREPARATION_FINGERPRINT_FORMAT,
                     })
                 solar_eligibility = _solar_publication_eligibility(solar_resolved, solar_ids)
+                objective_ids = [criterion_id for criterion_id in payload.criteria if criterion_id in CRITERION_BY_ID]
+                objective_eligibility = _objective_publication_eligibility(comparisons, payload, objective_ids)
+                if not objective_eligibility["eligible"]:
+                    raise HTTPException(status_code=422, detail={
+                        "code": "objective_criteria_not_evaluable",
+                        "message": "Hay criterios GIS seleccionados que no pueden evaluarse automáticamente en todas las alternativas.",
+                        "reasons": objective_eligibility["reasons"],
+                    })
                 if solar_ids and not solar_eligibility["eligible"]:
                     raise HTTPException(status_code=422, detail={
                         "code": "solar_criteria_not_publishable",
@@ -835,12 +896,11 @@ async def publish_issue_preparation(
                     })
 
                 solar_snapshots = []
-                preparation_identity = None
+                preparation_identity = _preparation_identity(computed_fingerprint, fingerprint_body) if payload.criteria else None
                 if solar_ids:
                     solar_snapshots = await _publication_solar_snapshots(
                         connection, payload, comparisons, solar_resolved,
                     )
-                    preparation_identity = _preparation_identity(computed_fingerprint, fingerprint_body)
                     _merge_solar_publication_cells(comparisons, payload, solar_resolved)
 
                 documents: dict[UUID, dict[str, Any]] = {}

@@ -150,13 +150,28 @@ class ZonalStatisticsTests(unittest.TestCase):
             self.assertEqual(result[name]["quality"]["valid_pixel_count"], 0)
         self.assertEqual(analysis_data_status(result), "no_valid_data")
 
-    def test_one_pixel_sample_is_partial_without_a_percentage_cutoff(self) -> None:
+    def test_one_pixel_inside_its_full_footprint_is_available_but_limited(self) -> None:
         geometry = self.geometry([[self.rectangle(ORIGIN_X, ORIGIN_Y - 30, ORIGIN_X + 30, ORIGIN_Y)]])
         result = self.calculate(geometry)
 
-        self.assertGreater(result["elevation"]["quality"]["valid_coverage_percent"], 90)
-        self.assertEqual(result["elevation"]["status"], "partial_data")
-        self.assertTrue(any("Only one valid elevation pixel" in item for item in result["elevation"]["warnings"]))
+        elevation = result["elevation"]
+        self.assertEqual(elevation["quality"]["valid_coverage_percent"], 100.0)
+        self.assertGreater(elevation["quality"]["center_sample_surface_estimate_percent"], 99.9)
+        self.assertLess(elevation["quality"]["center_sample_surface_estimate_percent"], 100.0)
+        self.assertEqual(elevation["quality"]["coverage_state"], "complete")
+        self.assertEqual(elevation["quality"]["representativeness"]["state"], "single_sample")
+        self.assertEqual(elevation["status"], "available")
+        self.assertTrue(any("One valid elevation sample" in item for item in elevation["warnings"]))
+
+    def test_one_pixel_center_estimate_is_not_used_as_spatial_coverage(self) -> None:
+        geometry = self.geometry([[self.rectangle(ORIGIN_X + 1, ORIGIN_Y - 39, ORIGIN_X + 29, ORIGIN_Y)]])
+        result = self.calculate(geometry)
+
+        elevation = result["elevation"]
+        self.assertEqual(elevation["quality"]["valid_pixel_count"], 1)
+        self.assertEqual(elevation["quality"]["coverage_state"], "complete")
+        self.assertEqual(elevation["quality"]["valid_coverage_percent"], 100.0)
+        self.assertLess(elevation["quality"]["center_sample_surface_estimate_percent"], 100.0)
 
     def test_geometry_crossing_raster_edge_is_partial_even_when_all_sampled_pixels_are_valid(self) -> None:
         geometry = self.geometry([[self.rectangle(ORIGIN_X, ORIGIN_Y - 30, ORIGIN_X + 120, ORIGIN_Y)]])

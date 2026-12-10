@@ -104,6 +104,15 @@ SUPPORTED_ANALYSIS_SCHEMA_VERSIONS = {
     LEGACY_ANALYSIS_SCHEMA_VERSION: LEGACY_TERRAIN_PREPARATION_VERSION,
     PREVIOUS_ANALYSIS_SCHEMA_VERSION: PREVIOUS_TERRAIN_PREPARATION_VERSION,
     ANALYSIS_SCHEMA_VERSION: TERRAIN_PREPARATION_VERSION,
+    # Keep immutable zonal-1.1 analyses readable after the coverage contract
+    # moves to 1.2. These entries are read compatibility only.
+    f"terrain-zonal-1.1-{LEGACY_DERIVATIVE_STYLE_VERSION}": LEGACY_TERRAIN_PREPARATION_VERSION,
+    f"terrain-zonal-1.1-{PREVIOUS_DERIVATIVE_STYLE_VERSION}-{PREVIOUS_TERRAIN_PREPARATION_VERSION}": PREVIOUS_TERRAIN_PREPARATION_VERSION,
+    f"terrain-zonal-1.1-{DERIVATIVE_STYLE_VERSION}-{TERRAIN_PREPARATION_VERSION}": TERRAIN_PREPARATION_VERSION,
+}
+SUPPORTED_ANALYSIS_ZONAL_SCHEMA_VERSIONS = {
+    schema: schema.split("-", 3)[2]
+    for schema in SUPPORTED_ANALYSIS_SCHEMA_VERSIONS
 }
 COPERNICUS_SOURCE = "Copernicus DEM GLO-30 Public"
 ANALYSIS_ID_PATTERN = re.compile(r"^[0-9a-f]{16}$")
@@ -1715,7 +1724,8 @@ def load_persisted_analysis(analysis_id: str) -> TerrainAnalysisJob | None:
         if tuple(saved.get("bbox_wgs84", ())) != bbox:
             return None
         result = saved.get("result")
-        if not isinstance(result, dict) or result.get("schema_version") != ZONAL_STATISTICS_SCHEMA_VERSION:
+        expected_zonal_schema = SUPPORTED_ANALYSIS_ZONAL_SCHEMA_VERSIONS.get(saved_schema_version)
+        if not isinstance(result, dict) or result.get("schema_version") != expected_zonal_schema:
             return None
         terrain_job_id = saved.get("terrain_job_id")
         if not isinstance(terrain_job_id, str) or not re.fullmatch(r"[0-9a-f]{16}", terrain_job_id):

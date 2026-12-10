@@ -21,6 +21,8 @@ from app.objective_criteria import (
     CRITERION_BY_ID,
     OBJECTIVE_CRITERIA,
     OBJECTIVE_CRITERIA_CATALOG_VERSION,
+    OBJECTIVE_EVALUATION_POLICIES,
+    OBJECTIVE_EVALUATION_POLICY_VERSION,
     catalog_response,
     criterion_value,
     spherical_area_m2,
@@ -44,6 +46,12 @@ class ObjectiveCriteriaTests(unittest.TestCase):
         self.assertEqual([item.id for item in OBJECTIVE_CRITERIA], FIXTURE["criterion_ids"])
         self.assertEqual(set(CRITERION_BY_ID), set(FIXTURE["criterion_ids"]))
         self.assertTrue(all(item["definition_version"] for item in catalog["criteria"]))
+        self.assertEqual(len(OBJECTIVE_EVALUATION_POLICIES), 21)
+        self.assertTrue(all(item["eligibility_policy"]["policy_version"] == OBJECTIVE_EVALUATION_POLICY_VERSION
+                            for item in catalog["criteria"]))
+        self.assertEqual(OBJECTIVE_EVALUATION_POLICIES["elevation-mean-m"]["minimum_valid_samples"], 1)
+        self.assertEqual(OBJECTIVE_EVALUATION_POLICIES["slope-mean-percent"]["minimum_valid_samples"], 1)
+        self.assertEqual(OBJECTIVE_EVALUATION_POLICIES["elevation-standard-deviation-m"]["minimum_valid_samples"], 2)
 
     def test_spherical_geometry_metrics_match_openlayers_10_11(self) -> None:
         for label, geometry in FIXTURE["geometries"].items():
@@ -133,6 +141,9 @@ class ObjectiveCriteriaTests(unittest.TestCase):
         alternatives = [
             {"cells": [{
                 "criterion_id": "elevation-mean-m", "value": 10.0, "status": "available",
+                "reference_value": 10.0, "evaluation_value": 10.0, "evaluation_eligible": True,
+                "evaluation_reason": None, "data_status": "available",
+                "comparability": {"state": "comparable", "reason": None},
                 "quality": {"resolution_m": {"x": resolution, "y": resolution}, "source": "DEM"},
                 "provenance": {},
             }]}
@@ -141,16 +152,18 @@ class ObjectiveCriteriaTests(unittest.TestCase):
 
         _mark_cross_alternative_incomparability(alternatives, ["elevation-mean-m"])
 
-        self.assertEqual([item["cells"][0]["status"] for item in alternatives], ["partial_data", "partial_data"])
-        self.assertEqual(
-            alternatives[0]["cells"][0]["quality"]["comparability"],
-            {"status": "different_source_scale", "different_properties": ["resolution_m"]},
-        )
+        self.assertEqual([item["cells"][0]["status"] for item in alternatives], ["available", "available"])
+        self.assertEqual([item["cells"][0]["data_status"] for item in alternatives], ["available", "available"])
+        self.assertEqual([item["cells"][0]["evaluation_eligible"] for item in alternatives], [False, False])
+        self.assertEqual(alternatives[0]["cells"][0]["comparability"]["different_properties"], ["resolution_m"])
 
     def test_identical_source_scales_remain_available(self) -> None:
         alternatives = [
             {"cells": [{
                 "criterion_id": "elevation-mean-m", "value": 10.0, "status": "available",
+                "reference_value": 10.0, "evaluation_value": 10.0, "evaluation_eligible": True,
+                "evaluation_reason": None, "data_status": "available",
+                "comparability": {"state": "comparable", "reason": None},
                 "quality": {"resolution_m": {"x": 30, "y": 30}, "source": "DEM", "crs": crs},
                 "provenance": {},
             }]}
@@ -165,6 +178,9 @@ class ObjectiveCriteriaTests(unittest.TestCase):
         alternatives = [
             {"cells": [{
                 "criterion_id": "elevation-mean-m", "value": 10.0, "status": "available",
+                "reference_value": 10.0, "evaluation_value": 10.0, "evaluation_eligible": True,
+                "evaluation_reason": None, "data_status": "available",
+                "comparability": {"state": "comparable", "reason": None},
                 "quality": {
                     "resolution_m": {"x": 30, "y": 30}, "source": "DEM",
                     "source_date": source_date,
@@ -176,11 +192,61 @@ class ObjectiveCriteriaTests(unittest.TestCase):
 
         _mark_cross_alternative_incomparability(alternatives, ["elevation-mean-m"])
 
-        self.assertEqual([item["cells"][0]["status"] for item in alternatives], ["partial_data", "partial_data"])
+        self.assertEqual([item["cells"][0]["status"] for item in alternatives], ["available", "available"])
+        self.assertEqual([item["cells"][0]["comparability"]["state"] for item in alternatives], ["incompatible", "incompatible"])
         self.assertEqual(
-            alternatives[0]["cells"][0]["quality"]["comparability"]["different_properties"],
+            alternatives[0]["cells"][0]["comparability"]["different_properties"],
             ["source_date"],
         )
+
+    def test_technical_generation_timestamp_and_crs_do_not_make_sources_incomparable(self) -> None:
+        alternatives = [
+            {"cells": [{
+                "criterion_id": "elevation-mean-m", "value": 10.0, "status": "available",
+                "reference_value": 10.0, "evaluation_value": 10.0, "evaluation_eligible": True,
+                "evaluation_reason": None, "data_status": "available",
+                "comparability": {"state": "comparable", "reason": None},
+                "quality": {"resolution_m": {"x": 30, "y": 30}, "source": "DEM",
+                            "technical_generation_timestamp": generated, "crs": crs},
+                "provenance": {},
+            }]}
+            for generated, crs in (("2026-01-01T10:00:00Z", "EPSG:32635"), ("2026-02-02T10:00:00Z", "EPSG:32636"))
+        ]
+        _mark_cross_alternative_incomparability(alternatives, ["elevation-mean-m"])
+        self.assertEqual([item["cells"][0]["comparability"]["state"] for item in alternatives], ["comparable", "comparable"])
+        self.assertEqual([item["cells"][0]["status"] for item in alternatives], ["available", "available"])
+
+    def test_single_sample_means_are_estimates_but_variability_and_extrema_are_blocked(self) -> None:
+        from copy import deepcopy
+
+        geometry = FIXTURE["geometries"]["polygon_with_hole"]
+        result = deepcopy(FIXTURE["analysis_result"])
+        for key in ("elevation", "slope", "aspect"):
+            result[key]["status"] = "available"
+            result[key]["quality"].update({
+                "coverage_state": "complete", "valid_coverage_percent": 100,
+                "effective_valid_coverage_percent": 100, "valid_pixel_count": 1,
+                "representativeness": {"state": "single_sample", "sample_count": 1},
+            })
+        result["aspect"]["quality"]["direction_pixel_count"] = 0
+        analysis = {
+            "id": UUID("11111111-1111-4111-8111-111111111111"), "analysis_job_id": "single-sample",
+            "analysis_schema_version": "terrain-zonal-1.2-style-v1", "analysis_algorithm_version": "synthetic-zonal-v2",
+            "source": "Synthetic DEM", "resolution_m": 30, "horizontal_crs": "EPSG:32635",
+            "data_status": "available", "result_fingerprint": "b" * 64,
+            "calculated_at": datetime(2026, 12, 1, tzinfo=timezone.utc), "result_payload": result,
+        }
+        row = {"geometry_object": geometry, "geometry_fingerprint": "a" * 64}
+        item = ObjectiveAlternative(geometry_id=UUID("22222222-2222-4222-8222-222222222222"), geometry_revision=1)
+        mean = _cell(item, "elevation-mean-m", row, analysis, False)
+        deviation = _cell(item, "elevation-standard-deviation-m", row, analysis, False)
+        maximum = _cell(item, "elevation-maximum-m", row, analysis, False)
+        self.assertTrue(mean["evaluation_eligible"])
+        self.assertEqual(mean["representativeness"]["state"], "single_sample")
+        self.assertFalse(deviation["evaluation_eligible"])
+        self.assertFalse(maximum["evaluation_eligible"])
+        self.assertEqual(deviation["evaluation_reason"], "insufficient_representative_samples")
+        self.assertEqual(_cell(item, "aspect-north-percent", row, analysis, False)["status"], "not_applicable")
 
     def test_publication_summary_separates_partial_values_from_empty_cells(self) -> None:
         geometry_id = UUID("33333333-3333-4333-8333-333333333333")

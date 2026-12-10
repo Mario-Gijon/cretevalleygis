@@ -8,7 +8,7 @@ import {
 } from "@/lib/issue-preparation-api";
 import { Button } from "@/components/ui/button";
 import {
-  discardSharedIssueDraft, generateSharedIssueDraft, getActiveIssueDraft, getSharedIssueDraft, hasExactSolarPreparation, IssueDraftApiError, saveSharedIssueSelection,
+  discardSharedIssueDraft, generateSharedIssueDraft, getActiveIssueDraft, getSharedIssueDraft, hasExactIssuePreparation, IssueDraftApiError, saveSharedIssueSelection,
   reviewSharedIssuePreparation, startSharedIssueDraft, type DraftGeometry, type DraftSelection, type SharedIssueDraft,
 } from "@/lib/issue-drafts-api";
 import { asDraftGeometry, draftGeometryKey, toggleDraftGeometry } from "@/lib/issue-selection";
@@ -133,7 +133,7 @@ export function IssueDraftSelector({
   const usableCriteria = new Set(catalog?.criteria.filter((criterion) => supportsSelection(criterion, alternatives)).map((item) => item.id));
   const incompatibleCriteria = selectedCriteria.filter((id) => !usableCriteria.has(id));
   const solarSelected = selectedCriteria.some((id) => id.startsWith("solar-irradiation-mean-pvgis6-"));
-  const incompatibleCells = hasIncompatibleIssueCells(coverage);
+  const incompatibleCells = hasIncompatibleIssueCells(coverage, selectedCriteria);
   const solarCriterionIds = new Set(catalog?.criteria.filter(isSolarIssueCriterion).map(({ id }) => id) ?? []);
   const persistedSolarSelected = (draft?.gis.criteria ?? []).some((id) => solarCriterionIds.has(id));
   const selected = new Set(alternatives.map(draftGeometryKey));
@@ -323,13 +323,15 @@ export function IssueDraftSelector({
       setError("La revisión contiene celdas incompatibles. Cambia la alternativa o el criterio y actualiza la revisión antes de generar.");
       return;
     }
-    if (!hasExactSolarPreparation({
-      solarSelected,
+    if (!hasExactIssuePreparation({
+      criteriaSelected: selectedCriteria.length > 0,
       preparationReviewed: draft.preparationReviewed === true,
+      objectiveEligible: coverage?.objective_publication_eligibility.eligible === true,
+      solarSelected,
       solarEligible: coverage?.solar_publication_eligibility.eligible === true,
       preparationFingerprint: coverage?.preparation_fingerprint,
     })) {
-      setError("Actualiza y confirma un preview solar exacto, completo y compatible antes de generar la selección.");
+      setError("Actualiza y confirma la revisión exacta de criterios, cobertura y comparabilidad antes de generar.");
       return;
     }
     if (draft.generatedSelectionCurrent) {
@@ -341,7 +343,7 @@ export function IssueDraftSelector({
     setError("");
     try {
       const updated = await generateSharedIssueDraft(
-        draft, generateMode, abort.current.signal, solarSelected ? coverage?.preparation_fingerprint : undefined,
+        draft, generateMode, abort.current.signal, selectedCriteria.length ? coverage?.preparation_fingerprint : undefined,
       );
       if (abort.current.signal.aborted) return;
       remote.current = updated;
@@ -423,7 +425,7 @@ export function IssueDraftSelector({
           }}>Quitar incompatibles</Button>
         </div>}
         {step > 0 && step < 2 && incompatibleCells && <div className="project-manager-message project-manager-message--error" role="alert">
-          <AlertTriangle size={16} /> La revisión contiene celdas incompatibles. Cambia la alternativa o el criterio y actualiza la revisión antes de generar.
+          <AlertTriangle size={16} /> Algún criterio seleccionado no cumple los requisitos de datos, representatividad o comparabilidad. Retira el criterio afectado o resuelve su limitación.
         </div>}
         {loading || projectStatus.loading ? <p role="status">Cargando…</p> : step === 2 ? <>
           {catalog && <section className="issue-review-section" aria-label="Resultados de la revisión">
@@ -495,13 +497,21 @@ export function IssueDraftSelector({
           <Button size="small" variant="outline" className="issue-footer-back" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 1 }); }}><ArrowLeft size={16} aria-hidden="true" /> Atrás</Button>
           <Button size="small" disabled={editBlocked || conflict || problems.length > 0 || !alternatives.length
             || incompatibleCriteria.length > 0 || incompatibleCells || (selectedCriteria.length > 0 && !coverage)
-            || (solarSelected && (!draft?.preparationReviewed || coverage?.solar_publication_eligibility.eligible !== true)) || !draft}
+            || !hasExactIssuePreparation({
+              criteriaSelected: selectedCriteria.length > 0,
+              preparationReviewed: draft?.preparationReviewed === true,
+              objectiveEligible: coverage?.objective_publication_eligibility.eligible === true,
+              solarSelected,
+              solarEligible: coverage?.solar_publication_eligibility.eligible === true,
+              preparationFingerprint: coverage?.preparation_fingerprint,
+            }) || !draft}
             className="issue-footer-primary" onClick={() => { void generate(); }}>{busy ? "Generando…" : draft?.generatedSelectionCurrent ? "Abrir borrador en DSS" : "Generar y abrir DSS"}<ArrowRight size={16} aria-hidden="true" /></Button>
-          {solarSelected && <small className="issue-solar-blocked">{coverage?.solar_publication_eligibility.eligible === true && draft?.preparationReviewed
-            ? "La revisión está confirmada para esta versión del borrador."
-            : coverage?.solar_publication_eligibility.eligible === false
-              ? "La cobertura o compatibilidad solar no permite publicar esta selección."
-              : "Revisa los resultados de esta selección antes de publicar."}</small>}
+          {selectedCriteria.length > 0 && <small className="issue-solar-blocked">{draft?.preparationReviewed && coverage?.objective_publication_eligibility.eligible === true
+            && (!solarSelected || coverage.solar_publication_eligibility.eligible === true)
+            ? "La revisión exacta está confirmada para esta selección."
+            : coverage?.objective_publication_eligibility.eligible === false || solarSelected && coverage?.solar_publication_eligibility.eligible === false
+              ? "Retira los criterios afectados o resuelve sus incidencias y vuelve a revisar."
+              : "Revisa los valores antes de publicar."}</small>}
         </> : step === 1 ? <>
           <Button size="small" variant="outline" className="issue-footer-back" disabled={editBlocked} onClick={() => { void save({ ...selection, step: 0 }); }}><ArrowLeft size={16} aria-hidden="true" /> Atrás</Button>
           <Button size="small" disabled={editBlocked || !catalog || problems.length > 0 || incompatibleCriteria.length > 0}

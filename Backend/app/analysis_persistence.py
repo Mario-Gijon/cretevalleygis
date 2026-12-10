@@ -378,7 +378,7 @@ def _persistent_analysis_algorithm_compatible(row: dict[str, Any], main: Any) ->
     if preparation_version != expected_preparation_version:
         return False
     expected_algorithm_version = (
-        f"zonal:{main.ZONAL_STATISTICS_SCHEMA_VERSION};"
+        f"zonal:{main.SUPPORTED_ANALYSIS_ZONAL_SCHEMA_VERSIONS.get(schema_version, main.ZONAL_STATISTICS_SCHEMA_VERSION)};"
         f"derivatives:{derivative_version};{derivative_algorithm}"
     )
     if expected_preparation_version != main.LEGACY_TERRAIN_PREPARATION_VERSION:

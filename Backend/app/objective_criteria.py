@@ -13,8 +13,9 @@ import math
 from typing import Any
 
 
-OBJECTIVE_CRITERIA_CATALOG_VERSION = "objective-criteria-1.0.0"
+OBJECTIVE_CRITERIA_CATALOG_VERSION = "objective-criteria-1.1.0"
 OBJECTIVE_CRITERION_DEFINITION_VERSION = "1.0.0"
+OBJECTIVE_EVALUATION_POLICY_VERSION = "objective-evaluation-policy-1.0.0"
 OPENLAYERS_SPHERE_RADIUS_M = 6_371_008.8
 
 
@@ -40,6 +41,7 @@ class ObjectiveCriterionDefinition:
             "dependencies": list(self.dependencies),
             "method": self.method,
             "definition_version": self.definition_version,
+            "eligibility_policy": dict(OBJECTIVE_EVALUATION_POLICIES[self.id]),
         }
 
 
@@ -74,6 +76,48 @@ OBJECTIVE_CRITERIA: tuple[ObjectiveCriterionDefinition, ...] = (
 
 CRITERION_BY_ID = {criterion.id: criterion for criterion in OBJECTIVE_CRITERIA}
 
+# Eligibility is criterion-specific. It never changes or replaces the stored
+# reference value; evaluation_value is exposed only when this server policy is
+# satisfied for the exact published cell.
+def _policy(policy_id: str, minimum_valid_samples: int, *, requires_direction: bool = False) -> dict[str, Any]:
+    return {
+        "policy_id": policy_id,
+        "policy_version": OBJECTIVE_EVALUATION_POLICY_VERSION,
+        "requires_analysis": True,
+        "requires_complete_valid_footprint": True,
+        "minimum_valid_samples": minimum_valid_samples,
+        "requires_directional_samples": requires_direction,
+    }
+
+
+OBJECTIVE_EVALUATION_POLICIES: dict[str, dict[str, Any]] = {
+    "geometry-area-ha": {"policy_id": "geometry-area-geometry-only-v1", "policy_version": OBJECTIVE_EVALUATION_POLICY_VERSION, "requires_analysis": False, "requires_complete_valid_footprint": False, "minimum_valid_samples": 0, "requires_directional_samples": False},
+    "geometry-perimeter-m": {"policy_id": "geometry-perimeter-geometry-only-v1", "policy_version": OBJECTIVE_EVALUATION_POLICY_VERSION, "requires_analysis": False, "requires_complete_valid_footprint": False, "minimum_valid_samples": 0, "requires_directional_samples": False},
+    "elevation-minimum-m": _policy("elevation-observed-extrema-v1", 2),
+    "elevation-maximum-m": _policy("elevation-observed-extrema-v1", 2),
+    "elevation-mean-m": _policy("elevation-mean-native-resolution-v1", 1),
+    "elevation-standard-deviation-m": _policy("elevation-variability-v1", 2),
+    "elevation-maximum-relief-m": _policy("elevation-relief-v1", 2),
+    "slope-minimum-percent": _policy("slope-observed-extrema-v1", 2),
+    "slope-maximum-percent": _policy("slope-observed-extrema-v1", 2),
+    "slope-mean-percent": _policy("slope-mean-native-resolution-v1", 1),
+    "slope-standard-deviation-percent": _policy("slope-variability-v1", 2),
+    "slope-up-to-5-percent": _policy("slope-distribution-v1", 2),
+    "slope-up-to-15-percent": _policy("slope-distribution-v1", 2),
+    "slope-up-to-30-percent": _policy("slope-distribution-v1", 2),
+    "slope-over-60-percent": _policy("slope-distribution-v1", 2),
+    "aspect-north-percent": _policy("aspect-directional-distribution-v1", 2, requires_direction=True),
+    "aspect-east-percent": _policy("aspect-directional-distribution-v1", 2, requires_direction=True),
+    "aspect-south-percent": _policy("aspect-directional-distribution-v1", 2, requires_direction=True),
+    "aspect-west-percent": _policy("aspect-directional-distribution-v1", 2, requires_direction=True),
+    "aspect-southern-quadrants-percent": _policy("aspect-directional-distribution-v1", 2, requires_direction=True),
+    "aspect-flat-percent": _policy("aspect-flat-proportion-v1", 2),
+}
+
+
+def evaluation_policy(criterion_id: str) -> dict[str, Any]:
+    return dict(OBJECTIVE_EVALUATION_POLICIES[criterion_id])
+
 CATEGORIES: tuple[dict[str, str], ...] = (
     {"id": "geometry", "name": "Geometría"},
     {"id": "elevation", "name": "Elevación"},
@@ -98,6 +142,7 @@ _DISTRIBUTION_CATEGORIES: dict[str, tuple[str, ...]] = {
 def catalog_response() -> dict[str, Any]:
     return {
         "catalog_version": OBJECTIVE_CRITERIA_CATALOG_VERSION,
+        "evaluation_policy_version": OBJECTIVE_EVALUATION_POLICY_VERSION,
         "categories": [dict(item) for item in CATEGORIES],
         "criteria": [{**criterion.as_dict(), "geometry_types": list(criterion.geometry_types)} for criterion in OBJECTIVE_CRITERIA],
     }
