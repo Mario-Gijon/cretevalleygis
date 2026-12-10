@@ -48,12 +48,12 @@ from terrain_request import (
 )
 
 
-DATA_ROOT = Path("/io/data/terrain")
-SOURCE_ROOT = DATA_ROOT / "source"
-SOURCE_TILES = SOURCE_ROOT / "tiles"
-DERIVED_ROOT = DATA_ROOT / "derived"
-SOURCE_MANIFEST = DATA_ROOT / "source-manifest.json"
-DERIVED_MANIFEST = DATA_ROOT / "derived-manifest.json"
+DATA_ROOT = Path(os.environ.get("TERRAIN_DATA_ROOT", "/io/data/terrain")).expanduser()
+SOURCE_ROOT = Path(os.environ.get("TERRAIN_SOURCE_ROOT", str(DATA_ROOT / "source"))).expanduser()
+SOURCE_TILES = Path(os.environ.get("TERRAIN_SOURCE_TILES", str(SOURCE_ROOT / "tiles"))).expanduser()
+DERIVED_ROOT = Path(os.environ.get("TERRAIN_DERIVED_ROOT", str(DATA_ROOT / "derived"))).expanduser()
+SOURCE_MANIFEST = Path(os.environ.get("TERRAIN_SOURCE_MANIFEST", str(DATA_ROOT / "source-manifest.json"))).expanduser()
+DERIVED_MANIFEST = Path(os.environ.get("TERRAIN_DERIVED_MANIFEST", str(DATA_ROOT / "derived-manifest.json"))).expanduser()
 WORLD_PROJECT_PATH = Path("/io/data/world/world.qgs")
 PROJECT_PATH = Path(os.environ.get("TERRAIN_PROJECT_PATH", WORLD_PROJECT_PATH))
 NATURAL_EARTH_DATA = Path("/io/data/world/data")
@@ -197,7 +197,12 @@ def download_or_reuse_tile(stem: str, manifest: dict) -> tuple[Path, dict, int]:
                 print(f"Reusing original Copernicus tile: {stem}", flush=True)
                 return target, record, 0
         except (OSError, ValueError) as error:
+            if os.environ.get("TERRAIN_DISABLE_DOWNLOADS", "false").casefold() == "true":
+                raise RuntimeError(f"Local Copernicus tile failed integrity checks while downloads are disabled: {stem}") from error
             print(f"Cached Copernicus tile failed integrity checks; fetching a fresh copy: {error}", flush=True)
+
+    elif os.environ.get("TERRAIN_DISABLE_DOWNLOADS", "false").casefold() == "true":
+        raise FileNotFoundError(f"Required local Copernicus tile is missing while downloads are disabled: {stem}")
 
     SOURCE_TILES.mkdir(parents=True, exist_ok=True)
     descriptor, temp_name = tempfile.mkstemp(prefix=f".{stem}-", suffix=".partial", dir=SOURCE_TILES)
