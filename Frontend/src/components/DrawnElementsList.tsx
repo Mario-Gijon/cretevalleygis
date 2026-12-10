@@ -87,7 +87,7 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
           </div>
         )}
       </div>
-      {actionSelectionOpen && (
+      {actionSelectionOpen && elements.length > 0 && (
         <div className="drawn-elements-action-selection" aria-label="Selección para comparar u operar">
           <p>Selecciona elementos para comparar u operar. Esta selección no cambia el elemento enfocado en el mapa.</p>
           <label className="drawn-elements-search">
