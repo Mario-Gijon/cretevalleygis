@@ -18,7 +18,11 @@ sys.path.insert(0, str(SCRIPTS_ROOT))
 
 from app import main  # noqa: E402
 from app.analysis_persistence import _persistent_analysis_algorithm_compatible  # noqa: E402
-from terrain_derivative_config import LEGACY_DERIVATIVE_STYLE_VERSION  # noqa: E402
+from terrain_derivative_config import (  # noqa: E402
+    LEGACY_DERIVATIVE_STYLE_VERSION,
+    PREVIOUS_DERIVATIVE_STYLE_VERSION,
+)
+from terrain_request import PREVIOUS_TERRAIN_PREPARATION_VERSION  # noqa: E402
 
 
 class TerrainProcessingVersionTests(unittest.TestCase):
@@ -33,6 +37,11 @@ class TerrainProcessingVersionTests(unittest.TestCase):
 
         self.assertEqual(main.legacy_request_id_for("Sample Area", bbox), expected_legacy_id)
         self.assertNotEqual(main.request_id_for("Sample Area", bbox), expected_legacy_id)
+        previous_id = main.request_id_for_version(
+            "Sample Area", bbox, PREVIOUS_TERRAIN_PREPARATION_VERSION,
+        )
+        self.assertNotEqual(main.request_id_for("Sample Area", bbox), previous_id)
+        self.assertNotEqual(previous_id, expected_legacy_id)
 
     def test_analysis_ids_are_versioned_and_legacy_algorithm_remains_readable(self) -> None:
         geometry = {
@@ -76,6 +85,26 @@ class TerrainProcessingVersionTests(unittest.TestCase):
             },
         }
         self.assertTrue(_persistent_analysis_algorithm_compatible(current_row, main))
+
+        previous_algorithm = (
+            f"zonal:{main.ZONAL_STATISTICS_SCHEMA_VERSION};"
+            f"derivatives:{PREVIOUS_DERIVATIVE_STYLE_VERSION};Horn;"
+            f"preparation:{PREVIOUS_TERRAIN_PREPARATION_VERSION}"
+        )
+        previous_row = {
+            "analysis_schema_version": main.PREVIOUS_ANALYSIS_SCHEMA_VERSION,
+            "analysis_algorithm_version": previous_algorithm,
+            "provenance": {
+                "derivative_configuration_version": PREVIOUS_DERIVATIVE_STYLE_VERSION,
+                "derivative_algorithm": "Horn",
+                "terrain_preparation_version": PREVIOUS_TERRAIN_PREPARATION_VERSION,
+            },
+        }
+        self.assertTrue(_persistent_analysis_algorithm_compatible(previous_row, main))
+        self.assertEqual(
+            main.SUPPORTED_ANALYSIS_SCHEMA_VERSIONS[main.PREVIOUS_ANALYSIS_SCHEMA_VERSION],
+            PREVIOUS_TERRAIN_PREPARATION_VERSION,
+        )
 
         mixed_row = dict(legacy_row)
         mixed_row["provenance"] = {

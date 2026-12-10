@@ -20,7 +20,7 @@ import tempfile
 import urllib.request
 
 import numpy as np
-from osgeo import gdal
+from osgeo import gdal, osr
 from qgis.core import (
     Qgis,
     QgsApplication,
@@ -261,15 +261,17 @@ def raster_stats(path: Path) -> tuple[float, float]:
 
 
 def warp_elevation_tiles(
-    source_paths: list[Path],
+    source_mosaic: Path,
     destination: Path,
     processing_grid: TerrainProcessingGrid,
     *,
     source_nodata: float | None,
 ) -> Path:
-    """Warp adjacent source tiles onto the explicit buffered analysis grid."""
-    if not source_paths:
-        raise RuntimeError("No Copernicus source tiles were selected")
+    """Warp the validated virtual mosaic onto the explicit buffered analysis grid."""
+    mosaic = gdal.Open(str(source_mosaic), gdal.GA_ReadOnly) if source_mosaic.is_file() else None
+    if mosaic is None or mosaic.RasterCount != 1:
+        raise RuntimeError("The validated Copernicus source mosaic is not readable")
+    mosaic = None
     warp_options = {
         "format": "GTiff",
         "dstSRS": processing_grid.crs,
@@ -285,7 +287,7 @@ def warp_elevation_tiles(
         warp_options["srcNodata"] = source_nodata
     elevation = gdal.Warp(
         str(destination),
-        [str(path) for path in source_paths],
+        str(source_mosaic),
         options=gdal.WarpOptions(**warp_options),
     )
     if (
@@ -306,6 +308,132 @@ def warp_elevation_tiles(
     elevation.FlushCache()
     elevation = None
     return destination
+
+
+def build_source_mosaic(source_paths: list[Path], destination: Path) -> float | None:
+    """Build a VRT only from adjacent, single-band source tiles on one exact grid."""
+    if not source_paths:
+        raise RuntimeError("No Copernicus source tiles were selected")
+    reference = gdal.Open(str(source_paths[0]), gdal.GA_ReadOnly)
+    if reference is None or reference.RasterCount != 1:
+        raise RuntimeError(f"Cannot open a single-band Copernicus source tile: {source_paths[0]}")
+    reference_srs = reference.GetSpatialRef()
+    reference_transform = reference.GetGeoTransform()
+    reference_band = reference.GetRasterBand(1)
+    reference_nodata = reference_band.GetNoDataValue()
+    reference_unit = reference_band.GetUnitType() or ""
+    reference_type = reference_band.DataType
+    if (
+        reference_srs is None
+        or reference_transform[1] <= 0
+        or reference_transform[5] >= 0
+        or not math.isclose(reference_transform[2], 0.0, abs_tol=1e-12)
+        or not math.isclose(reference_transform[4], 0.0, abs_tol=1e-12)
+    ):
+        reference = None
+        raise RuntimeError("Copernicus source tiles must use a north-up geographic grid")
+    reference_srs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    pixel_width = reference_transform[1]
+    pixel_height = abs(reference_transform[5])
+    tile_windows: list[tuple[int, int, int, int]] = []
+
+    for path in source_paths:
+        dataset = gdal.Open(str(path), gdal.GA_ReadOnly)
+        if dataset is None or dataset.RasterCount != 1:
+            reference = None
+            raise RuntimeError(f"Cannot open a single-band Copernicus source tile: {path}")
+        spatial_ref = dataset.GetSpatialRef()
+        if spatial_ref is not None:
+            spatial_ref.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+        transform = dataset.GetGeoTransform()
+        band = dataset.GetRasterBand(1)
+        nodata = band.GetNoDataValue()
+        unit = band.GetUnitType() or ""
+        if (
+            spatial_ref is None
+            or not spatial_ref.IsSame(reference_srs)
+            or band.DataType != reference_type
+            or unit != reference_unit
+            or (reference_nodata is None) != (nodata is None)
+            or (
+                reference_nodata is not None
+                and nodata is not None
+                and not math.isclose(reference_nodata, nodata, rel_tol=0.0, abs_tol=1e-9)
+            )
+            or not math.isclose(transform[1], pixel_width, rel_tol=0.0, abs_tol=1e-12)
+            or not math.isclose(transform[5], -pixel_height, rel_tol=0.0, abs_tol=1e-12)
+            or not math.isclose(transform[2], 0.0, abs_tol=1e-12)
+            or not math.isclose(transform[4], 0.0, abs_tol=1e-12)
+        ):
+            dataset = None
+            reference = None
+            raise RuntimeError("Copernicus source tiles have incompatible CRS, resolution, data type or NoData")
+        column_offset = (transform[0] - reference_transform[0]) / pixel_width
+        row_offset = (transform[3] - reference_transform[3]) / -pixel_height
+        if (
+            not math.isclose(column_offset, round(column_offset), rel_tol=0.0, abs_tol=1e-6)
+            or not math.isclose(row_offset, round(row_offset), rel_tol=0.0, abs_tol=1e-6)
+        ):
+            dataset = None
+            reference = None
+            raise RuntimeError("Copernicus source tiles do not align to a shared pixel grid")
+        column_start = int(round(column_offset))
+        row_start = int(round(row_offset))
+        window = (
+            column_start,
+            row_start,
+            column_start + dataset.RasterXSize,
+            row_start + dataset.RasterYSize,
+        )
+        if any(
+            min(window[2], existing[2]) > max(window[0], existing[0])
+            and min(window[3], existing[3]) > max(window[1], existing[1])
+            for existing in tile_windows
+        ):
+            dataset = None
+            reference = None
+            raise RuntimeError("Copernicus source tiles overlap; refusing an ambiguous mosaic")
+        tile_windows.append(window)
+        dataset = None
+
+    reference = None
+    row_edges = sorted({edge for window in tile_windows for edge in (window[1], window[3])})
+    minimum_column = min(window[0] for window in tile_windows)
+    maximum_column = max(window[2] for window in tile_windows)
+    for row_start, row_end in zip(row_edges, row_edges[1:]):
+        intervals = sorted(
+            (window[0], window[2])
+            for window in tile_windows
+            if window[1] <= row_start and window[3] >= row_end
+        )
+        covered_until = minimum_column
+        for column_start, column_end in intervals:
+            if column_start != covered_until:
+                raise RuntimeError("Copernicus source tiles leave a gap; refusing an incomplete mosaic")
+            covered_until = column_end
+        if covered_until != maximum_column:
+            raise RuntimeError("Copernicus source tiles leave a gap; refusing an incomplete mosaic")
+
+    mosaic = gdal.BuildVRT(
+        str(destination),
+        [str(path) for path in source_paths],
+        options=gdal.BuildVRTOptions(strict=True),
+    )
+    if mosaic is None or mosaic.RasterCount != 1:
+        mosaic = None
+        raise RuntimeError("Could not build a compatible virtual mosaic of the selected Copernicus tiles")
+    mosaic_band = mosaic.GetRasterBand(1)
+    mosaic_nodata = mosaic_band.GetNoDataValue()
+    if (reference_nodata is None) != (mosaic_nodata is None) or (
+        reference_nodata is not None
+        and mosaic_nodata is not None
+        and not math.isclose(reference_nodata, mosaic_nodata, rel_tol=0.0, abs_tol=1e-9)
+    ):
+        mosaic = None
+        destination.unlink(missing_ok=True)
+        raise RuntimeError("The source VRT changed the Copernicus NoData semantics")
+    mosaic = None
+    return reference_nodata
 
 
 def natural_earth_land_10m() -> Path:
@@ -435,23 +563,15 @@ def build_derived(
     temp_elevation = staging_dir / "elevation.tif"
     temp_hillshade = staging_dir / "hillshade.tif"
     temp_land_mask = staging_dir / "land-mask.tif"
-    source_dataset = gdal.Open(str(source_paths[0]), gdal.GA_ReadOnly)
-    if not source_dataset:
-        raise RuntimeError(f"Cannot open original Copernicus tile: {source_paths[0]}")
-    input_nodata = source_dataset.GetRasterBand(1).GetNoDataValue()
-    source_dataset = None
+    source_mosaic = staging_dir / "source-mosaic.vrt"
     try:
+        input_nodata = build_source_mosaic(source_paths, source_mosaic)
         warp_elevation_tiles(
-            source_paths,
+            source_mosaic,
             temp_elevation,
             processing_grid,
             source_nodata=input_nodata,
         )
-        source_mosaic = staging_dir / "source-mosaic.vrt"
-        mosaic = gdal.BuildVRT(str(source_mosaic), [str(path) for path in source_paths])
-        if mosaic is None:
-            raise RuntimeError("Could not build a virtual mosaic of selected Copernicus source tiles")
-        mosaic = None
         mask_ocean_as_nodata(temp_elevation, source_mosaic, temp_land_mask)
         source_mosaic.unlink(missing_ok=True)
         elevation = gdal.Open(str(temp_elevation), gdal.GA_Update)

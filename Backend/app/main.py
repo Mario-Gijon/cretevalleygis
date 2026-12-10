@@ -44,11 +44,16 @@ from terrain_request import (
     MAX_TILES_PER_RUN,
     PROCESSING_RESOLUTION_M,
     LEGACY_TERRAIN_PREPARATION_VERSION,
+    PREVIOUS_TERRAIN_PREPARATION_VERSION,
     TERRAIN_PREPARATION_VERSION,
     selected_tiles,
     validate_bbox_values,
 )
-from terrain_derivative_config import DERIVATIVE_STYLE_VERSION, LEGACY_DERIVATIVE_STYLE_VERSION
+from terrain_derivative_config import (
+    DERIVATIVE_STYLE_VERSION,
+    LEGACY_DERIVATIVE_STYLE_VERSION,
+    PREVIOUS_DERIVATIVE_STYLE_VERSION,
+)
 from terrain_style_config import REGIONAL_ELEVATION_STYLE_VERSION, regional_elevation_style
 from app.zonal_statistics import SCHEMA_VERSION as ZONAL_STATISTICS_SCHEMA_VERSION
 from app.zonal_statistics import calculate_zonal_terrain_statistics, geometry_bbox_wgs84
@@ -88,11 +93,16 @@ ANALYSIS_ROOT = Path(os.environ.get("TERRAIN_ANALYSIS_ROOT", str(REGION_ROOT.par
 LEGACY_ANALYSIS_SCHEMA_VERSION = (
     f"terrain-zonal-{ZONAL_STATISTICS_SCHEMA_VERSION}-{LEGACY_DERIVATIVE_STYLE_VERSION}"
 )
+PREVIOUS_ANALYSIS_SCHEMA_VERSION = (
+    f"terrain-zonal-{ZONAL_STATISTICS_SCHEMA_VERSION}-{PREVIOUS_DERIVATIVE_STYLE_VERSION}-"
+    f"{PREVIOUS_TERRAIN_PREPARATION_VERSION}"
+)
 ANALYSIS_SCHEMA_VERSION = (
     f"terrain-zonal-{ZONAL_STATISTICS_SCHEMA_VERSION}-{DERIVATIVE_STYLE_VERSION}-{TERRAIN_PREPARATION_VERSION}"
 )
 SUPPORTED_ANALYSIS_SCHEMA_VERSIONS = {
     LEGACY_ANALYSIS_SCHEMA_VERSION: LEGACY_TERRAIN_PREPARATION_VERSION,
+    PREVIOUS_ANALYSIS_SCHEMA_VERSION: PREVIOUS_TERRAIN_PREPARATION_VERSION,
     ANALYSIS_SCHEMA_VERSION: TERRAIN_PREPARATION_VERSION,
 }
 COPERNICUS_SOURCE = "Copernicus DEM GLO-30 Public"
@@ -683,10 +693,18 @@ async def request_validation_handler(request: Request, error: RequestValidationE
 
 
 def request_id_for(area_name: str, bbox_wgs84: tuple[float, float, float, float]) -> str:
+    return request_id_for_version(area_name, bbox_wgs84, TERRAIN_PREPARATION_VERSION)
+
+
+def request_id_for_version(
+    area_name: str,
+    bbox_wgs84: tuple[float, float, float, float],
+    processing_version: str,
+) -> str:
     canonical = {
         "area_name": area_name.casefold(),
         "bbox_wgs84": [round(value, 8) for value in bbox_wgs84],
-        "processing_version": TERRAIN_PREPARATION_VERSION,
+        "processing_version": processing_version,
     }
     payload = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
@@ -977,10 +995,13 @@ def load_persisted_job(job_id: str) -> TerrainJob | None:
         bbox = validate_bbox_values(coverage["extent_wgs84"])
         processing_version = terrain_preparation_version(result)
         expected_job_id = (
-            request_id_for(area_name, bbox)
-            if processing_version == TERRAIN_PREPARATION_VERSION
-            else legacy_request_id_for(area_name, bbox)
+            legacy_request_id_for(area_name, bbox)
             if processing_version == LEGACY_TERRAIN_PREPARATION_VERSION
+            else request_id_for_version(area_name, bbox, processing_version)
+            if processing_version in {
+                PREVIOUS_TERRAIN_PREPARATION_VERSION,
+                TERRAIN_PREPARATION_VERSION,
+            }
             else None
         )
         if saved.get("job_id") != job_id or expected_job_id != job_id:
@@ -1390,11 +1411,13 @@ def _derivatives_compatible(
     try:
         metadata = job.result["derivatives"]
         coverage = job.result["coverage"]
-        expected_derivative_version = (
-            DERIVATIVE_STYLE_VERSION
-            if processing_version == TERRAIN_PREPARATION_VERSION
-            else LEGACY_DERIVATIVE_STYLE_VERSION
-        )
+        expected_derivative_version = {
+            LEGACY_TERRAIN_PREPARATION_VERSION: LEGACY_DERIVATIVE_STYLE_VERSION,
+            PREVIOUS_TERRAIN_PREPARATION_VERSION: PREVIOUS_DERIVATIVE_STYLE_VERSION,
+            TERRAIN_PREPARATION_VERSION: DERIVATIVE_STYLE_VERSION,
+        }.get(processing_version)
+        if expected_derivative_version is None:
+            return False
         return (
             metadata.get("version") == expected_derivative_version
             and metadata.get("preparation_version", LEGACY_TERRAIN_PREPARATION_VERSION) == processing_version

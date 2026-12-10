@@ -5,7 +5,8 @@ QGIS rendering and the legends returned by the local API.
 """
 
 LEGACY_DERIVATIVE_STYLE_VERSION = "horn-terrain-derivatives-2"
-DERIVATIVE_STYLE_VERSION = "horn-terrain-derivatives-3-buffered"
+PREVIOUS_DERIVATIVE_STYLE_VERSION = "horn-terrain-derivatives-3-buffered"
+DERIVATIVE_STYLE_VERSION = "horn-terrain-derivatives-4-buffered-vrt"
 
 # QgsColorRampShader.Discrete chooses the first ramp item whose value is
 # greater than or equal to the raster value. These values are therefore the
