@@ -186,6 +186,36 @@ class SolarZonalStatisticsTests(unittest.TestCase):
             _area_tolerance(coverage["within_raster_area_m2"]),
         )
 
+    def test_accumulated_subthreshold_era5_edge_reconciles_with_valid_and_nodata_pixels(self):
+        spec = polygon_spec(width=2048, height=401, resolution=0.1, origin=(-180.0, 75.0))
+        values = np.ones((401, 2048), dtype=np.float32)
+        # This cell has a material overlap; the other subthreshold edge slivers
+        # remain present, so conservation includes both valid data and NoData.
+        values[398, 2046] = NODATA
+        geometry = rectangle(24.6, 35.195, 24.61, 35.205)
+
+        result = self.calculate(geometry, values, spec=spec)
+
+        self.assertEqual(result["status"], "partial_data")
+        self.assertEqual(result["algorithm_version"], "1.0.3")
+        coverage = result["coverage"]
+        quality = result["quality"]
+        self.assertGreater(coverage["valid_surface_area_m2"], 0)
+        self.assertGreater(coverage["nodata_area_m2"], 0)
+        self.assertAlmostEqual(
+            coverage["valid_surface_area_m2"] + coverage["nodata_area_m2"],
+            coverage["within_raster_area_m2"],
+            delta=_area_tolerance(coverage["within_raster_area_m2"]),
+        )
+        self.assertAlmostEqual(
+            coverage["valid_surface_area_m2"] + coverage["nodata_area_m2"] + coverage["outside_raster_area_m2"],
+            coverage["total_geometry_area_m2"],
+            delta=_area_tolerance(coverage["total_geometry_area_m2"]),
+        )
+        self.assertEqual(result["statistics"]["weighted_mean"], 1.0)
+        self.assertGreater(quality["valid_cell_count"], 0)
+        self.assertGreater(quality["nodata_cell_count"], 0)
+
     def test_subpixel_polygon_uses_its_intersection_area(self):
         subcell = self.calculate(rectangle(-0.5, 1.5, 0, 2), [[7, 9], [11, 13]])
         self.assertEqual(subcell["statistics"]["weighted_mean"], 7.0)
