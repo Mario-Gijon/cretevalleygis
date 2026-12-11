@@ -31,6 +31,7 @@ import type { Feature, FeatureCollection, Geometry } from "geojson";
 import { loadGlobalContourCollections } from "@/lib/global-terrain-contour-source";
 import { lonLatBoundsToWebMercatorExtent, resolveGlobalContourInterval, visibleDemTiles, type GlobalContourInterval } from "@/lib/global-terrain-contours";
 import { buildSolarWmsTileTemplate, isOutsideSolarExtent, shouldRequestSolarWms, type SolarCatalogState, type SolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
+import { SOLAR_MAP_RESAMPLING, solarMapMaximumZoom, solarMapWmsSourceIdentity } from "@/lib/solar-map-wms";
 
 export type Terrain3DCamera = {
   center: [number, number];
@@ -471,6 +472,7 @@ export default function Terrain3DView({
     let solarSourceKey = "";
     let solarSourceId = `${SOLAR_SOURCE_ID}-0`;
     let solarSourceGeneration = 0;
+    const solarSources = new Map<string, { id: string; identity: string; loaded: boolean; failed: boolean }>();
     let solarLoadedOnce = false;
     let solarHadError = false;
     let highResolutionLoadedOnce = false;
@@ -528,14 +530,27 @@ export default function Terrain3DView({
         return;
       }
 
-      const nextSourceKey = `${product.id}:${product.cartographic.wms_service_url}:${product.cartographic.wms_layer_name}:${settings.retryRevision}`;
+      const sourceIdentity = solarMapWmsSourceIdentity(product);
+      const nextSourceKey = `${sourceIdentity}:${settings.retryRevision}`;
       if (solarSourceKey !== nextSourceKey) {
         if (map.getLayer(SOLAR_LAYER_ID)) map.removeLayer(SOLAR_LAYER_ID);
-        if (map.getSource(solarSourceId)) map.removeSource(solarSourceId);
-        solarSourceId = `${SOLAR_SOURCE_ID}-${++solarSourceGeneration}`;
+        for (const [key, cached] of solarSources) {
+          if (cached.identity !== sourceIdentity || key === nextSourceKey) continue;
+          if (map.getSource(cached.id)) map.removeSource(cached.id);
+          solarSources.delete(key);
+        }
+        let cached = solarSources.get(nextSourceKey);
+        if (cached) {
+          solarSources.delete(nextSourceKey);
+          solarSources.set(nextSourceKey, cached);
+        } else {
+          cached = { id: `${SOLAR_SOURCE_ID}-${++solarSourceGeneration}`, identity: sourceIdentity, loaded: false, failed: false };
+          solarSources.set(nextSourceKey, cached);
+        }
+        solarSourceId = cached.id;
         solarSourceKey = nextSourceKey;
-        solarLoadedOnce = false;
-        solarHadError = false;
+        solarLoadedOnce = cached.loaded;
+        solarHadError = cached.failed;
       }
       if (!map.getSource(solarSourceId)) {
         map.addSource(solarSourceId, {
@@ -543,12 +558,10 @@ export default function Terrain3DView({
           tiles: [tileTemplate],
           tileSize: 256,
           minzoom: 0,
-          maxzoom: MAX_MAP_ZOOM,
+          maxzoom: solarMapMaximumZoom(product),
           bounds: [product.geographic_extent.west, product.geographic_extent.south, product.geographic_extent.east, product.geographic_extent.north],
           attribution: product.attribution,
         });
-        solarLoadedOnce = false;
-        solarHadError = false;
       }
       if (!map.getLayer(SOLAR_LAYER_ID)) {
         const firstSymbolLayer = map.getStyle().layers.find((layer) => layer.type === "symbol");
@@ -559,11 +572,18 @@ export default function Terrain3DView({
           source: solarSourceId,
           minzoom: 0,
           maxzoom: MAX_MAP_ZOOM,
-          paint: { "raster-opacity": settings.opacity / 100 },
+          paint: { "raster-opacity": settings.opacity / 100, "raster-resampling": SOLAR_MAP_RESAMPLING },
         }, beforeId);
       }
       map.setLayoutProperty(SOLAR_LAYER_ID, "visibility", "visible");
       map.setPaintProperty(SOLAR_LAYER_ID, "raster-opacity", settings.opacity / 100);
+      while (solarSources.size > 4) {
+        const oldest = [...solarSources.entries()].find(([key]) => key !== solarSourceKey);
+        if (!oldest) break;
+        const [key, entry] = oldest;
+        if (map.getSource(entry.id)) map.removeSource(entry.id);
+        solarSources.delete(key);
+      }
       report(solarHadError ? "error" : solarLoadedOnce ? "image-received" : "loading");
       applyImageryOrder();
     };
@@ -897,9 +917,13 @@ export default function Terrain3DView({
       // MapLibre aborts requests that are no longer visible after a pan, zoom, or style change.
       // Those cancellations are expected and should not be shown as terrain failures.
       if ((event.error as Error & { name?: string }).name === "AbortError" || /signal is aborted|aborterror/i.test(message)) return;
-      if (sourceId === solarSourceId) {
-        solarHadError = true;
-        if (solarSettingsRef.current.visible) solarStatusRef.current("error");
+      const solarEntry = [...solarSources.values()].find((candidate) => candidate.id === sourceId);
+      if (solarEntry) {
+        solarEntry.failed = true;
+        if (sourceId === solarSourceId) {
+          solarHadError = true;
+          if (solarSettingsRef.current.visible) solarStatusRef.current("error");
+        }
         return;
       }
       if (sourceId === SATELLITE_SOURCE_ID) {
@@ -918,6 +942,10 @@ export default function Terrain3DView({
     };
     const handleSatelliteSourceData = (event: { sourceId?: string; isSourceLoaded?: boolean }) => {
       if (!event.isSourceLoaded) return;
+      if (event.sourceId?.startsWith(`${SOLAR_SOURCE_ID}-`)) {
+        const entry = [...solarSources.values()].find((candidate) => candidate.id === event.sourceId);
+        if (entry) entry.loaded = true;
+      }
       if (event.sourceId === solarSourceId && solarSettingsRef.current.visible
         && map.getLayer(SOLAR_LAYER_ID) && map.getLayoutProperty(SOLAR_LAYER_ID, "visibility") === "visible") {
         solarLoadedOnce = true;
