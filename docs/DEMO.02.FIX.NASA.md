@@ -25,10 +25,25 @@ La zona se representa mediante cinco puntos como máximo, no mediante una clasif
 - `npm run typecheck`: aprobado.
 - `git diff --check`: aprobado.
 - Navegador con NASA GIBS real: MODIS Terra en Creta mostró catálogo publicado `2026-12-02`, sin datos en la máscara oficial; el modo automático visualizó `2026-12-01`. La fecha manual `2026-12-02` permaneció seleccionada y señaló ausencia de observaciones, sin retroceder.
-- Navegador: 2D → terreno 3D general, y cambio Terra → Aqua, comprobados con imagen visible. El producto Aqua seleccionó automáticamente su última fecha disponible con observaciones en la zona.
-- Navegador: un producto VIIRS se muestra como no verificado cuando no hay máscara compatible; no se interpreta HTTP 200 como cobertura.
-- El borde de cobertura parcial se validó mediante regresión de máscara, pero no se obtuvo una muestra parcial adicional de GIBS en navegador: la petición exploratoria terminó con `ERR_NETWORK_CHANGED`. No se presenta ese caso como validación visual live.
-- El visor 3D aislado comparte la resolución y composición de máscara; no fue posible abrirlo durante esta sesión porque el proyecto de prueba activo no tenía geometrías y el cambio al proyecto sintético habría requerido resolver un diálogo de cambios pendientes. No se modificó ni descartó el estado del proyecto.
+- Navegador: 2D → terreno 3D general y cambio Terra → Aqua, comprobados. Terra eligió automáticamente `2026-12-01` tras no encontrar observaciones el `2026-12-02`; Aqua eligió `2026-12-10` tras no encontrarlas el `2026-12-11` en la zona de prueba.
+- Navegador: la fecha manual Terra `2026-12-02` permaneció seleccionada con el mensaje de falta de observaciones; el mapa base quedó visible debajo.
+- Navegador: VIIRS Suomi NPP se mostró como no verificable y mantuvo la fecha sin inferir cobertura por HTTP 200.
+- El borde de cobertura parcial y la conservación de píxeles negros legítimos se validaron mediante la regresión de máscara. No se reprodujo en vivo una tesela con una frontera parcial visible; las pruebas controladas no se presentan como evidencia NASA visual.
+- El visor 3D aislado no pudo comprobarse visualmente sin generar un análisis. En la sesión temporal, tanto Área 4 como Área 5 del proyecto sintético `04C.4B` mostraron «Ver terreno en 3D» deshabilitado; el proyecto Test tampoco tenía análisis topográfico. No se alteró ningún proyecto ni se inició un análisis.
+- La pantalla GIS y los datos de proyectos se cargaron en el navegador existente. `curl localhost:5177` desde el shell de ejecución no conectó y Docker rechazó el acceso a `/var/run/docker.sock`; la diferencia corresponde al aislamiento/permisos del shell, no a una caída observada en el navegador. No se reiniciaron servicios.
+
+## DEMO.02.FIX.NASA.1 — Coordenadas de OpenLayers
+
+OpenLayers **10.11.0** usa coordenadas XYZ `[z, x, y]` con origen arriba a la izquierda; `getTileCoord()` devuelve filas Y positivas. `TileSource.getTileCoordForTileUrlFunction()` envuelve X para generar la URL cuando la fuente XYZ cruza el límite horizontal. La implementación anterior convertía Y a `-y - 1`; ese valor era negativo, la URL de máscara se rechazaba y `loadNasaGibsTileBlob` devolvía la imagen original sin máscara. Así, una tesela negra con HTTP 200 podía tapar el mapa base.
+
+Ahora la coordenada de máscara se obtiene cotejando el `tileCoord` de OpenLayers con la URL de imagen efectiva: verifica Z/Y y usa el X ya envuelto de esa URL. La máscara WMS envuelve también coordenadas X de entrada, y su BBOX sigue el mismo orden de operaciones que `TileGrid.getTileCoordExtent`, de modo que imagen y máscara comparten exactamente la extensión, incluidos sus valores flotantes.
+
+La regresión instancia la fuente XYZ real de OpenLayers 10.11.0, solicita un tile con X negativo, comprueba el `getTileCoord()` real, la URL WMTS envuelta y la URL WMS; compara el BBOX de la máscara con la extensión de `TileGrid` y rechaza una pareja imagen/coordenada desalineada. También verifica la búsqueda limitada a siete fechas, cancelación de búsquedas pendientes y reintento tras un 503.
+
+- `npm run test:nasa-gibs`: aprobado.
+- `npm run typecheck`: aprobado.
+- `npm run build`: aprobado; Vite conserva su aviso existente sobre chunks JavaScript mayores de 500 kB.
+- `git diff --check`: aprobado.
 
 ## Fuentes NASA
 

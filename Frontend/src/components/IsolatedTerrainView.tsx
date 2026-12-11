@@ -43,7 +43,7 @@ import {
 } from "@/lib/terrain-map-textures";
 import { CartographicLayerPanel, InfoTip } from "@/components/CartographicLayerPanel";
 import { GEOGRAPHIC_OVERLAYS, GLOBAL_CONTOUR_LAYER, HIGH_RESOLUTION_IMAGERY, SATELLITE_IMAGERY_SOURCES, SOLAR_CARTOGRAPHIC_LAYER_ID, type CartographicLayerId, type GeographicOverlayId, type HighResolutionImageryMode } from "@/lib/cartographic-layers";
-import { findPreviousNasaObservation, isNasaGibsProductId, nasaOpacityRatio, nasaProductHasNoDataMask, preserveGibsDateForProductChange, resolveGibsDateSelection, type NasaGibsDateSelection, type NasaGibsProductId } from "@/lib/nasa-gibs";
+import { findPreviousNasaObservation, isNasaGibsProductId, nasaOpacityRatio, nasaProductHasNoDataMask, NASA_AUTOMATIC_LOOKBACK_DAYS, preserveGibsDateForProductChange, resolveGibsDateSelection, type NasaGibsDateSelection, type NasaGibsProductId } from "@/lib/nasa-gibs";
 import type { SolarProduct } from "@/lib/solar-products";
 import { DEFAULT_TOPOGRAPHIC_OPACITY, TOPOGRAPHIC_LAYERS, type TopographicLayerId, type TopographicOpacity, type TopographicVisibility } from "@/lib/topographic-layers";
 import { cartographicLayerRenderOrder, normalizeIsolatedTopographicPreferences } from "@/lib/isolated-terrain-layers";
@@ -1254,7 +1254,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
             attemptedDate: request.date, status: "searching", date: request.date,
           });
           const search = await findPreviousNasaObservation(request.product, nasaDatesRef.current, request.date,
-            terrainNasaProbeCoordinates(model), controller.signal, 7).catch(() => ({ status: "error" as const }));
+            terrainNasaProbeCoordinates(model), controller.signal, NASA_AUTOMATIC_LOOKBACK_DAYS).catch(() => ({ status: "error" as const }));
           if (!active || controller.signal.aborted || textureControllersRef.current[id] !== controller) return;
           delete textureControllersRef.current[id];
           delete textureRequestKeysRef.current[id];
@@ -1270,7 +1270,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
               productId: request.product, modelKey: model.analysis_id, latestDate,
               attemptedDate: request.date, status: "none", date: null,
             });
-            setNasaDateNotice(`No hay observaciones en esta superficie dentro de las últimas 7 fechas consultadas desde ${latestDate}. La textura NASA se ocultó; puedes elegir otra fecha manualmente.`);
+            setNasaDateNotice(`No hay observaciones en esta superficie dentro de las últimas ${NASA_AUTOMATIC_LOOKBACK_DAYS} fechas consultadas desde ${latestDate}. La textura NASA se ocultó; puedes elegir otra fecha manualmente.`);
             setTextureStatus((current) => ({ ...current, nasa: "no-observations" }));
           } else if (search.status === "unverified") {
             setAutomaticNasaResolution({

@@ -49,7 +49,7 @@ import {
   type SatelliteImageryStatus,
   type GeographicOverlayId,
 } from "@/lib/cartographic-layers";
-import { buildGibsTileUrls, gibsViewportTileCoordinates, inspectNasaGibsViewport, loadNasaGibsTileBlob, NASA_GIBS_PRODUCTS, nasaOpacityRatio, type NasaGibsProductId, type NasaGibsTileCoordinate } from "@/lib/nasa-gibs";
+import { buildGibsTileUrls, gibsViewportTileCoordinates, inspectNasaGibsViewport, loadNasaGibsTileBlob, nasaCoordinateFromOpenLayersTile, NASA_GIBS_PRODUCTS, nasaOpacityRatio, type NasaGibsProductId, type NasaGibsTileCoordinate } from "@/lib/nasa-gibs";
 import { TOPOGRAPHIC_LAYERS, type TopographicLayerId, type TopographicOpacity, type TopographicVisibility } from "@/lib/topographic-layers";
 import { CRETE_CENTER } from "@/lib/map-config";
 import {
@@ -93,8 +93,11 @@ function createNasaObservationSource(productId: NasaGibsProductId, date: string)
     attributions: '<a href="https://earthdata.nasa.gov/gibs" target="_blank" rel="noreferrer">NASA GIBS · ESDIS</a>',
     tileLoadFunction: (tile, sourceUrl) => {
       const imageTile = tile as ImageTile;
-      const [z, x, internalY] = imageTile.getTileCoord();
-      const coordinate = { z, x, y: -internalY - 1 };
+      const coordinate = nasaCoordinateFromOpenLayersTile(imageTile.getTileCoord(), sourceUrl);
+      if (!coordinate) {
+        imageTile.setState(TileState.ERROR);
+        return;
+      }
       const controller = new AbortController();
       pending.add(controller);
       void loadNasaGibsTileBlob(sourceUrl, productId, date, coordinate, controller.signal).then(({ blob }) => {

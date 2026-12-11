@@ -48,6 +48,7 @@ export const NASA_GIBS_PRODUCTS = {
 
 export type NasaGibsProductId = keyof typeof NASA_GIBS_PRODUCTS;
 export type NasaGibsDateSelection = string | "latest";
+export const NASA_AUTOMATIC_LOOKBACK_DAYS = 7;
 
 export const NASA_GIBS_PRODUCT_IDS = Object.keys(NASA_GIBS_PRODUCTS) as NasaGibsProductId[];
 
@@ -154,6 +155,37 @@ export function buildGibsTileUrls(productId: NasaGibsProductId, date: string): s
 
 export type NasaGibsTileCoordinate = { z: number; x: number; y: number };
 
+/**
+ * OpenLayers XYZ tile coordinates use a top-left origin and a positive, downward
+ * Y row. The URL passed to an ImageTile load function has already had X wrapped
+ * by the XYZ source. Deriving the mask coordinate from both values keeps the
+ * WMS mask on the exact same world copy and tile as the requested image.
+ */
+export function nasaCoordinateFromOpenLayersTile(
+  tileCoord: readonly number[],
+  imageUrl: string,
+): NasaGibsTileCoordinate | null {
+  if (tileCoord.length !== 3 || !tileCoord.every(Number.isSafeInteger)) return null;
+  const [z, openLayersX, openLayersY] = tileCoord;
+  if (z < 0 || z > 30) return null;
+  const tileCount = 2 ** z;
+  if (openLayersY < 0 || openLayersY >= tileCount) return null;
+
+  let url: URL;
+  try {
+    url = new URL(imageUrl);
+  } catch {
+    return null;
+  }
+  if (!url.hostname.endsWith(".earthdata.nasa.gov")) return null;
+  const match = url.pathname.match(/\/(\d+)\/(\d+)\/(\d+)\.(?:png|jpe?g)$/i);
+  if (!match) return null;
+  const [urlZoom, urlY, urlX] = match.slice(1).map(Number);
+  const wrappedOpenLayersX = ((openLayersX % tileCount) + tileCount) % tileCount;
+  if (urlZoom !== z || urlY !== openLayersY || urlX !== wrappedOpenLayersX || urlX >= tileCount) return null;
+  return { z, x: urlX, y: urlY };
+}
+
 export class NasaGibsHttpError extends Error {
   readonly status: number;
 
@@ -241,18 +273,29 @@ export function buildNasaNoDataMaskWmsUrl(
 ): string | null {
   const layer = NASA_NO_DATA_MASKS[productId];
   if (!layer) return null;
-  const zoom = Math.max(0, Math.min(9, Math.floor(coordinate.z)));
-  const scale = 2 ** (Math.max(0, Math.floor(coordinate.z)) - zoom);
-  const x = Math.floor(coordinate.x / scale);
+  if (![coordinate.z, coordinate.x, coordinate.y].every(Number.isSafeInteger)
+    || coordinate.z < 0 || coordinate.z > 30) return null;
+  const sourceZoom = coordinate.z;
+  const sourceTileCount = 2 ** sourceZoom;
+  if (coordinate.y < 0 || coordinate.y >= sourceTileCount) return null;
+  const wrappedSourceX = ((coordinate.x % sourceTileCount) + sourceTileCount) % sourceTileCount;
+  const zoom = Math.min(9, sourceZoom);
+  const scale = 2 ** (sourceZoom - zoom);
+  const x = Math.floor(wrappedSourceX / scale);
   const y = Math.floor(coordinate.y / scale);
   const count = 2 ** zoom;
-  if (x < 0 || y < 0 || x >= count || y >= count) return null;
-  const span = 2 * TILE_MERCATOR_LIMIT / count;
+  if (y < 0 || x >= count || y >= count) return null;
+  // Match OpenLayers' XYZ tile-grid calculation order and operation order so
+  // the mask BBOX is the exact extent encoded by the requested image URL.
+  const resolution = (2 * TILE_MERCATOR_LIMIT / 256) / count;
+  const minX = -TILE_MERCATOR_LIMIT + x * 256 * resolution;
+  const minY = TILE_MERCATOR_LIMIT - (y + 1) * 256 * resolution;
+  const span = 256 * resolution;
   const bbox = [
-    -TILE_MERCATOR_LIMIT + x * span,
-    TILE_MERCATOR_LIMIT - (y + 1) * span,
-    -TILE_MERCATOR_LIMIT + (x + 1) * span,
-    TILE_MERCATOR_LIMIT - y * span,
+    minX,
+    minY,
+    minX + span,
+    minY + span,
   ];
   const query = new URLSearchParams({
     SERVICE: "WMS", VERSION: "1.1.1", REQUEST: "GetMap", SRS: "EPSG:3857",

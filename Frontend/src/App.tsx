@@ -98,7 +98,7 @@ import { PERSISTED_TERRAIN_GEOMETRY_MISMATCH, terrainAnalysisMatchesPersistentBi
 import type { SurfaceAnalysisPlan, SurfaceAnalysisTask } from "@/lib/surface-analysis-coordinator";
 import { readSolarMapPreferences, SOLAR_PREFERENCE_KEYS, type SolarMapPreferences } from "@/lib/solar-map-preferences";
 import { selectSolarProduct, type SolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
-import { findPreviousNasaObservation, gibsTileCoordinate, isNasaGibsProductId, nasaProductHasNoDataMask, NASA_GIBS_PRODUCT_IDS, type NasaGibsDateSelection, type NasaGibsProductId, type NasaGibsTileCoordinate } from "@/lib/nasa-gibs";
+import { findPreviousNasaObservation, gibsTileCoordinate, isNasaGibsProductId, nasaProductHasNoDataMask, NASA_AUTOMATIC_LOOKBACK_DAYS, NASA_GIBS_PRODUCT_IDS, type NasaGibsDateSelection, type NasaGibsProductId, type NasaGibsTileCoordinate } from "@/lib/nasa-gibs";
 import {
   DEFAULT_TOPOGRAPHIC_OPACITY,
   DEFAULT_TOPOGRAPHIC_VISIBILITY,
@@ -579,7 +579,7 @@ export default function App() {
     });
     setSatelliteObservationDateNotice(`La fecha más reciente (${latestPublishedObservationDate}) no tiene observaciones en esta zona; buscando hasta 7 fechas anteriores…`);
     void findPreviousNasaObservation(satelliteImagerySourceId, nasaDateAvailability.dates,
-      effectiveObservationDate, probeCoordinates, controller.signal, 7).then((result) => {
+      effectiveObservationDate, probeCoordinates, controller.signal, NASA_AUTOMATIC_LOOKBACK_DAYS).then((result) => {
       if (!active || controller.signal.aborted) return;
       if (result.status === "found") {
         setSatelliteImageryStatus("loading");
@@ -596,7 +596,7 @@ export default function App() {
           status: "none", date: null,
         });
         setSatelliteImageryStatus("no-observations");
-        setSatelliteObservationDateNotice(`No hay observaciones en esta zona dentro de las últimas 7 fechas consultadas desde ${latestPublishedObservationDate}. La capa se ocultó; puedes elegir otra fecha manualmente.`);
+        setSatelliteObservationDateNotice(`No hay observaciones en esta zona dentro de las últimas ${NASA_AUTOMATIC_LOOKBACK_DAYS} fechas consultadas desde ${latestPublishedObservationDate}. La capa se ocultó; puedes elegir otra fecha manualmente.`);
       } else if (result.status === "unverified") {
         setAutomaticNasaResolution({
           productId: satelliteImagerySourceId, zoneKey: probeZoneKey,

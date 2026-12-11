@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import XYZ from "ol/source/XYZ.js";
+import { get as getProjection } from "ol/proj.js";
 import {
   buildGibsDescribeDomainsUrl,
   buildGibsTileUrls,
@@ -12,6 +14,8 @@ import {
   inspectNasaGibsTile,
   isNasaGibsProductId,
   nasaOpacityRatio,
+  nasaCoordinateFromOpenLayersTile,
+  NASA_AUTOMATIC_LOOKBACK_DAYS,
   nasaProductHasNoDataMask,
   NASA_GIBS_PRODUCTS,
   parseGibsDateCatalog,
@@ -77,6 +81,37 @@ assert.equal(maskUrl.searchParams.get("LAYERS"), "MODIS_Terra_Data_No_Data");
 assert.equal(maskUrl.searchParams.get("TIME"), "2026-12-02");
 assert.equal(maskUrl.searchParams.get("FORMAT"), "image/png");
 assert.equal(maskUrl.searchParams.get("WIDTH"), "256", "the compositing mask aligns at native tile resolution");
+
+const previousImageConstructor = globalThis.Image;
+globalThis.Image = class TestImage {};
+try {
+  const projection = getProjection("EPSG:3857");
+  assert.ok(projection);
+  const imageSource = new XYZ({ urls: buildGibsTileUrls("modis", "2026-12-02"), maxZoom: 9 });
+  const imageTile = imageSource.getTile(8, -111, 101, 1, projection);
+  const openLayersTileCoord = imageTile.getTileCoord();
+  assert.deepEqual(openLayersTileCoord, [8, -111, 101], "XYZ getTileCoord keeps positive top-left-origin Y and the unwrapped world X");
+  const urlTileCoord = imageSource.getTileCoordForTileUrlFunction(openLayersTileCoord, projection);
+  assert.deepEqual(urlTileCoord, [8, 145, 101], "the actual XYZ image URL wraps X into the canonical world");
+  const imageUrl = imageSource.getTileUrlFunction()(urlTileCoord, 1, projection);
+  assert.ok(imageUrl);
+  assert.match(imageUrl, /\/8\/101\/145\.jpg$/);
+  const imageCoordinate = nasaCoordinateFromOpenLayersTile(openLayersTileCoord, imageUrl);
+  assert.deepEqual(imageCoordinate, { z: 8, x: 145, y: 101 }, "the mask coordinate follows the OpenLayers tile and its actual wrapped image URL");
+  assert.ok(imageCoordinate);
+  const routeMaskUrl = new URL(buildNasaNoDataMaskWmsUrl("modis", "2026-12-02", imageCoordinate));
+  const imageExtent = imageSource.getTileGrid().getTileCoordExtent(urlTileCoord);
+  const maskExtent = routeMaskUrl.searchParams.get("BBOX").split(",").map(Number);
+  assert.deepEqual(maskExtent, imageExtent, "the GIBS image URL and WMS mask use exactly the same geographic extent");
+  assert.deepEqual(nasaCoordinateFromOpenLayersTile([8, 145, 100], imageUrl), null,
+    "an image URL that does not match the OpenLayers source tile is rejected rather than masked at another extent");
+  const wrappedMaskUrl = new URL(buildNasaNoDataMaskWmsUrl("modis", "2026-12-02", { z: 8, x: -111, y: 101 }));
+  assert.deepEqual(wrappedMaskUrl.searchParams.get("BBOX").split(",").map(Number), imageExtent,
+    "the mask builder wraps negative X coordinates to the same image extent");
+} finally {
+  if (previousImageConstructor === undefined) delete globalThis.Image;
+  else globalThis.Image = previousImageConstructor;
+}
 const blackPixels = new Uint8ClampedArray([0, 0, 0, 255, 40, 80, 120, 255, 20, 40, 60, 255, 20, 40, 60, 255]);
 const noDataAlpha = new Uint8ClampedArray([0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 128, 0, 0, 0, 255]);
 assert.equal(applyNasaNoDataMaskAlpha(blackPixels, noDataAlpha), "partial");
@@ -131,6 +166,37 @@ try {
   assert.equal(await inspectNasaGibsTile("viirs", "2026-11-04", { ...coordinate, x: 253 }, new AbortController().signal,
     async () => new Response(new Blob(["jpeg"]), { status: 200, headers: { "content-type": "image/jpeg" } })), "unverified", "an HTTP 200 without a compatible mask does not claim coverage");
 
+  let transientMaskRequests = 0;
+  const retryCoordinate = { z: 9, x: 230, y: 149 };
+  const retryFetch = async (url) => {
+    if (url.includes("Data_No_Data")) {
+      transientMaskRequests += 1;
+      if (transientMaskRequests === 1) return new Response("temporarily unavailable", { status: 503 });
+      return new Response(maskBlob("data"), { status: 200, headers: { "content-type": "image/png" } });
+    }
+    return new Response(new Blob(["jpeg"]), { status: 200, headers: { "content-type": "image/jpeg" } });
+  };
+  assert.equal(await inspectNasaGibsTile("modis", "2030-07-01", retryCoordinate, new AbortController().signal, retryFetch), "error");
+  assert.equal(await inspectNasaGibsTile("modis", "2030-07-01", retryCoordinate, new AbortController().signal, retryFetch), "available",
+    "a temporary NASA failure is retried rather than cached as missing coverage");
+  assert.equal(transientMaskRequests, 2);
+
+  const cappedDates = Array.from({ length: 10 }, (_, index) => `2031-02-${String(index + 1).padStart(2, "0")}`);
+  const searchedDates = new Set();
+  const noCoverageFetch = async (url) => {
+    const parsedUrl = new URL(url);
+    if (parsedUrl.searchParams.get("LAYERS") === "MODIS_Terra_Data_No_Data") {
+      searchedDates.add(parsedUrl.searchParams.get("TIME"));
+      return new Response(maskBlob("none"), { status: 200, headers: { "content-type": "image/png" } });
+    }
+    return new Response(new Blob(["jpeg"]), { status: 200, headers: { "content-type": "image/jpeg" } });
+  };
+  assert.deepEqual(await findPreviousNasaObservation("modis", cappedDates, cappedDates.at(-1), [
+    { z: 9, x: 229, y: 149 },
+  ], new AbortController().signal, NASA_AUTOMATIC_LOOKBACK_DAYS, noCoverageFetch), { status: "no-coverage" });
+  assert.deepEqual([...searchedDates].sort(), cappedDates.slice(2, 9),
+    "automatic fallback checks exactly the latest seven prior published dates, including the shared isolated-viewer limit");
+
   const searchCoordinate = { z: 9, x: 240, y: 197 };
   const searchFetch = async (url) => {
     const parsedUrl = new URL(url);
@@ -163,6 +229,14 @@ try {
     (_url, options) => new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true })));
   controller.abort();
   await assert.rejects(pendingRequest, { name: "AbortError" }, "rapid changes cancel obsolete tile requests");
+
+  const pendingSearchController = new AbortController();
+  const pendingSearch = findPreviousNasaObservation("modis", ["2032-01-01", "2032-01-02"], "2032-01-02",
+    [{ z: 9, x: 221, y: 148 }], pendingSearchController.signal, NASA_AUTOMATIC_LOOKBACK_DAYS,
+    (_url, options) => new Promise((_resolve, reject) => options.signal.addEventListener("abort",
+      () => reject(new DOMException("Aborted", "AbortError")), { once: true })));
+  pendingSearchController.abort();
+  await assert.rejects(pendingSearch, { name: "AbortError" }, "a viewport change aborts an in-progress date search");
 } finally {
   if (previousDocument === undefined) delete globalThis.document;
   else globalThis.document = previousDocument;
