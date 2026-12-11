@@ -40,6 +40,7 @@ GEOMETRY = {
 ALGORITHM_AREA = {
     "1.0.1": "WGS84 ellipsoidal cylindrical equal-area projection (CEA, lat_ts=0)",
     "1.0.2": "WGS84 ellipsoidal cylindrical equal-area projection (CEA, lat_ts=0), locally translated to the geometry envelope center for overlays",
+    "1.0.3": "WGS84 ellipsoidal cylindrical equal-area projection (CEA, lat_ts=0), locally translated to the geometry envelope center for overlays",
 }
 
 
@@ -83,7 +84,11 @@ def result_fixture(
             "weighting": "native-cell polygon intersection area in square metres",
             "area": ALGORITHM_AREA[algorithm],
             "raster_read": "original GeoTIFF at native resolution; no overviews or resampling",
-            "boundary_semantics": "intersections above the numerical area floor count; shared edges count once at most",
+            "boundary_semantics": (
+                "intersections above the numerical area floor count; subthreshold overlaps are retained when their combined area exceeds area reconciliation tolerance; shared edges count once at most"
+                if algorithm == "1.0.3"
+                else "intersections above the numerical area floor count; shared edges count once at most"
+            ),
             "accumulation": "Float64 math.fsum with a centered weighted mean and population variance",
             "edge_densification": "source lon/lat segments recursively subdivided until quarter, midpoint and three-quarter probes fit the chord tolerance",
             "sampled_projected_edge_deviation_tolerance_m": 0.1,
@@ -365,8 +370,18 @@ class SolarObjectiveEligibilityTests(unittest.TestCase):
         old_cell = _snapshot_cell(row_old, alternative_old, definition)
         row_new, alternative_new = snapshot_row(definition, result=result_fixture(definition, algorithm="1.0.2"))
         new_cell = _snapshot_cell(row_new, alternative_new, definition)
+        row_fixed, alternative_fixed = snapshot_row(definition, result=result_fixture(definition, algorithm="1.0.3"))
+        fixed_cell = _snapshot_cell(row_fixed, alternative_fixed, definition)
         self.assertEqual(old_cell["individual_eligibility"]["state"], "eligible")
         self.assertEqual(new_cell["individual_eligibility"]["state"], "eligible")
+        self.assertEqual(fixed_cell["individual_eligibility"]["state"], "eligible")
+        row_new_for_fixed, alternative_new_for_fixed = snapshot_row(
+            definition, result=result_fixture(definition, algorithm="1.0.2")
+        )
+        new_cell_for_fixed = _snapshot_cell(row_new_for_fixed, alternative_new_for_fixed, definition)
+        new_comparison = _resolve_comparability([new_cell_for_fixed, fixed_cell])
+        self.assertEqual(new_comparison["state"], "incompatible")
+        self.assertFalse(new_comparison["evaluation_eligible"])
         comparison = _resolve_comparability([old_cell, new_cell])
         self.assertEqual(comparison["state"], "incompatible")
         self.assertFalse(comparison["evaluation_eligible"])

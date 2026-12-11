@@ -1913,3 +1913,55 @@ La revisión se ejecutó en seis hitos conservando la identidad visual y las fun
 UX.06 conserva el asistente de tres pasos —Alternativas, Criterios y Revisión— y la recuperación del borrador. La selección mantiene nombre, proyecto, tipo y estado; las categorías de criterios muestran unidades y disponibilidad, y la información metodológica PVGIS permanece bajo ayuda contextual. En la matriz los valores tienen prioridad visual, las estadísticas solares se despliegan bajo demanda y los estados «sin análisis guardado», «datos insuficientes» e «incompatible» se distinguen con una acción de recuperación comprensible. La revisión exacta continúa ligada a la versión del borrador y su fingerprint. `append` conserva entradas manuales y `replace` sustituye solo la selección GIS administrada. La generación solar sigue bloqueada hasta que la revisión exacta y la elegibilidad global sean válidas; las publicaciones históricas son de solo lectura y distinguen la geometría archivada de la cartografía actual.
 
 La revisión visual final comprobó temas claro y oscuro, selección y criterios, navegación y recuperación del borrador, y la matriz con datos sintéticos. En una prueba reversible, seleccionar PVGIS ERA5 horizontal sin snapshots dejó deshabilitada la generación, pero la consulta de cobertura respondió «Una geometría o publicación GIS ya no está disponible» y no devolvió matriz solar; se restauraron los criterios originales y no se generó un Issue. Los dos Issues sintéticos consultados desde «Ver en GIS» tampoco contenían análisis zonales archivados, así que no permitieron comprobar estadísticas históricas ni modelo 3D. Las capas coloreadas de elevación, pendiente y orientación del globo global siguen pendientes como ampliación independiente. No se inició 04D.
+
+## DEMO.02.FIX.05.2 — Cierre de estabilidad solar y GIS–DSS
+
+**Estado: causa del 500 corregida y regresión aprobada; escenarios principales de recuperación probados en FIX04A.** La revisión reutilizó exclusivamente el stack sintético cretevalley-fix04a; no se iniciaron DEMO.03 ni 04D.
+
+### Error solar ERA5 de Alpha
+
+El error reproducido fue “Raster cell areas do not reconcile with the geometry inside the product extent.” La excepción ocurre durante la reconciliación de área de las intersecciones zonales, después de leer y proyectar el ráster; no es un error de geometría inválida, producto ausente, serialización ni persistencia.
+
+No se recuperaron las coordenadas exactas del stack FIX05.1 ya eliminado. Se usaron rectángulos sintéticos reconstruidos en el proyecto **FIX05.2 Solar Alpha/Beta reproduction**: Alpha (24,60–24,61 E; 35,195–35,205 N) y Beta (24,63–24,64 E; 35,195–35,205 N), de aproximadamente 101,03 ha. No se afirma que coincidan bit a bit con los originales.
+
+La causa técnica sí quedó reproducida con la geometría conocida de Alpha y la cuadrícula global ERA5: dos celdas principales aportan aproximadamente 505.144 y 505.175 m²; dos slivers de borde aportan cada uno aproximadamente 8,45×10⁻⁷ m². El filtro por celda descartaba ambos slivers al ser individualmente menores que su piso numérico, aunque juntos sumaban 1,6906×10⁻⁶ m² y excedían la tolerancia estricta de reconciliación de 1×10⁻⁶ m². El descarte provocaba la excepción observada.
+
+GIS sube el algoritmo solar a **1.0.3**: conserva los cruces individualmente subumbral solo cuando la suma del grupo excede la tolerancia de reconciliación existente. No aumenta esa tolerancia, no presenta una excepción como dato parcial y mantiene separados cobertura, NoData y fallos internos. DSS acepta explícitamente los contratos históricos **1.0.1**, **1.0.2** y el nuevo **1.0.3**; las versiones de procesamiento distintas siguen siendo incompatibles para comparar.
+
+La regresión test_accumulated_subthreshold_era5_edge_overlaps_reconcile conserva la geometría de borde y verifica cuatro celdas, cobertura completa, suma de áreas dentro de la tolerancia y versión 1.0.3. La clase zonal solar pasó 40/40; elegibilidad solar 15/15; el contrato DSS de publicaciones solares 14/14. Los fixtures retienen compatibilidad histórica 1.0.1/1.0.2 y rechazan la comparación entre 1.0.2 y 1.0.3.
+
+### Alpha y Beta, productos y persistencia
+
+Las ocho solicitudes secuenciales al endpoint HTTP real POST /api/solar/zonal-statistics respondieron 200 con available, versión 1.0.3 y 100 % de cobertura. El rango observado por llamada fue 30,7–784,2 ms en el host QA, sin valor de SLO.
+
+| Producto (2014–2024) | Alpha: media; celdas | Beta: media; celdas |
+| --- | ---: | ---: |
+| ERA5 horizontal | 1886,5223 kWh/m²/año; 4 | 1886,5223 kWh/m²/año; 2 |
+| ERA5 inclinación óptima | 2125,1642 kWh/m²/año; 4 | 2125,1642 kWh/m²/año; 2 |
+| SARAH3 horizontal | 1828,5756 kWh/m²/año; 2 | 1828,5756 kWh/m²/año; 2 |
+| SARAH3 inclinación óptima | 1987,8333 kWh/m²/año; 2 | 1987,8333 kWh/m²/año; 2 |
+
+La consulta de snapshots corrientes recuperó los cuatro productos por geometría en 1.0.3. Alpha conserva además sus dos snapshots previos 1.0.2; no se borraron ni reinterpretaron. La UI recuperó los resultados tras recarga. Una muestra concurrente Alpha/Beta para ERA5 horizontal produjo 200 y el 503 temporal previsto por el guardarraíl de proceso; reintentar la solicitud 503 dio 200. No apareció un 500 nuevo.
+
+### Recuperación GIS–DSS
+
+- **DSS caído antes de transferir:** se detuvo solo el backend DSS E2E. GIS mostró error y mantuvo la revisión 8/8; tras restaurarlo, recuperar el borrador y reintentar abrió el mismo borrador DSS. No hubo éxito falso.
+- **Contrato previo a publicación:** GIS publicó una instantánea 1.0.3, pero el validador DSS anterior devolvió 502 porque desconocía esa versión. Tras añadir 1.0.3 al contrato, repetir la misma preparación funcionó. La base E2E conserva una publicación para el borrador/versión que creó el Issue.
+- **Respuesta perdida después de publicar:** se interceptó el navegador después de que el servidor respondiera HTTP 200 y se descartó esa respuesta. La UI mantuvo GIS, ofreció recuperar y volvió a abrir el borrador. El recuento en PostGIS subió una vez con la nueva versión revisada y permaneció igual después de recuperar y reintentar; el reintento no duplicó la publicación. Se reemplazó el “Failed to fetch” inglés por una indicación española de confirmación perdida y “Recuperar borrador”.
+- **Conflicto de revisión:** una geometría QA nueva pasó de revisión 1 a 2 después del preview. GIS respondió 412 a la preparación anterior, mantuvo el borrador y no creó publicación (0 antes y después).
+- **Sesión revocada:** logout del backend devolvió 200 y la comprobación de sesión posterior 401. DSS volvió a /login; reautenticarse recuperó el borrador persistido, sin errores de página.
+- **Respuesta lenta:** no se completó una inyección visual independiente que cambie proyecto/selección mientras el preview exacto está pendiente. La UI bloquea la edición durante la revisión exacta y el componente cancela/descarta respuestas cuyo identificador dejó de ser actual; este escenario queda como límite de validación manual.
+
+### Recorrido visual enlazado y visores
+
+El Issue sintético **FIX05.2 QA — Alpha y Beta solar** se creó desde la selección GIS revisada. La base de DSS lo enlaza a la publicación GIS cf9f0899-a539-5bf7-9f00-a71e4e06590c, con Alpha y Beta, y criterios superficie, elevación media, pendiente media e irradiación ERA5. Desde el Issue se usó “Ver en GIS”: aparecieron las dos alternativas con los snapshots archivados; se abrió el modelo 3D de ambas y, tras recargar, la consulta histórica persistió. Las capturas del mismo recorrido están en /tmp/cretevalley-fix052/captures/: dss-fix052-linked-issue.png, gis-fix052-linked-alternatives.png, gis-fix052-alpha-3d.png, gis-fix052-beta-3d.png y gis-fix052-linked-after-reload.png. No se evaluó el modelo DSS; el fixture se utilizó solo para crear el Issue sintético.
+
+La pérdida de WMS se comprobó deteniendo y restaurando solo el QGIS Server E2E: GetCapabilities pasó de no disponible a HTTP 200; geometrías, snapshots y controles GIS independientes siguieron disponibles durante la caída. Se revisó el visor general frente al aislado, Elevación obligatoria, 2D–3D, persistencia independiente de Satélite y reordenamiento por arrastre. No se completó la validación visual de preferencias aisladas inválidas/antiguas: el navegador E2E quedó bloqueado por el diálogo obligatorio de espacio de trabajo.
+
+### Tiempos y límites
+
+Cinco ciclos previos de apertura/cierre de 3D para Beta midieron 1.490, 1.437, 1.273, 1.471 y 1.338 ms. No se midieron recuentos de contextos WebGL ni crecimiento de memoria. El recorrido actual midió las solicitudes solares indicadas; no se instrumentaron carga GIS/DSS, cambio de proyecto, análisis topográfico, hidratación de snapshots, preview exacto o publicación en un cronómetro común.
+
+En CreteValleyDSS/Frontend/dist, el propietario actual es Mario para el directorio, pero assets e index.html figuran como nobody:nobody desde el 1 de diciembre. El proceso histórico que los creó ya no existe y no se puede atribuir con certeza. El frontend DSS habitual monta el checkout y usa Bun dev; FIX04A se ejecuta como 0:0 y tampoco había un proceso de build presente. El build a un directorio temporal sigue siendo la alternativa verificada. Si se necesita reparar el build convencional, el cambio administrativo mínimo es sudo chown -R mario:mario /home/mario/Documents/Trabalo/Proyectos/CreteValley/CreteValleyDSS/Frontend/dist; afecta solo a ese directorio. No se aplicó.
+
+El cambio local de Frontend/src/components/DrawingToolbar.tsx conserva su SHA previo 07ab76ef6bf04429895a652cefc07a6fecd27f075d6a0bb36422acd8ab930e50 y queda fuera del commit. La geometría original no se recuperó; preferencias inválidas, respuesta lenta visual y varias latencias del recorrido aún no tienen evidencia. Por ello FIX.05.2 cierra la causa reproducida y los recorridos principales, pero no se presenta como certificación universal ni se inicia DEMO.03.

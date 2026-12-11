@@ -65,7 +65,7 @@ SOLAR_OBJECTIVE_CATALOG_VERSION = "solar-objective-criteria-1.0.0"
 SOLAR_OBJECTIVE_DEFINITION_VERSION = "1.0.0"
 SOLAR_OBJECTIVE_ELIGIBILITY_POLICY_ID = "solar-objective-eligibility-1.0"
 SOLAR_OBJECTIVE_SCHEMA_VERSION = "solar-objective-resolution-1.0"
-SUPPORTED_SOLAR_ALGORITHM_VERSIONS = frozenset({"1.0.1", CURRENT_SOLAR_ALGORITHM_VERSION})
+SUPPORTED_SOLAR_ALGORITHM_VERSIONS = frozenset({"1.0.1", "1.0.2", CURRENT_SOLAR_ALGORITHM_VERSION})
 SOLAR_GEOMETRY_FINGERPRINT_FORMAT = "sha256-solar-canonical-geojson-binary64-v1"
 POSTGIS_GEOMETRY_FINGERPRINT_FORMAT = "sha256-postgis-ewkb-v1"
 SOLAR_CONTENT_FINGERPRINT_FORMAT = "solar-persistence-content-v1"
@@ -238,6 +238,12 @@ def _method_contract(result: dict[str, Any], algorithm_version: str) -> dict[str
     area_methods = {
         "1.0.1": "WGS84 ellipsoidal cylindrical equal-area projection (CEA, lat_ts=0)",
         "1.0.2": "WGS84 ellipsoidal cylindrical equal-area projection (CEA, lat_ts=0), locally translated to the geometry envelope center for overlays",
+        "1.0.3": "WGS84 ellipsoidal cylindrical equal-area projection (CEA, lat_ts=0), locally translated to the geometry envelope center for overlays",
+    }
+    boundary_semantics = {
+        "1.0.1": "intersections above the numerical area floor count; shared edges count once at most",
+        "1.0.2": "intersections above the numerical area floor count; shared edges count once at most",
+        "1.0.3": "intersections above the numerical area floor count; subthreshold overlaps are retained when their combined area exceeds area reconciliation tolerance; shared edges count once at most",
     }
     if algorithm_version not in area_methods:
         raise SolarSnapshotContractError("algorithm_unsupported")
@@ -245,7 +251,7 @@ def _method_contract(result: dict[str, Any], algorithm_version: str) -> dict[str
         method.get("weighting") != "native-cell polygon intersection area in square metres"
         or method.get("area") != area_methods[algorithm_version]
         or method.get("raster_read") != "original GeoTIFF at native resolution; no overviews or resampling"
-        or method.get("boundary_semantics") != "intersections above the numerical area floor count; shared edges count once at most"
+        or method.get("boundary_semantics") != boundary_semantics[algorithm_version]
         or method.get("accumulation") != "Float64 math.fsum with a centered weighted mean and population variance"
         or method.get("edge_densification") != "source lon/lat segments recursively subdivided until quarter, midpoint and three-quarter probes fit the chord tolerance"
     ):

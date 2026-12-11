@@ -165,6 +165,27 @@ class SolarZonalStatisticsTests(unittest.TestCase):
         self.assertEqual(exact["representativeness"]["state"], "single_cell")
         self.assertAlmostEqual(exact["coverage"]["valid_surface_percent"], 100.0)
 
+    def test_accumulated_subthreshold_era5_edge_overlaps_reconcile(self):
+        # Reproduces Alpha's global ERA5 grid alignment: each western-edge
+        # sliver is below the per-cell floor, but together they exceed the
+        # strict 1e-6 m² conservation tolerance and cannot be discarded.
+        spec = polygon_spec(width=2048, height=401, resolution=0.1, origin=(-180.0, 75.0))
+        values = np.ones((401, 2048), dtype=np.float32)
+        geometry = rectangle(24.6, 35.195, 24.61, 35.205)
+        result = self.calculate(geometry, values, spec=spec)
+
+        self.assertEqual(result["status"], "available")
+        self.assertEqual(result["algorithm_version"], "1.0.3")
+        self.assertEqual(result["quality"]["candidate_cell_count"], 4)
+        self.assertEqual(result["quality"]["intersected_unique_cell_count"], 4)
+        self.assertEqual(result["quality"]["valid_cell_count"], 4)
+        coverage = result["coverage"]
+        self.assertAlmostEqual(coverage["valid_surface_percent"], 100.0)
+        self.assertLessEqual(
+            abs(coverage["valid_surface_area_m2"] - coverage["within_raster_area_m2"]),
+            _area_tolerance(coverage["within_raster_area_m2"]),
+        )
+
     def test_subpixel_polygon_uses_its_intersection_area(self):
         subcell = self.calculate(rectangle(-0.5, 1.5, 0, 2), [[7, 9], [11, 13]])
         self.assertEqual(subcell["statistics"]["weighted_mean"], 7.0)
@@ -446,7 +467,7 @@ class SolarZonalStatisticsTests(unittest.TestCase):
                 result = self.calculate(geometry, values, spec=spec)
                 coverage = result["coverage"]
                 self.assertEqual(result["status"], "available")
-                self.assertEqual(result["algorithm_version"], "1.0.2")
+                self.assertEqual(result["algorithm_version"], "1.0.3")
                 self.assertEqual(
                     result["method"]["area_reconciliation_tolerance"]["formula"],
                     "max(64 × ulp(área), min(1e-6 m², 5e-9 × área))",
@@ -499,7 +520,7 @@ class SolarZonalStatisticsTests(unittest.TestCase):
         coverage = result["coverage"]
         quality = result["quality"]
         self.assertEqual(result["status"], "partial_data")
-        self.assertEqual(result["algorithm_version"], "1.0.2")
+        self.assertEqual(result["algorithm_version"], "1.0.3")
         self.assertGreater(coverage["outside_raster_area_m2"], 0)
         self.assertGreater(coverage["nodata_area_m2"], 0)
         self.assertGreater(coverage["valid_surface_area_m2"], 0)
@@ -551,7 +572,7 @@ class SolarZonalStatisticsTests(unittest.TestCase):
             0.05121870549326957,
         )
         self.assertEqual(result["status"], "partial_data")
-        self.assertEqual(result["algorithm_version"], "1.0.2")
+        self.assertEqual(result["algorithm_version"], "1.0.3")
         self.assertAlmostEqual(
             coverage["raster_extent_percent"],
             100.0 * expected_inside / expected_total,
@@ -593,7 +614,7 @@ class SolarZonalStatisticsTests(unittest.TestCase):
 
         spec = polygon_spec(width=100, height=100, resolution=0.01, origin=(24.6, 35.35))
         result = self.calculate(round_trip, np.ones((100, 100), dtype=np.float32), spec=spec)
-        self.assertEqual(result["algorithm_version"], "1.0.2")
+        self.assertEqual(result["algorithm_version"], "1.0.3")
         self.assertEqual(result["status"], "available")
         self.assertAlmostEqual(
             result["coverage"]["valid_surface_area_m2"],

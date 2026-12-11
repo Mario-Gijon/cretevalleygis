@@ -353,7 +353,9 @@ export function IssueDraftSelector({
     } catch (reason) {
       if (!abort.current.signal.aborted) {
         setConflict(reason instanceof IssueDraftApiError && reason.status === 409);
-        setError(reason instanceof Error ? reason.message : "No se pudo generar la selección.");
+        setError(reason instanceof TypeError
+          ? "No se recibió confirmación de DSS. Recupera el borrador para comprobar si la publicación se guardó antes de volver a intentarlo."
+          : reason instanceof Error ? reason.message : "No se pudo generar la selección.");
         if (reason instanceof IssueDraftApiError && [404, 412].includes(reason.status)) {
           try { setProblems(await inspectSelection(alternatives, abort.current.signal)); } catch { /* The original error remains visible. */ }
         }
@@ -402,7 +404,7 @@ export function IssueDraftSelector({
           {error ? <Button variant="ghost" size="small" disabled={busy || loading} onClick={() => {
             if (pending.current && !conflict) void save(pending.current.selection);
             else recover();
-          }}>{conflict ? "Recuperar borrador" : "Reintentar"}</Button> :
+          }}>{pending.current && !conflict ? "Reintentar" : "Recuperar borrador"}</Button> :
             <Button variant="ghost" size="small" onClick={onRefreshProjects}>Actualizar proyectos</Button>}
         </div>}
         {problems.length > 0 && <ul className="issue-selector-problems" aria-label="Geometrías que requieren revisión">

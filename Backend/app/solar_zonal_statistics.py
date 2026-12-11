@@ -34,7 +34,7 @@ from solar_products import (
 
 
 SCHEMA_VERSION = "1.0"
-ALGORITHM_VERSION = "1.0.2"
+ALGORITHM_VERSION = "1.0.3"
 AREA_METHOD = "WGS84 ellipsoidal cylindrical equal-area projection (CEA, lat_ts=0), locally translated to the geometry envelope center for overlays"
 WEIGHT_METHOD = "native-cell polygon intersection area in square metres"
 RASTER_READ_METHOD = "original GeoTIFF at native resolution; no overviews or resampling"
@@ -517,6 +517,7 @@ def _calculate_dataset(
     valid_cells = 0
     no_data_cells = 0
     candidates_examined = 0
+    subthreshold_intersections: list[tuple[float, bool, float]] = []
     for row in range(window_height):
         y_top, y_bottom = y_edges[row], y_edges[row + 1]
         for column in range(window_width):
@@ -538,12 +539,28 @@ def _calculate_dataset(
                 cell_area * MIN_CELL_AREA_RELATIVE_TOLERANCE,
             )
             if area <= min(cell_area_floor, total_area * MIN_CELL_AREA_RELATIVE_TOLERANCE):
+                subthreshold_intersections.append((area, bool(valid_mask[row, column]), float(values[row, column])))
                 continue
             intersected_cells += 1
             if valid_mask[row, column]:
                 valid_cells += 1
                 weights.append(area)
                 samples.append(float(values[row, column]))
+            else:
+                no_data_cells += 1
+                nodata_area_parts.append(area)
+
+    # Individually negligible edge slivers may add up to more than the strict
+    # area-reconciliation tolerance. Keep the floor for isolated contacts, but
+    # retain the group when dropping it would break the coverage partition.
+    subthreshold_area = math.fsum(item[0] for item in subthreshold_intersections)
+    if subthreshold_area > _area_tolerance(inside_area):
+        for area, is_valid, value in subthreshold_intersections:
+            intersected_cells += 1
+            if is_valid:
+                valid_cells += 1
+                weights.append(area)
+                samples.append(value)
             else:
                 no_data_cells += 1
                 nodata_area_parts.append(area)
@@ -670,7 +687,7 @@ def _assemble_result(
             "weighting": WEIGHT_METHOD,
             "area": AREA_METHOD,
             "raster_read": RASTER_READ_METHOD,
-            "boundary_semantics": "intersections above the numerical area floor count; shared edges count once at most",
+            "boundary_semantics": "intersections above the numerical area floor count; subthreshold overlaps are retained when their combined area exceeds area reconciliation tolerance; shared edges count once at most",
             "accumulation": "Float64 math.fsum with a centered weighted mean and population variance",
             "edge_densification": "source lon/lat segments recursively subdivided until quarter, midpoint and three-quarter probes fit the chord tolerance",
             "sampled_projected_edge_deviation_tolerance_m": MAX_CHORD_DEVIATION_M,
