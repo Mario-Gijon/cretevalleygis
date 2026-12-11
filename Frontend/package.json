@@ -23,6 +23,7 @@
     "test:issue-draft-generation": "node --experimental-strip-types scripts/test-issue-draft-generation.mjs",
     "test:display-preferences": "node --experimental-strip-types scripts/test-display-preferences.mjs",
     "test:solar-map": "node --experimental-strip-types scripts/test-solar-map.mjs",
+    "test:map-wms-performance": "node --experimental-strip-types scripts/test-map-wms-performance.mjs",
     "test:solar-analysis": "node --experimental-strip-types scripts/test-solar-zonal-analysis.mjs",
     "test:solar-persistence": "node --experimental-strip-types scripts/test-solar-analysis-persistence.mjs",
     "test:surface-analysis-coordinator": "node --experimental-strip-types scripts/test-surface-analysis-coordinator.mjs",

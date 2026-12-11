@@ -9,6 +9,8 @@ import { unByKey } from "ol/Observable.js";
 import OSM from "ol/source/OSM.js";
 import XYZ from "ol/source/XYZ.js";
 import type ImageTile from "ol/ImageTile.js";
+import type ImageSourceImage from "ol/Image.js";
+import type { ImageSourceEvent } from "ol/source/Image.js";
 import TileState from "ol/TileState.js";
 import type DataTileSource from "ol/source/DataTile.js";
 import ImageWMS from "ol/source/ImageWMS.js";
@@ -49,6 +51,7 @@ import {
   type SatelliteImageryStatus,
   type GeographicOverlayId,
 } from "@/lib/cartographic-layers";
+import { compositableGeographicOverlayRun, geographicOverlayWmsLayers } from "@/lib/map-wms-optimization";
 import { buildGibsTileUrls, gibsViewportTileCoordinates, inspectNasaGibsViewport, loadNasaGibsTileBlob, nasaCoordinateFromOpenLayersTile, NASA_GIBS_PRODUCTS, nasaOpacityRatio, type NasaGibsProductId, type NasaGibsTileCoordinate } from "@/lib/nasa-gibs";
 import { TOPOGRAPHIC_LAYERS, type TopographicLayerId, type TopographicOpacity, type TopographicVisibility } from "@/lib/topographic-layers";
 import { CRETE_CENTER } from "@/lib/map-config";
@@ -133,6 +136,7 @@ export type BaseMapLayers = {
   qgis: ImageLayer<ImageWMS>;
   vector: VectorBaseMapLayers;
   overlays: OverlayLayers;
+  geographicOverlayComposite: ImageLayer<ImageWMS>;
   contours: VectorLayer<VectorSource<Feature<Geometry>>>;
   topography: Record<TopographicLayerId, WebGLTileLayer> | null;
   nasaObservation: TileLayer<XYZ>;
@@ -513,6 +517,7 @@ export default function MapView({
   const vectorLoadedRef = useRef(new Set<OpenFreeMapId>());
   const vectorPromisesRef = useRef(new globalThis.Map<OpenFreeMapId, Promise<void>>());
   const vectorTileListenersRef = useRef(new globalThis.Map<OpenFreeMapId, VectorTileListenerCleanup[]>());
+  const overlayCompositeIdsRef = useRef<GeographicOverlayId[]>([]);
   const explorationStatusRef = useRef(onExplorationTerrainStatusChange);
   const topographyLayersRef = useRef<Record<TopographicLayerId, WebGLTileLayer> | null>(null);
   const topographicVisibilityRef = useRef(topographicVisibility);
@@ -620,6 +625,26 @@ export default function MapView({
         new LayerGroup({ visible: false, layers: [] }),
       ]),
     ) as VectorBaseMapLayers;
+    const geographicOverlayCompositeSource = new ImageWMS({
+      url: "/qgis/ogc/world",
+      ratio: 1,
+      hidpi: true,
+      interpolate: true,
+      params: {
+        LAYERS: "",
+        VERSION: "1.3.0",
+        FORMAT: "image/png",
+        TRANSPARENT: true,
+      },
+      serverType: "qgis",
+      attributions: naturalEarthAttribution,
+    });
+    const geographicOverlayCompositeLayer = new ImageLayer({
+      source: geographicOverlayCompositeSource,
+      visible: false,
+      opacity: 1,
+      zIndex: 20,
+    });
     const overlaySources = Object.fromEntries(
       Object.entries(GEOGRAPHIC_OVERLAYS).map(([id, overlay]) => [
         id,
@@ -691,6 +716,7 @@ export default function MapView({
         overlayLayers.localities,
         overlayLayers.rivers,
         overlayLayers.lakes,
+        geographicOverlayCompositeLayer,
         contourLayer,
         drawingsLayer,
         measurementsLayer,
@@ -1163,24 +1189,46 @@ export default function MapView({
       initialQgisFailureTimer = undefined;
       onQgisStatusChange("loading");
       qgisSource.refresh();
-      Object.entries(overlayLayers).forEach(([id, layer]) => {
-        if (layer.getVisible()) overlaySources[id as GeographicOverlayId].refresh();
-      });
     };
     const overlayListeners = Object.entries(overlaySources).map(([id, source]) => {
       const overlayId = id as GeographicOverlayId;
       const layer = overlayLayers[overlayId];
-      const onTileLoad = () => onOverlayAvailabilityChange(overlayId, true);
+      const onTileLoad = () => {
+        if (layer.getVisible()) onOverlayAvailabilityChange(overlayId, true);
+      };
       const onTileError = () => {
         if (layer.getVisible()) onOverlayAvailabilityChange(overlayId, false);
       };
       const onVisibilityChange = () => {
         if (layer.getVisible()) source.refresh();
-        else onOverlayAvailabilityChange(overlayId, true);
+        else if (!overlayCompositeIdsRef.current.includes(overlayId)) onOverlayAvailabilityChange(overlayId, true);
       };
       layer.on("change:visible", onVisibilityChange);
       return { id: overlayId, source, layer, onTileLoad, onTileError, onVisibilityChange };
     });
+    const compositeRequestGroups = new WeakMap<ImageSourceImage, GeographicOverlayId[]>();
+    const currentCompositeRequestMatches = (event: ImageSourceEvent) => {
+      const requestGroup = compositeRequestGroups.get(event.image);
+      return requestGroup?.join(",") === overlayCompositeIdsRef.current.join(",");
+    };
+    const compositeImageStarted = (event: ImageSourceEvent) => {
+      compositeRequestGroups.set(event.image, [...overlayCompositeIdsRef.current]);
+    };
+    const compositeImageLoaded = (event: ImageSourceEvent) => {
+      if (!geographicOverlayCompositeLayer.getVisible() || !currentCompositeRequestMatches(event)) return;
+      overlayCompositeIdsRef.current.forEach((id) => onOverlayAvailabilityChange(id, true));
+    };
+    const compositeImageFailed = (event: ImageSourceEvent) => {
+      if (!geographicOverlayCompositeLayer.getVisible() || overlayCompositeIdsRef.current.length === 0
+        || !currentCompositeRequestMatches(event)) return;
+      const failedIds = [...(compositeRequestGroups.get(event.image) ?? [])];
+      overlayCompositeIdsRef.current = [];
+      geographicOverlayCompositeLayer.setVisible(false);
+      failedIds.forEach((id) => {
+        onOverlayAvailabilityChange(id, false);
+        overlayLayers[id].setVisible(activeRef.current);
+      });
+    };
     osmSource.on("tileloadstart", tileStarted);
     osmSource.on("tileloadend", tileLoaded);
     osmSource.on("tileloaderror", tileFailed);
@@ -1194,6 +1242,9 @@ export default function MapView({
       source.on("imageloadend", listeners.onTileLoad);
       source.on("imageloaderror", listeners.onTileError);
     });
+    geographicOverlayCompositeSource.on("imageloadstart", compositeImageStarted);
+    geographicOverlayCompositeSource.on("imageloadend", compositeImageLoaded);
+    geographicOverlayCompositeSource.on("imageloaderror", compositeImageFailed);
     map.once("rendercomplete", firstRender);
     mapRef.current = map;
     baseLayersRef.current = {
@@ -1201,6 +1252,7 @@ export default function MapView({
       qgis: qgisLayer,
       vector: vectorBaseMapLayers,
       overlays: overlayLayers,
+      geographicOverlayComposite: geographicOverlayCompositeLayer,
       topography: topographyLayers,
       nasaObservation: nasaObservationLayer,
       solar: solarLayer,
@@ -1242,6 +1294,10 @@ export default function MapView({
       qgisSource.un("imageloadend", qgisTileLoaded);
       qgisSource.un("imageloaderror", qgisTileFailed);
       qgisLayer.un("change:visible", qgisVisibilityChanged);
+      geographicOverlayCompositeSource.un("imageloadstart", compositeImageStarted);
+      geographicOverlayCompositeSource.un("imageloadend", compositeImageLoaded);
+      geographicOverlayCompositeSource.un("imageloaderror", compositeImageFailed);
+      overlayCompositeIdsRef.current = [];
       if (initialQgisFailureTimer) clearTimeout(initialQgisFailureTimer);
       overlayListeners.forEach(({ source, layer, onTileLoad, onTileError, onVisibilityChange }) => {
         source.un("imageloadend", onTileLoad);
@@ -1513,11 +1569,47 @@ export default function MapView({
   useEffect(() => {
     const layers = baseLayersRef.current;
     if (!layers) return;
+    const visibleIds = new Set<CartographicLayerId>();
+    if (active && highResolutionImageryVisible) visibleIds.add("high-resolution-imagery");
+    if (active && satelliteImageryVisible) visibleIds.add("nasa-observation");
+    if (active && solarVisible) visibleIds.add(SOLAR_CARTOGRAPHIC_LAYER_ID);
+    if (active && layers.topography) {
+      (Object.keys(topographicVisibility) as TopographicLayerId[]).forEach((id) => {
+        if (topographicVisibility[id]) visibleIds.add(`topography:${id}`);
+      });
+    }
+    if (active) {
+      (Object.keys(overlayVisibility) as GeographicOverlayId[]).forEach((id) => {
+        if (overlayVisibility[id]) visibleIds.add(`geographic:${id}`);
+      });
+      if (contoursVisible) visibleIds.add("geographic:contours");
+    }
+    const visibleOrder = cartographicLayerOrder.filter((id) => visibleIds.has(id));
+    const compositeIds = compositableGeographicOverlayRun(visibleOrder, overlayOpacities);
+    overlayCompositeIdsRef.current = compositeIds ?? [];
+
+    const compositeLayer = layers.geographicOverlayComposite;
+    const compositeSource = compositeLayer.getSource();
+    if (compositeIds && compositeSource) {
+      const requestedLayers = geographicOverlayWmsLayers(compositeIds);
+      if (compositeSource.getParams().LAYERS !== requestedLayers) {
+        compositeSource.updateParams({ LAYERS: requestedLayers });
+      }
+      const firstLayerId = `geographic:${compositeIds[0]}` as CartographicLayerId;
+      const firstLayerIndex = cartographicLayerOrder.indexOf(firstLayerId);
+      compositeLayer.setZIndex(90 - (firstLayerIndex < 0 ? cartographicLayerOrder.length : firstLayerIndex));
+      compositeLayer.setVisible(true);
+    } else {
+      compositeLayer.setVisible(false);
+    }
+
+    const compositedIds = new Set(compositeIds ?? []);
     (Object.keys(overlayVisibility) as GeographicOverlayId[]).forEach((id) => {
       layers.overlays[id].setOpacity(overlayOpacities[id] / 100);
-      layers.overlays[id].setVisible(active && overlayVisibility[id]);
+      layers.overlays[id].setVisible(active && overlayVisibility[id] && !compositedIds.has(id));
     });
-  }, [active, baseLayersRef, overlayOpacities, overlayVisibility]);
+  }, [active, baseLayersRef, cartographicLayerOrder, contoursVisible, highResolutionImageryVisible,
+    overlayOpacities, overlayVisibility, satelliteImageryVisible, solarVisible, topographicVisibility, mapGeneration]);
 
   useEffect(() => {
     const layer = baseLayersRef.current?.contours;
@@ -1540,6 +1632,8 @@ export default function MapView({
     layers.solar.setZIndex(order(SOLAR_CARTOGRAPHIC_LAYER_ID));
     layers.contours.setZIndex(order("geographic:contours"));
     (Object.keys(layers.overlays) as GeographicOverlayId[]).forEach((id) => layers.overlays[id].setZIndex(order(`geographic:${id}`)));
+    const compositeFirstId = overlayCompositeIdsRef.current[0];
+    if (compositeFirstId) layers.geographicOverlayComposite.setZIndex(order(`geographic:${compositeFirstId}`));
     if (layers.topography) (Object.keys(layers.topography) as TopographicLayerId[]).forEach((id) => layers.topography?.[id].setZIndex(order(`topography:${id}`)));
     // Drawings and interaction overlays always stay above cartographic layers.
     [drawingsLayer, geometrySplitPreviewLayer, geometrySplitCutsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, measurementsLayer].forEach((layer, index) => layer.setZIndex(100 + index));
