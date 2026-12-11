@@ -10,16 +10,6 @@ import {
   solarLegendGradient,
   solarLegendStopPosition,
 } from "../src/lib/solar-products.ts";
-import { get as getProjection } from "ol/proj.js";
-import {
-  createSolarMapWmsSource,
-  solarMapMaximumZoom,
-  solarMapWmsSourceIdentity,
-  SolarWmsSourceRegistry,
-  SOLAR_WMS_LAYER_CACHE_SIZE,
-  SOLAR_WMS_SOURCE_CACHE_SIZE,
-  SOLAR_MAP_RESAMPLING,
-} from "../src/lib/solar-map-wms.ts";
 import { DEFAULT_CARTOGRAPHIC_LAYER_ORDER, moveVisibleCartographicLayer, normalizeCartographicLayerOrder } from "../src/lib/cartographic-layers.ts";
 import { readSolarMapPreferences, SOLAR_PREFERENCE_KEYS } from "../src/lib/solar-map-preferences.ts";
 
@@ -100,50 +90,6 @@ const solarTileTemplates = catalog.products.filter((item) => item.cartographic.a
 });
 assert.equal(solarTileTemplates.length, 4, "each published PVGIS product gets a MapLibre WMS tile template");
 assert.equal(buildSolarWmsTileTemplate(catalog.products[4], "http://localhost:5177"), null, "unpublished products stay out of the map");
-const publishedProducts = catalog.products.filter((item) => item.cartographic.available);
-assert.deepEqual(publishedProducts.map(solarMapMaximumZoom), [4, 5, 4, 5], "ERA5 and SARAH3 stop requesting cartographic detail at their published grid spacing");
-assert.equal(SOLAR_WMS_SOURCE_CACHE_SIZE, 64);
-assert.equal(SOLAR_WMS_LAYER_CACHE_SIZE, 64);
-assert.equal(SOLAR_MAP_RESAMPLING, "nearest", "both map renderers preserve native raster cells without smoothing");
-assert.equal(new Set(publishedProducts.map(solarMapWmsSourceIdentity)).size, 4, "the four products have independent WMS cache identities");
-const modifiedPublication = { ...publishedProducts[0], dataset_release: "1.0.1" };
-assert.notEqual(solarMapWmsSourceIdentity(modifiedPublication), solarMapWmsSourceIdentity(publishedProducts[0]), "dataset publication changes invalidate solar map tiles");
-const modifiedStyle = { ...publishedProducts[0], cartographic: { ...publishedProducts[0].cartographic, style_id: "solar-style-next" } };
-assert.notEqual(solarMapWmsSourceIdentity(modifiedStyle), solarMapWmsSourceIdentity(publishedProducts[0]), "published style changes invalidate solar map tiles");
-const tileSource = createSolarMapWmsSource(publishedProducts[0], "http://localhost:5177");
-assert.ok(tileSource, "published product creates an OpenLayers TileWMS source");
-const tileCoordinate = [3, 5, 3];
-assert.equal(tileSource.getTileGrid().getMaxZoom(), 4, "ERA5 TileWMS grid stops at the published native spacing");
-const tileUrl = tileSource.getTileUrlFunction()(tileCoordinate, 1, getProjection("EPSG:3857"));
-assert.ok(tileUrl, "the standard XYZ tile coordinate produces a WMS request URL");
-const tileRequest = new URL(tileUrl);
-assert.equal(tileRequest.pathname, "/qgis/ogc/solar");
-assert.equal(tileRequest.searchParams.get("REQUEST"), "GetMap");
-assert.equal(tileRequest.searchParams.get("VERSION"), "1.1.1");
-assert.equal(tileRequest.searchParams.get("LAYERS"), publishedProducts[0].cartographic.wms_layer_name);
-assert.equal(tileRequest.searchParams.get("STYLES"), "", "the existing published QGIS default style remains selected");
-assert.equal(tileRequest.searchParams.get("SRS"), "EPSG:3857");
-assert.equal(tileRequest.searchParams.get("WIDTH"), "256");
-assert.equal(tileRequest.searchParams.get("HEIGHT"), "256");
-assert.equal(tileRequest.searchParams.get("FORMAT"), "image/png");
-assert.equal(tileRequest.searchParams.get("TRANSPARENT"), "true", "NoData remains transparent over the base map");
-assert.equal(tileRequest.searchParams.has("DPI"), false, "solar WMS tiles do not receive device pixel-ratio upscaling");
-assert.match(tileRequest.searchParams.get("BBOX"), /^-?\d+(\.\d+)?,.*,-?\d+(\.\d+)?$/);
-assert.deepEqual(tileRequest.searchParams.get("BBOX").split(",").map(Number),
-  tileSource.getTileGrid().getTileCoordExtent(tileCoordinate), "the WMS image extent is exactly the OpenLayers XYZ tile extent");
-const solarSourceRegistry = new SolarWmsSourceRegistry(2);
-const cachedEra5 = solarSourceRegistry.get(publishedProducts[0], "http://localhost:5177", 0);
-assert.equal(solarSourceRegistry.get(publishedProducts[0], "http://localhost:5177", 0), cachedEra5, "same product reuses its in-memory tile source");
-assert.notEqual(solarSourceRegistry.get(publishedProducts[0], "http://localhost:5177", 1), cachedEra5, "retry replaces cached error tiles with a fresh source");
-const boundedRegistry = new SolarWmsSourceRegistry(2);
-const firstSource = boundedRegistry.get(publishedProducts[0], "http://localhost:5177", 0);
-const secondSource = boundedRegistry.get(publishedProducts[1], "http://localhost:5177", 0);
-assert.equal(boundedRegistry.get(publishedProducts[0], "http://localhost:5177", 0), firstSource, "switching away and back reuses the same product cache");
-boundedRegistry.get(publishedProducts[2], "http://localhost:5177", 0);
-assert.notEqual(boundedRegistry.get(publishedProducts[1], "http://localhost:5177", 0), secondSource, "least recently used product sources are evicted from the bounded cache");
-assert.ok(firstSource, "registry produces sources for available products");
-solarSourceRegistry.clear();
-boundedRegistry.clear();
 assert.equal(selectSolarProduct(catalog.products, "SARAH3", "optimal_surface_tilt")?.id,
   "pvgis6.annual_irradiation.sarah3.optimal_surface_tilt.2014-2024");
 assert.equal(shouldRequestSolarWms(false, true, catalog.products[0]), false, "inactive 2D map never requests solar WMS");

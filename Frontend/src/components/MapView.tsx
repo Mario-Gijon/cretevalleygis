@@ -74,7 +74,6 @@ import { getSharedTerrariumDataTileSource, TERRARIUM_DATA_GUTTER } from "@/lib/t
 import { loadGlobalContourCollections } from "@/lib/global-terrain-contour-source";
 import { resolveGlobalContourInterval, visibleDemTiles, type GlobalContourInterval } from "@/lib/global-terrain-contours";
 import { isOutsideSolarExtent, shouldRequestSolarWms, type SolarCatalogState, type SolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
-import { SOLAR_WMS_LAYER_CACHE_SIZE, solarMapWmsSourceIdentity, SolarWmsSourceRegistry } from "@/lib/solar-map-wms";
 
 export type MapStatus = {
   ready: boolean;
@@ -137,7 +136,7 @@ export type BaseMapLayers = {
   contours: VectorLayer<VectorSource<Feature<Geometry>>>;
   topography: Record<TopographicLayerId, WebGLTileLayer> | null;
   nasaObservation: TileLayer<XYZ>;
-  solar: TileLayer<TileWMS>;
+  solar: ImageLayer<ImageWMS>;
   highResolutionImagery: TileLayer<XYZ | TileWMS>;
   highResolutionImageryPending: TileLayer<XYZ | TileWMS>;
 };
@@ -588,13 +587,14 @@ export default function MapView({
       attributions: naturalEarthAttribution,
     });
     const qgisLayer = new ImageLayer({ source: qgisSource, visible: false });
-    const solarLayer = new TileLayer<TileWMS>({
-      visible: false,
-      opacity: solarOpacity / 100,
-      zIndex: 16,
-      cacheSize: SOLAR_WMS_LAYER_CACHE_SIZE,
-      preload: 0,
+    const solarPlaceholderSource = new ImageWMS({
+      ratio: 1,
+      hidpi: true,
+      interpolate: false,
+      params: { LAYERS: "", VERSION: "1.3.0", FORMAT: "image/png", TRANSPARENT: true },
+      serverType: "qgis",
     });
+    const solarLayer = new ImageLayer({ source: solarPlaceholderSource, visible: false, opacity: solarOpacity / 100, zIndex: 16 });
     const highResolutionSource = highResolutionImagerySource === "pnoa"
       ? new TileWMS({
         url: HIGH_RESOLUTION_IMAGERY.pnoa.url,
@@ -678,7 +678,6 @@ export default function MapView({
     const map = new OlMap({
       target: targetRef.current,
       pixelRatio: window.devicePixelRatio || 1,
-      maxTilesLoading: 8,
       layers: [
         osmLayer,
         qgisLayer,
@@ -721,52 +720,19 @@ export default function MapView({
       }),
     });
 
-    const solarSourceRegistry = new SolarWmsSourceRegistry();
-    const solarSourceListeners = new globalThis.Map<TileWMS, () => void>();
-    const solarSourceLoadStates = new WeakMap<TileWMS, { pending: number; received: boolean; failed: boolean }>();
-    let solarSourceCurrent: TileWMS | null = null;
+    let solarSourceCurrent = solarPlaceholderSource;
     let solarSourceKey = "";
+    let solarRequestIdentity = 0;
+    let solarImageReceived = false;
+    let solarViewKey = "";
+    let solarImageLoadStarted = () => {};
+    let solarImageLoadEnded = () => {};
+    let solarImageLoadFailed = () => {};
     const reportSolarStatus = (status: SolarWmsStatus) => solarStatusCallbackRef.current(status);
-    const detachSolarSourceListeners = () => {
-      solarSourceListeners.forEach((cleanup) => cleanup());
-      solarSourceListeners.clear();
-      solarSourceRegistry.clear();
-    };
-    const listenToSolarSource = (source: TileWMS) => {
-      if (solarSourceListeners.has(source)) return;
-      const state = solarSourceLoadStates.get(source) ?? { pending: 0, received: false, failed: false };
-      solarSourceLoadStates.set(source, state);
-      const onLoadStart = () => {
-        if (state.pending === 0) state.failed = false;
-        state.pending += 1;
-        if (solarSourceCurrent === source && solarLayer.getVisible()) reportSolarStatus("loading");
-      };
-      const onLoadEnd = () => {
-        state.pending = Math.max(0, state.pending - 1);
-        state.received = true;
-        if (solarSourceCurrent !== source || !solarLayer.getVisible()) return;
-        reportSolarStatus(state.pending > 0 ? "loading" : state.failed ? "error" : "image-received");
-      };
-      const onLoadError = () => {
-        state.pending = Math.max(0, state.pending - 1);
-        state.failed = true;
-        if (solarSourceCurrent !== source || !solarLayer.getVisible()) return;
-        reportSolarStatus(state.pending > 0 ? "loading" : "error");
-      };
-      source.on("tileloadstart", onLoadStart);
-      source.on("tileloadend", onLoadEnd);
-      source.on("tileloaderror", onLoadError);
-      solarSourceListeners.set(source, () => {
-        source.un("tileloadstart", onLoadStart);
-        source.un("tileloadend", onLoadEnd);
-        source.un("tileloaderror", onLoadError);
-      });
-      while (solarSourceListeners.size > 4) {
-        const oldest = [...solarSourceListeners.keys()].find((candidate) => candidate !== solarSourceCurrent);
-        if (!oldest) break;
-        solarSourceListeners.get(oldest)?.();
-        solarSourceListeners.delete(oldest);
-      }
+    const detachSolarListeners = () => {
+      solarSourceCurrent.un("imageloadstart", solarImageLoadStarted);
+      solarSourceCurrent.un("imageloadend", solarImageLoadEnded);
+      solarSourceCurrent.un("imageloaderror", solarImageLoadFailed);
     };
     const refreshSolarLayer = () => {
       const settings = solarSettingsRef.current;
@@ -791,28 +757,70 @@ export default function MapView({
       const [west, south, east, north] = transformExtent(map.getView().calculateExtent(size), "EPSG:3857", "EPSG:4326") as [number, number, number, number];
       if (isOutsideSolarExtent({ west, south, east, north }, product.geographic_extent)) {
         solarLayer.setVisible(false);
+        solarViewKey = "";
         reportSolarStatus("outside-extent");
         return;
       }
 
-      const source = solarSourceRegistry.get(product, window.location.origin, settings.retryRevision);
-      if (!source) {
-        solarLayer.setVisible(false);
-        reportSolarStatus("publication-unavailable");
-        return;
-      }
-      const nextSourceKey = `${solarMapWmsSourceIdentity(product)}:${settings.retryRevision}`;
+      const wms = product.cartographic;
+      const nextSourceKey = `${product.id}:${wms.wms_service_url}:${wms.wms_layer_name}:${settings.retryRevision}`;
       if (nextSourceKey !== solarSourceKey) {
         solarLayer.setVisible(false);
+        detachSolarListeners();
+        solarRequestIdentity += 1;
+        const requestIdentity = solarRequestIdentity;
+        solarImageReceived = false;
+        solarViewKey = "";
+        const source = new ImageWMS({
+          url: wms.wms_service_url ?? undefined,
+          ratio: 1,
+          hidpi: true,
+          interpolate: false,
+          params: {
+            LAYERS: wms.wms_layer_name ?? "",
+            STYLES: "",
+            VERSION: "1.3.0",
+            FORMAT: "image/png",
+            TRANSPARENT: true,
+          },
+          serverType: "qgis",
+          attributions: product.attribution,
+        });
         solarSourceCurrent = source;
         solarSourceKey = nextSourceKey;
-        listenToSolarSource(source);
+        solarImageLoadStarted = () => {
+          if (solarSourceCurrent !== source || solarRequestIdentity !== requestIdentity || !solarLayer.getVisible()) return;
+          solarImageReceived = false;
+          reportSolarStatus("loading");
+        };
+        solarImageLoadEnded = () => {
+          const current = solarSettingsRef.current;
+          if (solarSourceCurrent !== source || solarRequestIdentity !== requestIdentity || !current.active || !current.visible || !solarLayer.getVisible()) return;
+          solarImageReceived = true;
+          reportSolarStatus("image-received");
+        };
+        solarImageLoadFailed = () => {
+          const current = solarSettingsRef.current;
+          if (solarSourceCurrent !== source || solarRequestIdentity !== requestIdentity || !current.active || !current.visible || !solarLayer.getVisible()) return;
+          reportSolarStatus("error");
+        };
+        source.on("imageloadstart", solarImageLoadStarted);
+        source.on("imageloadend", solarImageLoadEnded);
+        source.on("imageloaderror", solarImageLoadFailed);
         solarLayer.setSource(source);
+        reportSolarStatus("loading");
+      } else {
+        const view = map.getView();
+        const center = view.getCenter() ?? [0, 0];
+        const viewKey = `${center[0].toFixed(2)}:${center[1].toFixed(2)}:${(view.getResolution() ?? 0).toPrecision(5)}:${size[0]}:${size[1]}`;
+        if (viewKey !== solarViewKey) {
+          solarViewKey = viewKey;
+          reportSolarStatus("within-extent");
+        }
       }
-      const sourceState = solarSourceLoadStates.get(source);
-      reportSolarStatus(sourceState?.failed ? "error" : sourceState?.pending ? "loading" : sourceState?.received ? "image-received" : "loading");
       solarLayer.setOpacity(settings.opacity / 100);
       if (!solarLayer.getVisible()) solarLayer.setVisible(true);
+      if (solarImageReceived && solarViewKey === "") reportSolarStatus("image-received");
     };
     solarRefreshRef.current = refreshSolarLayer;
 
@@ -1258,8 +1266,8 @@ export default function MapView({
       map.un("moveend", refreshGlobalContours);
       map.un("change:size", refreshGlobalContours);
       solarLayer.setVisible(false);
-      solarSourceCurrent = null;
-      detachSolarSourceListeners();
+      solarRequestIdentity += 1;
+      detachSolarListeners();
       solarRefreshRef.current = null;
       contourController?.abort();
       contourRefreshRef.current = null;
