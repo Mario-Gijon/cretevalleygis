@@ -6980,9 +6980,9 @@ button {
   .dss-alternative-detail-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
-.nasa-date-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.nasa-date-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
 .nasa-date-controls button { min-height: 30px; padding-inline: 8px; font-size: 10px; }
-.map-source-attribution { color: var(--muted); font-size: 10px; line-height: 1.4; }
+.map-source-attribution { color: var(--muted); font-size: 9px; line-height: 1.35; }
 .active-layer-order { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
 .active-layer-list { display: grid; gap: 3px; }
 .active-layer-row { display: flex; min-width: 0; min-height: 31px; align-items: center; gap: 5px; padding: 2px 4px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-raised); color: var(--muted); font-size: 10px; cursor: grab; }
@@ -7026,6 +7026,7 @@ button {
 .active-layer-drag-handle { display: inline-flex; flex: 0 0 auto; align-items: center; cursor: grab; }
 .active-layer-drag-handle:active, .active-layer-drag-handle[data-dragging="true"] { cursor: grabbing; }
 .active-layer-accordion > summary { display: flex; min-height: 30px; align-items: center; gap: 6px; padding-right: 116px; color: var(--text); font-size: 11px; font-weight: 600; cursor: pointer; list-style: none; }
+.active-layer-accordion > summary > span:not(.active-layer-drag-handle) { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .active-layer-accordion > summary::-webkit-details-marker, .active-layer-accordion > summary::marker { display: none; content: ""; }
 .active-layer-accordion > summary::after { margin-left: auto; color: var(--muted); content: "+"; }
 .active-layer-accordion[open] > summary::after { content: "−"; }
@@ -7037,9 +7038,21 @@ button {
 .active-layer-actions .active-layer-remove { color: var(--muted); }
 .active-layer-actions .active-layer-remove:hover:not(:disabled) { color: var(--danger, #b42318); background: color-mix(in srgb, var(--danger, #b42318) 9%, transparent); }
 .active-layer-card[data-visible="false"] .active-layer-accordion > summary { color: var(--muted); }
-.layer-active-settings { display: grid; gap: 9px; min-width: 0; padding: 9px 3px 4px; border-top: 1px solid var(--border); }
+.layer-active-settings { display: grid; gap: 7px; min-width: 0; padding: 8px 3px 4px; border-top: 1px solid var(--border); }
 .layer-active-settings > .layer-info { justify-self: end; }
 .cartographic-layer-panel .layer-active-settings > * { min-width: 0; }
+.cartographic-layer-panel .layer-active-settings .panel-description { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.35; }
+.nasa-date-context { display: flex; min-width: 0; flex-wrap: wrap; align-items: center; gap: 3px 10px; color: var(--muted); font-size: 10px; line-height: 1.35; font-variant-numeric: tabular-nums; }
+.nasa-date-context__note { color: var(--text); font-weight: 550; }
+.nasa-status-line, .layer-status-line { display: flex; min-width: 0; min-height: 23px; align-items: center; gap: 5px; }
+.cartographic-layer-panel .nasa-status-line > .topography-state,
+.cartographic-layer-panel .layer-status-line > .topography-state { width: auto; flex: 1 1 auto; }
+.nasa-status-line > .layer-info,
+.layer-status-line > .layer-info { align-self: center; }
+.nasa-status-line[data-state="error"] > .topography-state,
+.layer-status-line[data-state="error"] > .topography-state { color: #a8433d; font-weight: 550; }
+.app-shell[data-theme="dark"] .nasa-status-line[data-state="error"] > .topography-state,
+.app-shell[data-theme="dark"] .layer-status-line[data-state="error"] > .topography-state { color: #ffc2bd; }
 .cartographic-layer-panel .exploration-elevation-mode { display: grid; grid-template-columns: minmax(82px, 0.32fr) minmax(0, 0.68fr); align-items: center; gap: 8px; margin: 0; font-size: 11px; }
 .cartographic-layer-panel--isolated .active-layer-accordion .exploration-elevation-mode { grid-template-columns: minmax(0, 1fr); gap: 4px; }
 .cartographic-layer-panel .exploration-elevation-mode select,

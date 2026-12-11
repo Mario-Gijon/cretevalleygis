@@ -465,6 +465,81 @@ const solarNumber = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 0 })
 const solarResolutionNumber = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 2 });
 const solarExtentNumber = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 });
 const solarUnitLabel = (unit: string) => unit === "kWh/m²/year" ? "kWh/m²/año" : unit;
+const nasaDateFormatter = new Intl.DateTimeFormat("es-ES", {
+  day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC",
+});
+
+type NasaPanelStatus = SatelliteImageryStatus | "idle" | "unavailable";
+
+function formatNasaDate(date: string | null | undefined): string | null {
+  if (!date) return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
+  if (!match) return date;
+  return nasaDateFormatter.format(new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))));
+}
+
+function formatNasaNotice(notice: string): string {
+  return notice.replace(/\b\d{4}-\d{2}-\d{2}\b/g, (date) => formatNasaDate(date) ?? date);
+}
+
+function nasaDateNoticeSummary(notice: string | null, automaticFallback: boolean): string | null {
+  if (automaticFallback) return "Se muestra una fecha anterior por falta de observaciones";
+  if (!notice) return null;
+  if (notice.includes("La fecha de hoy aún no está publicada")) return "La fecha de hoy aún no está publicada";
+  if (notice.includes("Fecha no publicada")) return "Se usa la última fecha publicada";
+  return null;
+}
+
+function nasaStatusLabel(status: NasaPanelStatus, dateLoading: boolean, dateError: boolean, catalogEmpty: boolean, dateAvailable: boolean): string {
+  if (dateLoading) return "Buscando fechas…";
+  if (dateError || status === "error") return "Error de conexión";
+  if (catalogEmpty) return "Sin fechas publicadas";
+  if (!dateAvailable) return "Sin observaciones";
+  if (status === "loading") return "Buscando observaciones…";
+  if (status === "available") return "Imagen disponible";
+  if (status === "partial") return "Cobertura parcial";
+  if (status === "no-coverage" || status === "unavailable") return "Sin cobertura";
+  if (status === "no-observations") return "Sin observaciones";
+  if (status === "unverified") return "Cobertura no verificable";
+  return "Desactivada";
+}
+
+function NasaCoverageInfo({
+  status,
+  latestDate,
+  effectiveDate,
+  notice,
+  errorMessage,
+}: {
+  status: NasaPanelStatus;
+  latestDate: string | null;
+  effectiveDate: string | null;
+  notice: string | null;
+  errorMessage: string | null;
+}) {
+  const hasError = status === "error" || Boolean(errorMessage);
+  return <InfoTip label={hasError ? "Detalles de conexión NASA" : "Cobertura y fechas NASA"}>
+    <span>Las imágenes son composiciones RGB diarias. Nubes, sombras, océanos oscuros y huecos orbitales pueden ser píxeles legítimos; no se descartan por color ni se combinan fechas.</span>
+    {status === "unverified" && <span>Este producto no dispone de una máscara Data/NoData compatible. La cobertura no se puede verificar automáticamente.</span>}
+    {status === "partial" && <span>La cobertura es parcial; las zonas sin imagen dejan visible el mapa inferior.</span>}
+    {(status === "no-coverage" || status === "unavailable" || status === "no-observations") && <span>No se encontraron observaciones para esta fecha y zona. Puedes elegir otra fecha.</span>}
+    {notice && <span>{formatNasaNotice(notice)}</span>}
+    {latestDate && (!effectiveDate || latestDate !== effectiveDate) && <span>Última publicación: {formatNasaDate(latestDate)}.</span>}
+    {effectiveDate && <span>Fecha visualizada: {formatNasaDate(effectiveDate)}.</span>}
+    {errorMessage && <span>{errorMessage}</span>}
+  </InfoTip>;
+}
+
+function NasaDateContext({ latestDate, effectiveDate, notice }: { latestDate: string | null; effectiveDate: string | null; notice: string | null }) {
+  const automaticFallback = Boolean(notice?.includes("Se visualiza") && latestDate && effectiveDate && latestDate !== effectiveDate);
+  const showLatestDate = Boolean(latestDate && (!effectiveDate || latestDate !== effectiveDate));
+  const noticeSummary = nasaDateNoticeSummary(notice, automaticFallback);
+  if (!showLatestDate && !noticeSummary) return null;
+  return <div className="nasa-date-context">
+    {showLatestDate && <span>Última publicada · {formatNasaDate(latestDate)}</span>}
+    {noticeSummary && <span className="nasa-date-context__note">{noticeSummary}</span>}
+  </div>;
+}
 
 function activeLabel(id: CartographicLayerId): string {
   if (id === "high-resolution-imagery") return "Satélite";
@@ -567,7 +642,7 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
   const sourceName = visibleSource ? HIGH_RESOLUTION_IMAGERY[visibleSource].title : "Sin cobertura a esta escala";
   const sourceResolution = visibleSource ? highResolutionImageryResolution(visibleSource, props.zoom) : "—";
   const sourceAttribution = visibleSource ? HIGH_RESOLUTION_IMAGERY[visibleSource].attribution.replace(/<[^>]+>/g, "") : "";
-  const statusLabel = (status: ExplorationTerrainStatus) => status === "active" ? "Disponible" : status === "partial" ? "Cobertura parcial" : status === "loading" ? "Cargando…" : status === "no-coverage" ? "Sin datos en esta zona" : status === "overzoom" ? "Detalle disponible hasta zoom 15" : status === "unavailable" ? "WebGL no disponible" : "Desactivado";
+  const statusLabel = (status: ExplorationTerrainStatus) => status === "active" ? "Disponible" : status === "partial" ? "Cobertura parcial" : status === "loading" ? "Cargando…" : status === "no-coverage" ? "Sin cobertura" : status === "overzoom" ? "Resolución limitada" : status === "unavailable" ? "WebGL no disponible" : "Desactivado";
 
   const setLayerVisibility = (id: CartographicLayerId, visible: boolean) => {
     if (visible) activeSelection.includeLayer(id);
@@ -597,6 +672,13 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
               : props.solarWmsStatus === "error" ? "No se pudo cargar el servicio cartográfico"
                 : props.solarWmsStatus === "publication-unavailable" ? "Publicación cartográfica no disponible"
                   : "Desactivada";
+      const solarStatusLabel = props.solarWmsStatus === "loading" ? "Cargando…"
+        : props.solarWmsStatus === "image-received" ? "Cobertura no verificada"
+          : props.solarWmsStatus === "within-extent" ? "Disponible"
+            : props.solarWmsStatus === "outside-extent" ? "Fuera de cobertura"
+              : props.solarWmsStatus === "error" ? "Error de conexión"
+                : props.solarWmsStatus === "publication-unavailable" ? "Sin publicación"
+                  : "Desactivada";
       const catalogMessage = props.solarCatalog.status === "loading" ? props.solarCatalog.message
         : props.solarCatalog.status === "available" ? null : props.solarCatalog.message;
       return <div className="layer-active-settings solar-layer-settings">
@@ -615,18 +697,25 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
           {props.solarCatalog.status !== "loading" && <Button variant="outline" size="small" onClick={props.solarCatalog.refresh}><RefreshCw size={13} />Actualizar catálogo</Button>}
         </div>}
         {product && <>
-          <span className="topography-state" role="status">{product.availability.verified ? "Instalado y verificado" : product.availability.message}</span>
-          <span className="topography-state" role="status">{wmsLabel}</span>
+          <div className="layer-status-line" data-state={props.solarWmsStatus === "error" || props.solarWmsStatus === "publication-unavailable" ? "error" : props.solarWmsStatus}>
+            <span className="topography-state" role={props.solarWmsStatus === "error" || props.solarWmsStatus === "publication-unavailable" ? "alert" : "status"}>
+              {product.availability.verified ? solarStatusLabel : "Producto sin verificar"}
+            </span>
+            <InfoTip label="Estado y procedencia del producto solar">
+              <span>{product.availability.message}</span>
+              <span>{wmsLabel}</span>
+              <span>Periodo: {product.period} · Resolución: {solarResolutionNumber.format(product.grid_resolution_degrees)}°.</span>
+              <span>Cobertura: {solarExtentNumber.format(product.geographic_extent.west)}°–{solarExtentNumber.format(product.geographic_extent.east)}° lon., {solarExtentNumber.format(product.geographic_extent.south)}°–{solarExtentNumber.format(product.geographic_extent.north)}° lat.</span>
+              <span>La leyenda conserva los valores publicados; NoData es transparente y la cobertura del producto no confirma cada píxel. Esta capa visual no altera el análisis DSS.</span>
+              <a className="solar-provenance-link" href={product.provenance_url} target="_blank" rel="noreferrer">Consultar procedencia</a>
+            </InfoTip>
+          </div>
           {recoveryAction === "retry-wms" && <Button variant="outline" size="small" onClick={props.onSolarRetry}><RefreshCw size={13} />Reintentar mapa</Button>}
           {recoveryAction === "refresh-catalog" && <div className="solar-catalog-status" role="status">
             <span>La capa WMS no está publicada o verificada. Puedes volver a consultar el catálogo.</span>
             <Button variant="outline" size="small" onClick={props.solarCatalog.refresh}><RefreshCw size={13} />Actualizar catálogo</Button>
           </div>}
           <span className="map-source-attribution">{product.attribution} · {product.license}</span>
-          <InfoTip label="Procedencia del producto solar">
-            Periodo: {product.period} · Resolución: {solarResolutionNumber.format(product.grid_resolution_degrees)}°. Cobertura: {solarExtentNumber.format(product.geographic_extent.west)}°–{solarExtentNumber.format(product.geographic_extent.east)}° lon., {solarExtentNumber.format(product.geographic_extent.south)}°–{solarExtentNumber.format(product.geographic_extent.north)}° lat.{" "}
-            <a className="solar-provenance-link" href={product.provenance_url} target="_blank" rel="noreferrer">Consultar procedencia</a>
-          </InfoTip>
           {legend && <div className="solar-legend" aria-label={`Leyenda: ${solarUnitLabel(legend.unit)}`}>
             <span className="elevation-legend-title">Irradiación · {solarUnitLabel(legend.unit)}</span>
             <i className="solar-legend__band" style={{ background: solarLegendGradient(legend) }} aria-hidden="true" />
@@ -634,7 +723,6 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
               {legend.stops.map((stop, index) => <span key={stop.value} aria-label={`${solarNumber.format(stop.value)} ${solarUnitLabel(legend.unit)}`} style={{ left: `${solarLegendStopPosition(legend, stop)}%`, top: `${index % 2 ? 10 : 0}px` }}>{solarNumber.format(stop.value)}</span>)}
             </div>
           </div>}
-          <InfoTip label="Interpretación de la capa solar">La leyenda reproduce los valores y colores publicados. Los extremos de color se mantienen fuera del intervalo y NoData es transparente; los extremos no son límites físicos. La cobertura se refiere a la extensión del producto, no a una comprobación de cada píxel. Esta capa es una presentación WMS actual y no altera la instantánea analítica del DSS.</InfoTip>
           {renderOpacity("Opacidad", "solar-opacity", props.solarOpacity, props.onSolarOpacityChange)}
         </>}
       </div>;
@@ -648,18 +736,22 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
         </select>
       </label>
       <span className={"topography-state topography-state--" + props.highResolutionStatus} role="status">
-        {props.highResolutionStatus === "loading" ? "Cargando imagen…" : props.highResolutionStatus === "available" ? "Disponible" : props.highResolutionStatus === "partial" ? "Cobertura parcial" : props.highResolutionStatus === "no-coverage" ? "Sin cobertura en esta zona" : props.highResolutionStatus === "error" ? "La fuente falló; se conserva la imagen anterior" : "Desactivada"}
+        {props.highResolutionStatus === "loading" ? "Cargando imagen…" : props.highResolutionStatus === "available" ? "Disponible" : props.highResolutionStatus === "partial" ? "Cobertura parcial" : props.highResolutionStatus === "no-coverage" ? "Sin cobertura" : props.highResolutionStatus === "error" ? "Error de conexión" : "Desactivada"}
       </span>
       <InfoTip label="Información de imágenes satelitales">
         {visibleSource
           ? sourceName + " · " + sourceResolution + " · " + HIGH_RESOLUTION_IMAGERY[visibleSource].period + " · " + sourceAttribution + " · " + HIGH_RESOLUTION_IMAGERY[visibleSource].license + ". "
           : "No se ha resuelto una fuente para esta ubicación y escala. "}
+        {props.highResolutionStatus === "error" && " La nueva fuente no se pudo cargar; se conserva la imagen anterior."}
         Sentinel-2 Cloudless ofrece cobertura mundial nominal de 10 m. PNOA aporta ortofotografía de 15–25 cm en hojas publicadas de España. Al ampliar más allá del zoom nativo se reutiliza la tesela disponible, sin añadir detalle. La imagen RGB es solo visual y no sustituye bandas originales para análisis.
       </InfoTip>
       {renderOpacity("Opacidad", "high-resolution-opacity", props.highResolutionOpacity, props.onHighResolutionOpacityChange)}
     </div>;
 
-    if (id === "nasa-observation") return <div className="layer-active-settings">
+    if (id === "nasa-observation") {
+      const latestDate = props.nasaDates.at(-1) ?? null;
+      const hasError = props.nasaDateError || props.nasaStatus === "error";
+      return <div className="layer-active-settings">
       <label className="exploration-elevation-mode" htmlFor="nasa-product"><span>Producto</span>
         <select id="nasa-product" value={props.nasaProduct} onChange={(event) => props.onNasaProductChange(event.currentTarget.value as NasaGibsProductId)}>
           {(Object.entries(NASA_GIBS_PRODUCTS) as Array<[NasaGibsProductId, (typeof NASA_GIBS_PRODUCTS)[NasaGibsProductId]]>).map(([productId, product]) => <option key={productId} value={productId}>{product.title}</option>)}
@@ -668,20 +760,21 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
       <label className="exploration-elevation-mode" htmlFor="nasa-date"><span>Fecha</span>
         <input id="nasa-date" type="date" value={props.requestedNasaDate === "latest" ? props.effectiveNasaDate ?? "" : props.requestedNasaDate} min={props.nasaDates[0]} max={props.nasaDates[latestAvailableIndex]} disabled={props.nasaDateLoading || props.nasaDateError || props.nasaDateCatalogEmpty || props.nasaDates.length === 0} onChange={(event) => props.onNasaDateChange(event.currentTarget.value)} />
       </label>
-      <span className="panel-description">Última publicada: {props.nasaDates.at(-1) ?? "—"}</span>
+      <NasaDateContext latestDate={latestDate} effectiveDate={props.effectiveNasaDate} notice={props.nasaDateNotice} />
       <div className="nasa-date-controls">
         <Button variant="outline" size="small" onClick={() => props.onNasaDateStep(-1)} disabled={currentDateIndex <= 0}><ChevronLeft size={14} />Fecha anterior</Button>
         <Button variant="outline" size="small" onClick={() => props.onNasaDateStep(1)} disabled={currentDateIndex < 0 || currentDateIndex >= latestAvailableIndex}>Siguiente <ChevronRight size={14} /></Button>
         <Button variant="ghost" size="small" disabled={props.nasaDateLoading || props.nasaDates.length === 0} onClick={() => props.onNasaDateChange("latest")}>Última disponible</Button>
       </div>
-      <span className="topography-state" role="status">{props.nasaDateLoading ? "Consultando fechas…" : props.nasaDateError ? "Error al consultar fechas" : props.nasaDateCatalogEmpty ? "Sin observaciones publicadas" : !props.nasaDateIsAvailable ? "Fecha sin observaciones" : props.nasaStatus === "loading" ? "Comprobando observaciones…" : props.nasaStatus === "available" ? "Imagen disponible" : props.nasaStatus === "partial" ? "Cobertura parcial" : props.nasaStatus === "no-coverage" ? "Zona sin cobertura" : props.nasaStatus === "no-observations" ? "Fecha sin observaciones" : props.nasaStatus === "unverified" ? "Cobertura no verificable para este producto" : props.nasaStatus === "error" ? "Error al consultar NASA GIBS" : "Desactivada"}</span>
-      {props.nasaDateErrorMessage && <span className="panel-description" role="alert">{props.nasaDateErrorMessage}</span>}
-      {props.nasaDateNotice && <span className="panel-description" role="status">{props.nasaDateNotice}</span>}
-      {(props.nasaDateError || props.nasaStatus === "error") && <Button variant="outline" size="small" onClick={props.onNasaRetry}><RefreshCw size={13} />Reintentar</Button>}
+      <div className="nasa-status-line" data-state={hasError ? "error" : props.nasaStatus}>
+        <span className="topography-state" role={hasError ? "alert" : "status"}>{nasaStatusLabel(props.nasaStatus, props.nasaDateLoading, props.nasaDateError, props.nasaDateCatalogEmpty, props.nasaDateIsAvailable)}</span>
+        <NasaCoverageInfo status={props.nasaStatus} latestDate={latestDate} effectiveDate={props.effectiveNasaDate} notice={props.nasaDateNotice} errorMessage={props.nasaDateErrorMessage} />
+      </div>
+      {hasError && <Button variant="outline" size="small" onClick={props.onNasaRetry}><RefreshCw size={13} />Reintentar</Button>}
       <span className="map-source-attribution">NASA GIBS · ESDIS</span>
-      <InfoTip label="Información de observación NASA">Observación efectiva: {props.effectiveNasaDate ?? "pendiente"} · {NASA_GIBS_PRODUCTS[props.nasaProduct].resolution}. Son visualizaciones RGB diarias. Nubes, cobertura orbital y procesamiento producen huecos. No se combinan fechas y las imágenes no sirven para calcular índices espectrales.</InfoTip>
       {renderOpacity("Opacidad", "nasa-opacity", props.nasaOpacity, props.onNasaOpacityChange)}
     </div>;
+    }
 
     if (id.startsWith("topography:")) {
       const layerId = id.slice(11) as TopographicLayerId;
@@ -890,9 +983,9 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
       <input id={id} type="range" min="0" max="100" step="5" value={value} onChange={(event) => onChange(Number(event.currentTarget.value))} />
     </label>
   );
-  const statusLabel = (status: IsolatedProps["isolated"]["nasaStatus"] | HighResolutionImageryStatus) => status === "loading" ? "Descargando imagen…"
-    : status === "available" ? "Imagen disponible" : status === "partial" ? "Cobertura parcial"
-      : status === "unavailable" ? "Zona sin cobertura" : status === "no-observations" ? "Fecha sin observaciones" : status === "unverified" ? "Cobertura no verificable para este producto" : status === "error" ? "Error al consultar NASA GIBS" : "Desactivada";
+  const statusLabel = (status: IsolatedProps["isolated"]["nasaStatus"] | HighResolutionImageryStatus) => status === "loading" ? "Cargando…"
+    : status === "available" ? "Disponible" : status === "partial" ? "Cobertura parcial"
+      : status === "unavailable" ? "Sin cobertura" : status === "no-observations" ? "Sin observaciones" : status === "unverified" ? "Cobertura no verificable" : status === "error" ? "Error de conexión" : "Desactivada";
   const renderSettings = (id: CartographicLayerId) => {
     if (id.startsWith("topography:")) {
       const layerId = id.slice(11) as TopographicLayerId;
@@ -936,7 +1029,10 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
       {renderOpacity("Opacidad", "isolated-imagery-opacity", layers.imageryOpacity, layers.onImageryOpacityChange)}
       <InfoTip label="Fuente de imagen">La imagen es una representación visual y no sustituye los datos originales para análisis.</InfoTip>
     </div>;
-    if (id === "nasa-observation") return <div className="layer-active-settings">
+    if (id === "nasa-observation") {
+      const latestDate = layers.nasaDates.at(-1) ?? null;
+      const hasError = layers.nasaDateError || layers.nasaStatus === "error";
+      return <div className="layer-active-settings">
       <label className="exploration-elevation-mode" htmlFor="isolated-nasa-product"><span>Producto</span>
         <select id="isolated-nasa-product" value={layers.nasaProduct} onChange={(event) => layers.onNasaProductChange(event.currentTarget.value as NasaGibsProductId)}>
           {(Object.entries(NASA_GIBS_PRODUCTS) as Array<[NasaGibsProductId, (typeof NASA_GIBS_PRODUCTS)[NasaGibsProductId]]>).map(([productId, product]) => <option key={productId} value={productId}>{product.title}</option>)}
@@ -945,15 +1041,16 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
       <label className="exploration-elevation-mode" htmlFor="isolated-nasa-date"><span>Fecha</span>
         <input id="isolated-nasa-date" type="date" value={layers.nasaDate === "latest" ? layers.effectiveNasaDate ?? "" : layers.nasaDate} min={layers.nasaDates[0]} max={layers.nasaDates.at(-1)} disabled={layers.nasaDateLoading || layers.nasaDateError || layers.nasaDateCatalogEmpty || layers.nasaDates.length === 0} onChange={(event) => layers.onNasaDateChange(event.currentTarget.value)} />
       </label>
-      <span className="panel-description">Última publicada: {layers.nasaDates.at(-1) ?? "—"}</span>
+      <NasaDateContext latestDate={latestDate} effectiveDate={layers.effectiveNasaDate} notice={layers.nasaDateNotice} />
       <div className="nasa-date-controls"><Button variant="ghost" size="small" disabled={layers.nasaDateLoading || layers.nasaDates.length === 0} onClick={() => layers.onNasaDateChange("latest")}>Última disponible</Button></div>
-      <span className="topography-state" role="status">{layers.nasaDateLoading ? "Consultando fechas…" : layers.nasaDateError ? "Error al consultar fechas" : layers.nasaDateCatalogEmpty ? "Sin observaciones publicadas" : !layers.nasaDateIsAvailable ? "Fecha sin observaciones" : statusLabel(layers.nasaStatus)}</span>
-      {layers.nasaDateErrorMessage && <span className="panel-description" role="alert">{layers.nasaDateErrorMessage}</span>}
-      {layers.nasaDateNotice && <span className="panel-description" role="status">{layers.nasaDateNotice}</span>}
-      {(layers.nasaDateError || layers.nasaStatus === "error") && <Button variant="outline" size="small" onClick={layers.onNasaRetry}><RefreshCw size={13} />Reintentar</Button>}
+      <div className="nasa-status-line" data-state={hasError ? "error" : layers.nasaStatus}>
+        <span className="topography-state" role={hasError ? "alert" : "status"}>{nasaStatusLabel(layers.nasaStatus, layers.nasaDateLoading, layers.nasaDateError, layers.nasaDateCatalogEmpty, layers.nasaDateIsAvailable)}</span>
+        <NasaCoverageInfo status={layers.nasaStatus} latestDate={latestDate} effectiveDate={layers.effectiveNasaDate} notice={layers.nasaDateNotice} errorMessage={layers.nasaDateErrorMessage} />
+      </div>
+      {hasError && <Button variant="outline" size="small" onClick={layers.onNasaRetry}><RefreshCw size={13} />Reintentar</Button>}
       {renderOpacity("Opacidad", "isolated-nasa-opacity", layers.nasaOpacity, layers.onNasaOpacityChange)}
-      <InfoTip label="Observación NASA">Las imágenes diarias pueden contener nubes y huecos orbitales. No se combinan fechas.</InfoTip>
     </div>;
+    }
     if (id === GLOBAL_CONTOUR_LAYER.id) return <div className="layer-active-settings">
       <label className="exploration-elevation-mode" htmlFor="isolated-contour-interval"><span>Equidistancia</span>
         <select id="isolated-contour-interval" value={layers.contourInterval} onChange={(event) => layers.onContourIntervalChange(event.currentTarget.value)}>
