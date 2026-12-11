@@ -154,6 +154,255 @@ export function buildGibsTileUrls(productId: NasaGibsProductId, date: string): s
 
 export type NasaGibsTileCoordinate = { z: number; x: number; y: number };
 
+export class NasaGibsHttpError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`NASA GIBS returned HTTP ${status}.`);
+    this.status = status;
+  }
+}
+
+const NASA_NO_DATA_MASKS: Partial<Record<NasaGibsProductId, string>> = {
+  modis: "MODIS_Terra_Data_No_Data",
+  modisAqua: "MODIS_Aqua_Data_No_Data",
+};
+
+const TILE_MERCATOR_LIMIT = 20_037_508.342789244;
+const COVERAGE_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_COVERAGE_CACHE_ENTRIES = 4096;
+const coverageCache = new Map<string, { expiresAt: number; coverage: NasaGibsTileCoverage }>();
+const MAX_MASK_BLOB_CACHE_ENTRIES = 256;
+const maskBlobCache = new Map<string, { expiresAt: number; blob: Blob }>();
+const maskFetchQueue: Array<{ resolve: (release: () => void) => void; reject: (error: unknown) => void; signal: AbortSignal; abort: () => void }> = [];
+let activeMaskFetches = 0;
+
+export function nasaProductHasNoDataMask(productId: NasaGibsProductId): boolean {
+  return Boolean(NASA_NO_DATA_MASKS[productId]);
+}
+
+function rememberCoverage(key: string, coverage: NasaGibsTileCoverage): NasaGibsTileCoverage {
+  if (coverage === "error") return coverage;
+  coverageCache.delete(key);
+  coverageCache.set(key, { coverage, expiresAt: Date.now() + COVERAGE_CACHE_TTL_MS });
+  while (coverageCache.size > MAX_COVERAGE_CACHE_ENTRIES) coverageCache.delete(coverageCache.keys().next().value as string);
+  return coverage;
+}
+
+async function fetchWithTimeout(url: string, signal: AbortSignal, fetchTile: typeof fetch): Promise<Response> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal.addEventListener("abort", abort, { once: true });
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    return await fetchTile(url, { signal: controller.signal, mode: "cors" });
+  } finally {
+    clearTimeout(timeout);
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+function acquireMaskFetch(signal: AbortSignal): Promise<() => void> {
+  if (signal.aborted) return Promise.reject(new DOMException("Solicitud cancelada", "AbortError"));
+  if (activeMaskFetches < 3) {
+    activeMaskFetches += 1;
+    return Promise.resolve(releaseMaskFetch);
+  }
+  return new Promise((resolve, reject) => {
+    const waiter = { resolve, reject, signal, abort: () => {} };
+    waiter.abort = () => {
+      const index = maskFetchQueue.indexOf(waiter);
+      if (index >= 0) maskFetchQueue.splice(index, 1);
+      reject(new DOMException("Solicitud cancelada", "AbortError"));
+    };
+    signal.addEventListener("abort", waiter.abort, { once: true });
+    maskFetchQueue.push(waiter);
+  });
+}
+
+function releaseMaskFetch(): void {
+  while (maskFetchQueue.length > 0) {
+    const waiter = maskFetchQueue.shift()!;
+    waiter.signal.removeEventListener("abort", waiter.abort);
+    if (waiter.signal.aborted) {
+      waiter.reject(new DOMException("Solicitud cancelada", "AbortError"));
+      continue;
+    }
+    waiter.resolve(releaseMaskFetch);
+    return;
+  }
+  activeMaskFetches = Math.max(0, activeMaskFetches - 1);
+}
+
+export function buildNasaNoDataMaskWmsUrl(
+  productId: NasaGibsProductId,
+  date: string,
+  coordinate: NasaGibsTileCoordinate,
+): string | null {
+  const layer = NASA_NO_DATA_MASKS[productId];
+  if (!layer) return null;
+  const zoom = Math.max(0, Math.min(9, Math.floor(coordinate.z)));
+  const scale = 2 ** (Math.max(0, Math.floor(coordinate.z)) - zoom);
+  const x = Math.floor(coordinate.x / scale);
+  const y = Math.floor(coordinate.y / scale);
+  const count = 2 ** zoom;
+  if (x < 0 || y < 0 || x >= count || y >= count) return null;
+  const span = 2 * TILE_MERCATOR_LIMIT / count;
+  const bbox = [
+    -TILE_MERCATOR_LIMIT + x * span,
+    TILE_MERCATOR_LIMIT - (y + 1) * span,
+    -TILE_MERCATOR_LIMIT + (x + 1) * span,
+    TILE_MERCATOR_LIMIT - y * span,
+  ];
+  const query = new URLSearchParams({
+    SERVICE: "WMS", VERSION: "1.1.1", REQUEST: "GetMap", SRS: "EPSG:3857",
+    LAYERS: layer, STYLES: "", FORMAT: "image/png", TRANSPARENT: "TRUE",
+    WIDTH: "256", HEIGHT: "256", BBOX: bbox.join(","), TIME: date,
+  });
+  return `https://gibs.earthdata.nasa.gov/wms/epsg3857/best/wms.cgi?${query.toString()}`;
+}
+
+async function fetchNasaMaskBlob(
+  productId: NasaGibsProductId,
+  date: string,
+  coordinate: NasaGibsTileCoordinate,
+  signal: AbortSignal,
+  fetchTile: typeof fetch,
+): Promise<{ blob: Blob | null; status: number }> {
+  const maskUrl = buildNasaNoDataMaskWmsUrl(productId, date, coordinate);
+  if (!maskUrl) return { blob: null, status: 0 };
+  const cacheKey = `${productId}:${date}:${coordinate.z}/${coordinate.x}/${coordinate.y}`;
+  const cached = maskBlobCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) return { blob: cached.blob, status: 200 };
+  const release = await acquireMaskFetch(signal);
+  try {
+    const response = await fetchWithTimeout(maskUrl, signal, fetchTile);
+    if (!response.ok) return { blob: null, status: response.status };
+    if (!response.headers.get("content-type")?.toLowerCase().includes("image/")) return { blob: null, status: 200 };
+    const blob = await response.blob();
+    maskBlobCache.delete(cacheKey);
+    maskBlobCache.set(cacheKey, { blob, expiresAt: Date.now() + COVERAGE_CACHE_TTL_MS });
+    while (maskBlobCache.size > MAX_MASK_BLOB_CACHE_ENTRIES) maskBlobCache.delete(maskBlobCache.keys().next().value as string);
+    return { blob, status: 200 };
+  } finally {
+    release();
+  }
+}
+
+export function applyNasaNoDataMaskAlpha(imagePixels: Uint8ClampedArray, maskPixels: Uint8ClampedArray): NasaGibsTileCoverage {
+  if (imagePixels.length !== maskPixels.length || imagePixels.length % 4 !== 0 || imagePixels.length === 0) return "error";
+  let noDataPixels = 0;
+  const pixelCount = imagePixels.length / 4;
+  for (let index = 3; index < imagePixels.length; index += 4) {
+    const maskAlpha = maskPixels[index];
+    if (maskAlpha > 16) noDataPixels += 1;
+    imagePixels[index] = Math.round(imagePixels[index] * (255 - maskAlpha) / 255);
+  }
+  const noDataRatio = noDataPixels / pixelCount;
+  return noDataRatio >= 0.995 ? "no-coverage" : noDataRatio > 0.005 ? "partial" : "available";
+}
+
+function maskCoverageFromBlob(blob: Blob): Promise<NasaGibsTileCoverage> {
+  return createImageBitmap(blob).then((bitmap) => {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 32;
+      canvas.height = 32;
+      const context = canvas.getContext("2d", { willReadFrequently: true });
+      if (!context) return "error";
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      const coverageOnlyImage = new Uint8ClampedArray(pixels.length);
+      return applyNasaNoDataMaskAlpha(coverageOnlyImage, new Uint8ClampedArray(pixels));
+    } finally {
+      bitmap.close();
+    }
+  }).catch(() => "error");
+}
+
+async function transparentNasaTileBlob(): Promise<Blob> {
+  const canvas = document.createElement("canvas");
+  canvas.width = 256;
+  canvas.height = 256;
+  const context = canvas.getContext("2d", { alpha: true });
+  if (!context) throw new Error("No se pudo crear una tesela NASA transparente.");
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+  if (!blob) throw new Error("No se pudo codificar una tesela NASA transparente.");
+  return blob;
+}
+
+/** Fetches a NASA image tile and applies its official MODIS Data/NoData mask as alpha.
+ * If the mask service fails, return a transparent tile so the basemap remains visible and surface the verification error.
+ */
+export async function loadNasaGibsTileBlob(
+  imageUrl: string,
+  productId: NasaGibsProductId,
+  date: string,
+  coordinate: NasaGibsTileCoordinate,
+  signal: AbortSignal,
+  fetchTile: typeof fetch = fetch,
+): Promise<{ blob: Blob; coverage: NasaGibsTileCoverage }> {
+  const imageResponse = await fetchWithTimeout(imageUrl, signal, fetchTile);
+  if (!imageResponse.ok) throw new NasaGibsHttpError(imageResponse.status);
+  const imageBlob = await imageResponse.blob();
+  const maskUrl = buildNasaNoDataMaskWmsUrl(productId, date, coordinate);
+  if (!maskUrl) return { blob: imageBlob, coverage: "unverified" };
+  const mask = await fetchNasaMaskBlob(productId, date, coordinate, signal, fetchTile);
+  if (!mask.blob) {
+    return { blob: await transparentNasaTileBlob(), coverage: mask.status === 404 ? "no-coverage" : "error" };
+  }
+  const maskCoverage = await maskCoverageFromBlob(mask.blob);
+  if (maskCoverage === "error") return { blob: await transparentNasaTileBlob(), coverage: maskCoverage };
+  const [image, maskBitmap] = await Promise.all([createImageBitmap(imageBlob), createImageBitmap(mask.blob)]);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) return { blob: await transparentNasaTileBlob(), coverage: "error" };
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
+    const maskCanvas = document.createElement("canvas");
+    maskCanvas.width = canvas.width;
+    maskCanvas.height = canvas.height;
+    const maskContext = maskCanvas.getContext("2d", { willReadFrequently: true });
+    if (!maskContext) return { blob: await transparentNasaTileBlob(), coverage: "error" };
+    maskContext.imageSmoothingEnabled = false;
+    maskContext.drawImage(maskBitmap, 0, 0, maskCanvas.width, maskCanvas.height);
+    const maskData = maskContext.getImageData(0, 0, maskCanvas.width, maskCanvas.height).data;
+    const coverage = applyNasaNoDataMaskAlpha(imageData.data, maskData);
+    context.putImageData(imageData, 0, 0);
+    const processedBlob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+    return processedBlob ? { blob: processedBlob, coverage } : { blob: await transparentNasaTileBlob(), coverage: "error" };
+  } finally {
+    image.close();
+    maskBitmap.close();
+  }
+}
+
+export async function inspectNasaGibsMask(
+  productId: NasaGibsProductId,
+  date: string,
+  coordinate: NasaGibsTileCoordinate,
+  signal: AbortSignal,
+  fetchTile: typeof fetch = fetch,
+): Promise<NasaGibsTileCoverage> {
+  const key = `${productId}:${date}:${coordinate.z}/${coordinate.x}/${coordinate.y}`;
+  const cached = coverageCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.coverage;
+  const maskUrl = buildNasaNoDataMaskWmsUrl(productId, date, coordinate);
+  if (!maskUrl) return rememberCoverage(key, "unverified");
+  try {
+    const result = await fetchNasaMaskBlob(productId, date, coordinate, signal, fetchTile);
+    if (!result.blob) return rememberCoverage(key, result.status === 404 ? "no-coverage" : "error");
+    return rememberCoverage(key, await maskCoverageFromBlob(result.blob));
+  } catch (error) {
+    if (signal.aborted || error instanceof DOMException && error.name === "AbortError") throw error;
+    return "error";
+  }
+}
+
 export function gibsTileCoordinate(longitude: number, latitude: number, zoom: number): NasaGibsTileCoordinate {
   const z = Math.max(0, Math.min(9, Math.floor(zoom)));
   const count = 2 ** z;
@@ -167,7 +416,25 @@ export function gibsTileCoordinate(longitude: number, latitude: number, zoom: nu
   };
 }
 
-export type NasaGibsTileCoverage = "available" | "no-coverage" | "error";
+/** Sample the visible region so coverage represents the displayed zone, not only its center tile. */
+export function gibsViewportTileCoordinates(
+  center: [number, number],
+  extent: [number, number, number, number],
+  zoom: number,
+): NasaGibsTileCoordinate[] {
+  const [west, south, east, north] = extent;
+  const samples: Array<[number, number]> = [center,
+    [west, south], [west, north], [east, south], [east, north]];
+  const coordinates = new Map<string, NasaGibsTileCoordinate>();
+  for (const [longitude, latitude] of samples) {
+    if (!Number.isFinite(longitude) || !Number.isFinite(latitude)) continue;
+    const tile = gibsTileCoordinate(longitude, latitude, zoom);
+    coordinates.set(`${tile.z}/${tile.x}/${tile.y}`, tile);
+  }
+  return [...coordinates.values()].slice(0, 5);
+}
+
+export type NasaGibsTileCoverage = "available" | "partial" | "no-coverage" | "unverified" | "error";
 
 export function nasaOpacityRatio(opacityPercent: number): number {
   return Math.max(0, Math.min(100, opacityPercent)) / 100;
@@ -180,40 +447,83 @@ export async function inspectNasaGibsTile(
   signal: AbortSignal,
   fetchTile: typeof fetch = fetch,
 ): Promise<NasaGibsTileCoverage> {
+  const key = `${productId}:${date}:${coordinate.z}/${coordinate.x}/${coordinate.y}`;
+  const cached = coverageCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.coverage;
   const url = buildGibsTileUrls(productId, date)[(coordinate.x + coordinate.y) % 3]
     .replace("{z}", String(coordinate.z)).replace("{x}", String(coordinate.x)).replace("{y}", String(coordinate.y));
   try {
-    const response = await fetchTile(url, { signal, mode: "cors" });
-    if (!response.ok) return response.status === 404 ? "no-coverage" : "error";
-    const bitmap = await createImageBitmap(await response.blob());
-    try {
-      const canvas = document.createElement("canvas");
-      canvas.width = 32;
-      canvas.height = 32;
-      const context = canvas.getContext("2d", { willReadFrequently: true });
-      if (!context) return "error";
-      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      return nasaReflectancePixelsContainData(context.getImageData(0, 0, canvas.width, canvas.height).data)
-        ? "available"
-        : "no-coverage";
-    } finally {
-      bitmap.close();
-    }
+    const imageResponse = await fetchWithTimeout(url, signal, fetchTile);
+    if (!imageResponse.ok) return rememberCoverage(key, imageResponse.status === 404 ? "no-coverage" : "error");
+    const maskUrl = buildNasaNoDataMaskWmsUrl(productId, date, coordinate);
+    // GIBS currently publishes Data/NoData masks for MODIS Terra and Aqua only.
+    // A successful VIIRS tile response proves transport availability, not coverage.
+    if (!maskUrl) return rememberCoverage(key, "unverified");
+    return await inspectNasaGibsMask(productId, date, coordinate, signal, fetchTile);
   } catch (error) {
     if (signal.aborted || error instanceof DOMException && error.name === "AbortError") throw error;
     return "error";
   }
 }
 
-export function nasaReflectancePixelsContainData(pixels: Uint8ClampedArray): boolean {
-  let visiblePixels = 0;
-  const pixelCount = Math.floor(pixels.length / 4);
-  if (pixelCount === 0) return false;
-  for (let index = 0; index + 2 < pixels.length; index += 4) {
-    if (Math.max(pixels[index], pixels[index + 1], pixels[index + 2]) > 12) visiblePixels += 1;
+export type NasaObservationSearchResult =
+  | { status: "found"; date: string }
+  | { status: "no-coverage" }
+  | { status: "unverified" }
+  | { status: "error" };
+
+async function mapWithCoverageLimit<T, R>(values: T[], limit: number, visit: (value: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(values.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, values.length) }, async () => {
+    while (next < values.length) {
+      const index = next++;
+      results[index] = await visit(values[index]);
+    }
+  }));
+  return results;
+}
+
+export async function inspectNasaGibsViewport(
+  productId: NasaGibsProductId,
+  date: string,
+  coordinates: NasaGibsTileCoordinate[],
+  signal: AbortSignal,
+): Promise<NasaGibsTileCoverage> {
+  if (coordinates.length === 0) return "error";
+  const coverages = await mapWithCoverageLimit([...new Map(coordinates.map((coordinate) =>
+    [`${coordinate.z}/${coordinate.x}/${coordinate.y}`, coordinate])).values()].slice(0, 5), 3,
+  (coordinate) => inspectNasaGibsTile(productId, date, coordinate, signal));
+  if (coverages.some((coverage) => coverage === "available" || coverage === "partial")) {
+    return coverages.some((coverage) => coverage !== "available") ? "partial" : "available";
   }
-  // JPEG no-observation tiles are black. Ignore occasional compression noise.
-  return visiblePixels / pixelCount >= 0.005;
+  if (coverages.includes("unverified")) return "unverified";
+  if (coverages.includes("error")) return "error";
+  return "no-coverage";
+}
+
+export async function findPreviousNasaObservation(
+  productId: NasaGibsProductId,
+  dates: string[],
+  afterDate: string,
+  coordinates: NasaGibsTileCoordinate[],
+  signal: AbortSignal,
+  maxPreviousDates = 7,
+  fetchTile: typeof fetch = fetch,
+): Promise<NasaObservationSearchResult> {
+  const startIndex = dates.indexOf(afterDate);
+  if (startIndex <= 0 || coordinates.length === 0) return { status: "no-coverage" };
+  const candidates = dates.slice(Math.max(0, startIndex - Math.max(1, maxPreviousDates)), startIndex).reverse();
+  for (const date of candidates) {
+    if (signal.aborted) throw new DOMException("Solicitud cancelada", "AbortError");
+    const limitedCoordinates = coordinates.slice(0, 5);
+    const coverages = await mapWithCoverageLimit(limitedCoordinates, 3,
+      (coordinate) => inspectNasaGibsTile(productId, date, coordinate, signal, fetchTile));
+    if (coverages.some((coverage) => coverage === "available" || coverage === "partial")) return { status: "found", date };
+    if (coverages.includes("unverified")) return { status: "unverified" };
+    if (coverages.includes("error")) return { status: "error" };
+  }
+  return { status: "no-coverage" };
 }
 
 export function classifyNasaTileCoverage(input: {

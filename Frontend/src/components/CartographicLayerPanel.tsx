@@ -145,7 +145,7 @@ type IsolatedProps = {
     nasaDateNotice: string | null;
     nasaDateErrorMessage: string | null;
     nasaOpacity: number;
-    nasaStatus: "idle" | "loading" | "available" | "partial" | "unavailable" | "no-observations" | "error";
+    nasaStatus: "idle" | "loading" | "available" | "partial" | "unavailable" | "no-observations" | "unverified" | "error";
     onNasaVisibleChange: (visible: boolean) => void;
     onNasaProductChange: (id: NasaGibsProductId) => void;
     onNasaDateChange: (date: NasaGibsDateSelection) => void;
@@ -668,12 +668,13 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
       <label className="exploration-elevation-mode" htmlFor="nasa-date"><span>Fecha</span>
         <input id="nasa-date" type="date" value={props.requestedNasaDate === "latest" ? props.effectiveNasaDate ?? "" : props.requestedNasaDate} min={props.nasaDates[0]} max={props.nasaDates[latestAvailableIndex]} disabled={props.nasaDateLoading || props.nasaDateError || props.nasaDateCatalogEmpty || props.nasaDates.length === 0} onChange={(event) => props.onNasaDateChange(event.currentTarget.value)} />
       </label>
+      <span className="panel-description">Última publicada: {props.nasaDates.at(-1) ?? "—"}</span>
       <div className="nasa-date-controls">
         <Button variant="outline" size="small" onClick={() => props.onNasaDateStep(-1)} disabled={currentDateIndex <= 0}><ChevronLeft size={14} />Fecha anterior</Button>
         <Button variant="outline" size="small" onClick={() => props.onNasaDateStep(1)} disabled={currentDateIndex < 0 || currentDateIndex >= latestAvailableIndex}>Siguiente <ChevronRight size={14} /></Button>
         <Button variant="ghost" size="small" disabled={props.nasaDateLoading || props.nasaDates.length === 0} onClick={() => props.onNasaDateChange("latest")}>Última disponible</Button>
       </div>
-      <span className="topography-state" role="status">{props.nasaDateLoading ? "Consultando fechas…" : props.nasaDateError ? "Error al consultar fechas" : props.nasaDateCatalogEmpty ? "Sin observaciones publicadas" : !props.nasaDateIsAvailable ? "Fecha sin observaciones" : props.nasaStatus === "loading" ? "Descargando imagen…" : props.nasaStatus === "available" ? "Imagen disponible" : props.nasaStatus === "partial" ? "Cobertura parcial" : props.nasaStatus === "no-coverage" ? "Zona sin cobertura" : props.nasaStatus === "no-observations" ? "Fecha sin observaciones" : props.nasaStatus === "error" ? "Error al descargar" : "Desactivada"}</span>
+      <span className="topography-state" role="status">{props.nasaDateLoading ? "Consultando fechas…" : props.nasaDateError ? "Error al consultar fechas" : props.nasaDateCatalogEmpty ? "Sin observaciones publicadas" : !props.nasaDateIsAvailable ? "Fecha sin observaciones" : props.nasaStatus === "loading" ? "Comprobando observaciones…" : props.nasaStatus === "available" ? "Imagen disponible" : props.nasaStatus === "partial" ? "Cobertura parcial" : props.nasaStatus === "no-coverage" ? "Zona sin cobertura" : props.nasaStatus === "no-observations" ? "Fecha sin observaciones" : props.nasaStatus === "unverified" ? "Cobertura no verificable para este producto" : props.nasaStatus === "error" ? "Error al consultar NASA GIBS" : "Desactivada"}</span>
       {props.nasaDateErrorMessage && <span className="panel-description" role="alert">{props.nasaDateErrorMessage}</span>}
       {props.nasaDateNotice && <span className="panel-description" role="status">{props.nasaDateNotice}</span>}
       {(props.nasaDateError || props.nasaStatus === "error") && <Button variant="outline" size="small" onClick={props.onNasaRetry}><RefreshCw size={13} />Reintentar</Button>}
@@ -891,7 +892,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
   );
   const statusLabel = (status: IsolatedProps["isolated"]["nasaStatus"] | HighResolutionImageryStatus) => status === "loading" ? "Descargando imagen…"
     : status === "available" ? "Imagen disponible" : status === "partial" ? "Cobertura parcial"
-      : status === "unavailable" ? "Zona sin cobertura" : status === "no-observations" ? "Fecha sin observaciones" : status === "error" ? "Error al descargar" : "Desactivada";
+      : status === "unavailable" ? "Zona sin cobertura" : status === "no-observations" ? "Fecha sin observaciones" : status === "unverified" ? "Cobertura no verificable para este producto" : status === "error" ? "Error al consultar NASA GIBS" : "Desactivada";
   const renderSettings = (id: CartographicLayerId) => {
     if (id.startsWith("topography:")) {
       const layerId = id.slice(11) as TopographicLayerId;
@@ -944,6 +945,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
       <label className="exploration-elevation-mode" htmlFor="isolated-nasa-date"><span>Fecha</span>
         <input id="isolated-nasa-date" type="date" value={layers.nasaDate === "latest" ? layers.effectiveNasaDate ?? "" : layers.nasaDate} min={layers.nasaDates[0]} max={layers.nasaDates.at(-1)} disabled={layers.nasaDateLoading || layers.nasaDateError || layers.nasaDateCatalogEmpty || layers.nasaDates.length === 0} onChange={(event) => layers.onNasaDateChange(event.currentTarget.value)} />
       </label>
+      <span className="panel-description">Última publicada: {layers.nasaDates.at(-1) ?? "—"}</span>
       <div className="nasa-date-controls"><Button variant="ghost" size="small" disabled={layers.nasaDateLoading || layers.nasaDates.length === 0} onClick={() => layers.onNasaDateChange("latest")}>Última disponible</Button></div>
       <span className="topography-state" role="status">{layers.nasaDateLoading ? "Consultando fechas…" : layers.nasaDateError ? "Error al consultar fechas" : layers.nasaDateCatalogEmpty ? "Sin observaciones publicadas" : !layers.nasaDateIsAvailable ? "Fecha sin observaciones" : statusLabel(layers.nasaStatus)}</span>
       {layers.nasaDateErrorMessage && <span className="panel-description" role="alert">{layers.nasaDateErrorMessage}</span>}

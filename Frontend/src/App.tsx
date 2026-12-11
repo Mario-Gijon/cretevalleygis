@@ -98,7 +98,7 @@ import { PERSISTED_TERRAIN_GEOMETRY_MISMATCH, terrainAnalysisMatchesPersistentBi
 import type { SurfaceAnalysisPlan, SurfaceAnalysisTask } from "@/lib/surface-analysis-coordinator";
 import { readSolarMapPreferences, SOLAR_PREFERENCE_KEYS, type SolarMapPreferences } from "@/lib/solar-map-preferences";
 import { selectSolarProduct, type SolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
-import { isNasaGibsProductId, NASA_GIBS_PRODUCT_IDS, type NasaGibsDateSelection, type NasaGibsProductId } from "@/lib/nasa-gibs";
+import { findPreviousNasaObservation, gibsTileCoordinate, isNasaGibsProductId, nasaProductHasNoDataMask, NASA_GIBS_PRODUCT_IDS, type NasaGibsDateSelection, type NasaGibsProductId, type NasaGibsTileCoordinate } from "@/lib/nasa-gibs";
 import {
   DEFAULT_TOPOGRAPHIC_OPACITY,
   DEFAULT_TOPOGRAPHIC_VISIBILITY,
@@ -302,6 +302,9 @@ export default function App() {
   const traceMenuRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<OlMap | null>(null);
   const baseLayersRef = useRef<BaseMapLayers | null>(null);
+  const [mapZoom, setMapZoom] = useState(8.2);
+  const [mapCenter, setMapCenter] = useState<[number, number]>([...CRETE_CENTER]);
+  const [viewMode, setViewMode] = useState<ViewMode>("2d");
   const drawingTools = useDrawingTools();
   const projectCatalog = useGISProjects(!dssIssueId);
   const geometryPersistence = useGeometryPersistence(drawingTools.elements);
@@ -501,15 +504,127 @@ export default function App() {
     () => Object.fromEntries(NASA_GIBS_PRODUCT_IDS.map((productId) => [productId, "latest"])) as Record<NasaGibsProductId, NasaGibsDateSelection>,
   );
   const [satelliteObservationDateError, setSatelliteObservationDateError] = useState<string | null>(null);
+  const [automaticNasaResolution, setAutomaticNasaResolution] = useState<{
+    productId: NasaGibsProductId;
+    zoneKey: string;
+    latestDate: string;
+    attemptedDate: string;
+    status: "searching" | "resolved" | "none" | "unverified" | "error";
+    date: string | null;
+  } | null>(null);
+  const automaticNasaResolutionRef = useRef(automaticNasaResolution);
+  automaticNasaResolutionRef.current = automaticNasaResolution;
   const nasaDateAvailability = useNasaGibsDates(
     satelliteImagerySourceId,
     satelliteImageryVisible || pendingSatelliteProductChangeRef.current?.productId === satelliteImagerySourceId,
   );
   const requestedObservationDate = satelliteObservationDates[satelliteImagerySourceId];
+  const latestPublishedObservationDate = nasaDateAvailability.dates.at(-1) ?? null;
+  const probeZoom = viewMode === "3d" ? Math.max(1, mapZoom - 1) : mapZoom;
+  const probeCoordinate = gibsTileCoordinate(mapCenter[0], mapCenter[1], probeZoom);
+  const [satelliteProbeCoordinates, setSatelliteProbeCoordinates] = useState<NasaGibsTileCoordinate[]>([probeCoordinate]);
+  const probeCoordinates = satelliteProbeCoordinates.length ? satelliteProbeCoordinates : [probeCoordinate];
+  const probeZoneKey = probeCoordinates.map((coordinate) => `${coordinate.z}/${coordinate.x}/${coordinate.y}`).join(",");
+  const automaticResolutionMatches = Boolean(automaticNasaResolution
+    && automaticNasaResolution.productId === satelliteImagerySourceId
+    && automaticNasaResolution.zoneKey === probeZoneKey
+    && automaticNasaResolution.latestDate === latestPublishedObservationDate);
+  const currentAutomaticResolution = automaticResolutionMatches ? automaticNasaResolution : null;
+  const satelliteStatusZoneKeyRef = useRef(probeZoneKey);
   const effectiveObservationDate = requestedObservationDate === "latest"
-    ? nasaDateAvailability.dates.at(-1) ?? null
+    ? currentAutomaticResolution?.status === "resolved" ? currentAutomaticResolution.date
+      : currentAutomaticResolution?.status === "none" ? null
+        : currentAutomaticResolution?.date ?? latestPublishedObservationDate
     : requestedObservationDate;
   const effectiveObservationDateAvailable = Boolean(effectiveObservationDate && nasaDateAvailability.dates.includes(effectiveObservationDate));
+  const effectiveSatelliteImageryStatus: SatelliteImageryStatus = requestedObservationDate === "latest"
+    ? currentAutomaticResolution?.status === "searching" ? "loading"
+      : currentAutomaticResolution?.status === "none" ? "no-observations"
+        : currentAutomaticResolution?.status === "unverified" ? "unverified"
+          : currentAutomaticResolution?.status === "error" ? "error" : satelliteImageryStatus
+    : satelliteImageryStatus;
+  const satelliteObservationDateForRender = effectiveObservationDateAvailable
+    && !(requestedObservationDate !== "latest" && (satelliteImageryStatus === "no-coverage" || satelliteImageryStatus === "no-observations"))
+    ? effectiveObservationDate : null;
+
+  useEffect(() => {
+    if (!satelliteImageryVisible || requestedObservationDate !== "latest"
+      || !effectiveObservationDate || !latestPublishedObservationDate
+      || nasaDateAvailability.loading || nasaDateAvailability.error
+      || satelliteImageryStatus !== "no-coverage"
+      || satelliteStatusZoneKeyRef.current !== probeZoneKey) return;
+    const previousResolution = automaticNasaResolutionRef.current;
+    if (previousResolution?.productId === satelliteImagerySourceId
+      && previousResolution.zoneKey === probeZoneKey
+      && previousResolution.latestDate === latestPublishedObservationDate
+      && previousResolution.attemptedDate === effectiveObservationDate
+      && previousResolution.status !== "searching") return;
+    if (!nasaProductHasNoDataMask(satelliteImagerySourceId)) {
+      setAutomaticNasaResolution({
+        productId: satelliteImagerySourceId, zoneKey: probeZoneKey,
+        latestDate: latestPublishedObservationDate, attemptedDate: effectiveObservationDate,
+        status: "unverified", date: effectiveObservationDate,
+      });
+      setSatelliteObservationDateNotice("NASA GIBS no publica una máscara de observaciones para este producto; se conserva la fecha actual sin inferir cobertura por el color de la imagen.");
+      return;
+    }
+    if (previousResolution?.status === "searching" && previousResolution.attemptedDate === effectiveObservationDate
+      && previousResolution.zoneKey === probeZoneKey && previousResolution.productId === satelliteImagerySourceId) return;
+    const controller = new AbortController();
+    let active = true;
+    setAutomaticNasaResolution({
+      productId: satelliteImagerySourceId, zoneKey: probeZoneKey,
+      latestDate: latestPublishedObservationDate, attemptedDate: effectiveObservationDate,
+      status: "searching", date: effectiveObservationDate,
+    });
+    setSatelliteObservationDateNotice(`La fecha más reciente (${latestPublishedObservationDate}) no tiene observaciones en esta zona; buscando hasta 7 fechas anteriores…`);
+    void findPreviousNasaObservation(satelliteImagerySourceId, nasaDateAvailability.dates,
+      effectiveObservationDate, probeCoordinates, controller.signal, 7).then((result) => {
+      if (!active || controller.signal.aborted) return;
+      if (result.status === "found") {
+        setSatelliteImageryStatus("loading");
+        setAutomaticNasaResolution({
+          productId: satelliteImagerySourceId, zoneKey: probeZoneKey,
+          latestDate: latestPublishedObservationDate, attemptedDate: effectiveObservationDate,
+          status: "resolved", date: result.date,
+        });
+        setSatelliteObservationDateNotice(`Última publicada: ${latestPublishedObservationDate}. Se visualiza ${result.date}, la fecha más reciente con observaciones en esta zona.`);
+      } else if (result.status === "no-coverage") {
+        setAutomaticNasaResolution({
+          productId: satelliteImagerySourceId, zoneKey: probeZoneKey,
+          latestDate: latestPublishedObservationDate, attemptedDate: effectiveObservationDate,
+          status: "none", date: null,
+        });
+        setSatelliteImageryStatus("no-observations");
+        setSatelliteObservationDateNotice(`No hay observaciones en esta zona dentro de las últimas 7 fechas consultadas desde ${latestPublishedObservationDate}. La capa se ocultó; puedes elegir otra fecha manualmente.`);
+      } else if (result.status === "unverified") {
+        setAutomaticNasaResolution({
+          productId: satelliteImagerySourceId, zoneKey: probeZoneKey,
+          latestDate: latestPublishedObservationDate, attemptedDate: effectiveObservationDate,
+          status: "unverified", date: effectiveObservationDate,
+        });
+        setSatelliteObservationDateNotice("La cobertura de fechas anteriores no puede verificarse para este producto; se mantiene la fecha actual.");
+      } else {
+        setAutomaticNasaResolution({
+          productId: satelliteImagerySourceId, zoneKey: probeZoneKey,
+          latestDate: latestPublishedObservationDate, attemptedDate: effectiveObservationDate,
+          status: "error", date: effectiveObservationDate,
+        });
+        setSatelliteImageryStatus("error");
+        setSatelliteObservationDateNotice("No se pudo consultar la disponibilidad de fechas anteriores en NASA GIBS. Se mantiene la fecha actual; reintenta cuando el servicio responda.");
+      }
+    }).catch(() => {
+      if (!active || controller.signal.aborted) return;
+      setAutomaticNasaResolution({
+        productId: satelliteImagerySourceId, zoneKey: probeZoneKey,
+        latestDate: latestPublishedObservationDate, attemptedDate: effectiveObservationDate,
+        status: "error", date: effectiveObservationDate,
+      });
+      setSatelliteImageryStatus("error");
+      setSatelliteObservationDateNotice("No se pudo consultar la disponibilidad de fechas anteriores en NASA GIBS. Se mantiene la fecha actual; reintenta cuando el servicio responda.");
+    });
+    return () => { active = false; controller.abort(); };
+  }, [effectiveObservationDate, latestPublishedObservationDate, nasaDateAvailability.dates, nasaDateAvailability.error, nasaDateAvailability.loading, probeCoordinates, probeZoneKey, requestedObservationDate, satelliteImagerySourceId, satelliteImageryStatus, satelliteImageryVisible]);
   useEffect(() => {
     const pending = pendingSatelliteProductChangeRef.current;
     if (!pending || pending.productId !== satelliteImagerySourceId
@@ -543,19 +658,16 @@ export default function App() {
   );
   const [explorationElevationScaleRefresh, setExplorationElevationScaleRefresh] = useState(0);
   const [explorationTerrainStatus, setExplorationTerrainStatus] = useState<ExplorationTerrainStatus>("loading");
-  const [mapZoom, setMapZoom] = useState(8.2);
   const [qgisStatus, setQgisStatus] = useState<QgisStatus>("idle");
   const [mapStatus, setMapStatus] = useState<MapStatus>({
     ready: false,
     loading: true,
     error: false,
   });
-  const [mapCenter, setMapCenter] = useState<[number, number]>([...CRETE_CENTER]);
   const highResolutionImagerySource = highResolutionImageryVisible
     ? resolveHighResolutionImagery(highResolutionImageryMode, mapCenter[0], mapCenter[1], mapZoom, highResolutionSourceMemoryRef.current)
     : null;
   highResolutionSourceMemoryRef.current = highResolutionImagerySource;
-  const [viewMode, setViewMode] = useState<ViewMode>("2d");
   const [isolatedTerrainTarget, setIsolatedTerrainTarget] = useState<IsolatedTerrainTarget | null>(null);
   const isolatedTerrainOpenerRef = useRef<HTMLButtonElement | null>(null);
   const [terrainCamera, setTerrainCamera] = useState<Terrain3DCamera | null>(null);
@@ -876,13 +988,19 @@ export default function App() {
   };
 
   const changeSatelliteImageryVisible = (visible: boolean) => {
+    setAutomaticNasaResolution(null);
+    setSatelliteObservationDateNotice(null);
     setSatelliteImageryVisible(visible);
     setSatelliteImageryStatus(visible ? "loading" : "disabled");
   };
 
   const changeSatelliteImagerySource = (sourceId: SatelliteImagerySourceId) => {
     if (!isNasaGibsProductId(sourceId) || sourceId === satelliteImagerySourceId) return;
-    pendingSatelliteProductChangeRef.current = { productId: sourceId, date: effectiveObservationDate };
+    pendingSatelliteProductChangeRef.current = {
+      productId: sourceId,
+      date: requestedObservationDate === "latest" ? null : effectiveObservationDate,
+    };
+    setAutomaticNasaResolution(null);
     setSatelliteObservationDateNotice(null);
     setSatelliteImagerySourceId(sourceId);
     try {
@@ -895,6 +1013,7 @@ export default function App() {
 
   const changeObservationDate = (date: string | "latest") => {
     if (!date) return;
+    setAutomaticNasaResolution(null);
     if (date !== "latest" && date && !nasaDateAvailability.dates.includes(date)) {
       setSatelliteObservationDateError("NASA GIBS no publica una observación para esa fecha.");
       setSatelliteObservationDateNotice(null);
@@ -909,6 +1028,7 @@ export default function App() {
   };
 
   const retrySatelliteImagery = () => {
+    setAutomaticNasaResolution(null);
     setSatelliteImageryRetryRevision((revision) => revision + 1);
     nasaDateAvailability.refresh();
     setSatelliteImageryStatus("loading");
@@ -1035,9 +1155,18 @@ export default function App() {
     setOverlayAvailability((current) => current[id] === available ? current : { ...current, [id]: available });
   }, []);
 
-  const handleSatelliteImageryStatusChange = useCallback((status: SatelliteImageryStatus) => {
+  const handleSatelliteImageryStatusChange = useCallback((status: SatelliteImageryStatus, coordinates?: NasaGibsTileCoordinate[]) => {
+    if (coordinates?.length) {
+      const nextKey = coordinates.map((coordinate) => `${coordinate.z}/${coordinate.x}/${coordinate.y}`).join(",");
+      setSatelliteProbeCoordinates((current) => current.map((coordinate) => `${coordinate.z}/${coordinate.x}/${coordinate.y}`).join(",") === nextKey
+        ? current : coordinates);
+      satelliteStatusZoneKeyRef.current = nextKey;
+    } else satelliteStatusZoneKeyRef.current = probeZoneKey;
     setSatelliteImageryStatus(status);
-  }, []);
+    if (status === "unverified" && !nasaProductHasNoDataMask(satelliteImagerySourceId)) {
+      setSatelliteObservationDateNotice("NASA GIBS no publica una máscara Data/NoData para este producto; la fecha se mantiene sin inferir cobertura por píxeles oscuros.");
+    }
+  }, [probeZoneKey, satelliteImagerySourceId]);
 
   const handleHighResolutionImageryStatusChange = useCallback((status: HighResolutionImageryStatus) => {
     setHighResolutionImageryStatus(status);
@@ -2575,7 +2704,7 @@ export default function App() {
             nasaVisible={satelliteImageryVisible}
             nasaProduct={satelliteImagerySourceId}
             nasaOpacity={satelliteImageryOpacity}
-            nasaStatus={satelliteImageryStatus}
+            nasaStatus={effectiveSatelliteImageryStatus}
             nasaDates={nasaDateAvailability.dates}
             nasaDateLoading={nasaDateAvailability.loading}
             nasaDateError={nasaDateAvailability.error}
@@ -2949,7 +3078,7 @@ export default function App() {
             satelliteImageryVisible={satelliteImageryVisible}
             satelliteImageryOpacity={satelliteImageryOpacity}
             satelliteImagerySourceId={satelliteImagerySourceId}
-            satelliteObservationDate={effectiveObservationDateAvailable ? effectiveObservationDate : null}
+            satelliteObservationDate={satelliteObservationDateForRender}
             satelliteImageryRetryRevision={satelliteImageryRetryRevision}
             highResolutionImageryVisible={highResolutionImageryVisible}
             highResolutionImageryOpacity={highResolutionImageryOpacity}
@@ -3005,7 +3134,7 @@ export default function App() {
                 satelliteImageryVisible={satelliteImageryVisible}
                 satelliteImageryOpacity={satelliteImageryOpacity}
                 satelliteImagerySourceId={satelliteImagerySourceId}
-                satelliteObservationDate={effectiveObservationDateAvailable ? effectiveObservationDate : null}
+                satelliteObservationDate={satelliteObservationDateForRender}
                 satelliteImageryRetryRevision={satelliteImageryRetryRevision}
                 solarCatalogStatus={solarCatalog.status}
                 solarSelectedProduct={selectedSolarProduct}

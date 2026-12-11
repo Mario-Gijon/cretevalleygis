@@ -77,7 +77,7 @@ export const SATELLITE_IMAGERY_SOURCES = {
 } as const;
 
 export type SatelliteImagerySourceId = keyof typeof SATELLITE_IMAGERY_SOURCES;
-export type SatelliteImageryStatus = "disabled" | "loading" | "available" | "partial" | "no-coverage" | "no-observations" | "error";
+export type SatelliteImageryStatus = "disabled" | "loading" | "available" | "partial" | "no-coverage" | "no-observations" | "unverified" | "error";
 
 export function satelliteImageryTileUrl(sourceId: SatelliteImagerySourceId): string {
   return SATELLITE_IMAGERY_SOURCES[sourceId].urlTemplate;

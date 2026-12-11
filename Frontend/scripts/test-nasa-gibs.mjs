@@ -2,13 +2,17 @@ import assert from "node:assert/strict";
 import {
   buildGibsDescribeDomainsUrl,
   buildGibsTileUrls,
+  buildNasaNoDataMaskWmsUrl,
+  applyNasaNoDataMaskAlpha,
   classifyNasaTileCoverage,
+  findPreviousNasaObservation,
   gibsDatesAvailableAsOf,
   gibsTileCoordinate,
+  gibsViewportTileCoordinates,
   inspectNasaGibsTile,
   isNasaGibsProductId,
   nasaOpacityRatio,
-  nasaReflectancePixelsContainData,
+  nasaProductHasNoDataMask,
   NASA_GIBS_PRODUCTS,
   parseGibsDateCatalog,
   preserveGibsDateForProductChange,
@@ -56,22 +60,29 @@ assert.deepEqual(parseGibsDateCatalog(`<Domains><DimensionDomain><ows:Identifier
 
 assert.deepEqual(gibsTileCoordinate(-3.7, 37.8, 9), { z: 9, x: 250, y: 197 }, "tile coordinates match the known Jaen observation tile");
 assert.equal(gibsTileCoordinate(356.3, 37.8, 9).x, 250, "wrapped map longitudes keep the same geographic tile");
+assert.deepEqual(gibsViewportTileCoordinates([0, 0], [-1, -1, 1, 1], 3), [
+  { z: 3, x: 4, y: 4 }, { z: 3, x: 3, y: 4 }, { z: 3, x: 3, y: 3 },
+  { z: 3, x: 4, y: 3 }, { z: 3, x: 4, y: 4 },
+].filter((tile, index, list) => list.findIndex((entry) => entry.x === tile.x && entry.y === tile.y) === index),
+"viewport sampling is bounded to the center and four corners without duplicate tile requests");
 assert.equal(nasaOpacityRatio(0), 0);
 assert.equal(nasaOpacityRatio(100), 1);
 assert.equal(nasaOpacityRatio(-15), 0);
 assert.equal(nasaOpacityRatio(140), 1);
+assert.equal(nasaProductHasNoDataMask("modis"), true);
+assert.equal(nasaProductHasNoDataMask("modisAqua"), true);
+assert.equal(nasaProductHasNoDataMask("viirs"), false);
+const maskUrl = new URL(buildNasaNoDataMaskWmsUrl("modis", "2026-12-02", { z: 8, x: 145, y: 101 }));
+assert.equal(maskUrl.searchParams.get("LAYERS"), "MODIS_Terra_Data_No_Data");
+assert.equal(maskUrl.searchParams.get("TIME"), "2026-12-02");
+assert.equal(maskUrl.searchParams.get("FORMAT"), "image/png");
+assert.equal(maskUrl.searchParams.get("WIDTH"), "256", "the compositing mask aligns at native tile resolution");
+const blackPixels = new Uint8ClampedArray([0, 0, 0, 255, 40, 80, 120, 255, 20, 40, 60, 255, 20, 40, 60, 255]);
+const noDataAlpha = new Uint8ClampedArray([0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 128, 0, 0, 0, 255]);
+assert.equal(applyNasaNoDataMaskAlpha(blackPixels, noDataAlpha), "partial");
+assert.deepEqual([...blackPixels], [0, 0, 0, 255, 40, 80, 120, 0, 20, 40, 60, 127, 20, 40, 60, 0],
+  "mask alpha clears only official no-data pixels, preserving legitimate black pixels and partial boundaries");
 
-const blackPixels = new Uint8ClampedArray(32 * 32 * 4);
-const imageryPixels = new Uint8ClampedArray(32 * 32 * 4);
-for (let pixel = 0; pixel < 32 * 32; pixel += 1) {
-  const offset = pixel * 4;
-  imageryPixels[offset] = 45;
-  imageryPixels[offset + 1] = 70;
-  imageryPixels[offset + 2] = 92;
-  imageryPixels[offset + 3] = 255;
-}
-assert.equal(nasaReflectancePixelsContainData(blackPixels), false, "black JPEG tiles represent no coverage");
-assert.equal(nasaReflectancePixelsContainData(imageryPixels), true, "non-black reflectance pixels represent imagery");
 assert.equal(classifyNasaTileCoverage({ coveredTiles: 1, emptyTiles: 0, notFoundTiles: 0, errorTiles: 0 }), "available");
 assert.equal(classifyNasaTileCoverage({ coveredTiles: 1, emptyTiles: 1, notFoundTiles: 0, errorTiles: 0 }), "partial");
 assert.equal(classifyNasaTileCoverage({ coveredTiles: 0, emptyTiles: 1, notFoundTiles: 2, errorTiles: 0 }), "no-coverage");
@@ -79,35 +90,73 @@ assert.equal(classifyNasaTileCoverage({ coveredTiles: 0, emptyTiles: 0, notFound
 
 const previousDocument = globalThis.document;
 const previousCreateImageBitmap = globalThis.createImageBitmap;
-let tilePixels = imageryPixels;
+const maskBlob = (coverage) => new Blob([coverage]);
 globalThis.document = {
   createElement: () => ({
     width: 0,
     height: 0,
     getContext: () => ({
-      drawImage() {},
-      getImageData: () => ({ data: tilePixels }),
+      image: null,
+      drawImage(image) { this.image = image; },
+      getImageData() { return { data: this.image.data }; },
     }),
   }),
 };
-globalThis.createImageBitmap = async () => ({ close() {} });
+globalThis.createImageBitmap = async (blob) => {
+  const coverage = await blob.text();
+  const data = new Uint8ClampedArray(32 * 32 * 4);
+  for (let index = 3; index < data.length; index += 4) {
+    data[index] = coverage === "none" ? 255 : coverage === "partial" && index >= data.length / 2 ? 255 : 0;
+  }
+  return { data, close() {} };
+};
 try {
   const coordinate = { z: 9, x: 250, y: 197 };
+  assert.equal(await inspectNasaGibsTile("modis", "2026-11-02", { ...coordinate, x: 249 }, new AbortController().signal,
+    async (url) => url.includes("Data_No_Data")
+      ? new Response(maskBlob("none"), { status: 200, headers: { "content-type": "image/png" } })
+      : new Response("missing", { status: 404 })), "no-coverage");
   assert.equal(await inspectNasaGibsTile("modis", "2026-11-02", coordinate, new AbortController().signal,
-    async () => new Response("missing", { status: 404 })), "no-coverage");
-  assert.equal(await inspectNasaGibsTile("modis", "2026-11-02", coordinate, new AbortController().signal,
-    async () => new Response("temporary failure", { status: 503 })), "error");
-  tilePixels = blackPixels;
-  assert.equal(await inspectNasaGibsTile("modis", "2026-11-02", coordinate, new AbortController().signal,
-    async () => new Response("jpeg", { status: 200 })), "no-coverage");
-  tilePixels = imageryPixels;
-  let attempts = 0;
-  const recoverableFetch = async () => {
-    attempts += 1;
-    return attempts === 1 ? new Response("temporary failure", { status: 503 }) : new Response("jpeg", { status: 200 });
+    async (url) => url.includes("Data_No_Data")
+      ? new Response("temporary failure", { status: 503 })
+      : new Response(new Blob(["jpeg"]), { status: 200, headers: { "content-type": "image/jpeg" } })), "error");
+  assert.equal(await inspectNasaGibsTile("modis", "2026-11-03", { ...coordinate, x: 251 }, new AbortController().signal,
+    async (url) => url.includes("Data_No_Data")
+      ? new Response(maskBlob("data"), { status: 200, headers: { "content-type": "image/png" } })
+      : new Response(new Blob(["jpeg"]), { status: 200, headers: { "content-type": "image/jpeg" } })), "available", "transparent NASA mask pixels identify valid data even for a dark image");
+  assert.equal(await inspectNasaGibsTile("modis", "2026-11-04", { ...coordinate, x: 252 }, new AbortController().signal,
+    async (url) => url.includes("Data_No_Data")
+      ? new Response(maskBlob("partial"), { status: 200, headers: { "content-type": "image/png" } })
+      : new Response(new Blob(["jpeg"]), { status: 200, headers: { "content-type": "image/jpeg" } })), "partial");
+  assert.equal(await inspectNasaGibsTile("viirs", "2026-11-04", { ...coordinate, x: 253 }, new AbortController().signal,
+    async () => new Response(new Blob(["jpeg"]), { status: 200, headers: { "content-type": "image/jpeg" } })), "unverified", "an HTTP 200 without a compatible mask does not claim coverage");
+
+  const searchCoordinate = { z: 9, x: 240, y: 197 };
+  const searchFetch = async (url) => {
+    const parsedUrl = new URL(url);
+    if (parsedUrl.searchParams.get("LAYERS") === "MODIS_Terra_Data_No_Data") {
+      return new Response(maskBlob(parsedUrl.searchParams.get("TIME") === "2026-12-02" ? "none" : "data"), { status: 200, headers: { "content-type": "image/png" } });
+    }
+    return new Response(new Blob(["jpeg"]), { status: 200, headers: { "content-type": "image/jpeg" } });
   };
-  assert.equal(await inspectNasaGibsTile("modis", "2026-11-02", coordinate, new AbortController().signal, recoverableFetch), "error");
-  assert.equal(await inspectNasaGibsTile("modis", "2026-11-02", coordinate, new AbortController().signal, recoverableFetch), "available", "a retry can recover a failed tile without remounting the viewer");
+  assert.deepEqual(await findPreviousNasaObservation("modis", ["2026-12-01", "2026-12-02", "2026-12-03"],
+    "2026-12-03", [searchCoordinate], new AbortController().signal, 7, searchFetch), { status: "found", date: "2026-12-01" });
+
+  const multiTileSearchFetch = async (url) => {
+    const parsedUrl = new URL(url);
+    if (parsedUrl.searchParams.get("LAYERS") === "MODIS_Terra_Data_No_Data") {
+      const tileHasData = parsedUrl.searchParams.get("BBOX")?.startsWith("-15028131") === true;
+      const hasData = tileHasData && parsedUrl.searchParams.get("TIME") === "2026-12-01";
+      return new Response(maskBlob(hasData ? "data" : "none"), { status: 200, headers: { "content-type": "image/png" } });
+    }
+    return new Response(new Blob(["jpeg"]), { status: 200, headers: { "content-type": "image/jpeg" } });
+  };
+  const multiTileDate = await findPreviousNasaObservation("modis", ["2026-12-01", "2026-12-02", "2026-12-03"],
+    "2026-12-03", [
+      { z: 3, x: 0, y: 4 }, { z: 3, x: 1, y: 4 }, { z: 3, x: 2, y: 4 },
+      { z: 3, x: 3, y: 4 }, { z: 3, x: 4, y: 4 },
+    ], new AbortController().signal, 7, multiTileSearchFetch);
+  assert.deepEqual(multiTileDate, { status: "found", date: "2026-12-01" }, "fallback checks the sampled viewport, including tiles beyond its center");
 
   const controller = new AbortController();
   const pendingRequest = inspectNasaGibsTile("modis", "2026-11-02", coordinate, controller.signal,

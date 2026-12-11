@@ -21,7 +21,8 @@ import {
   type SatelliteImageryStatus,
 } from "@/lib/cartographic-layers";
 import type { CartographicLayerId } from "@/lib/cartographic-layers";
-import { buildGibsTileUrls, gibsTileCoordinate, inspectNasaGibsTile, nasaOpacityRatio, NASA_GIBS_PRODUCTS, type NasaGibsProductId, type NasaGibsTileCoverage } from "@/lib/nasa-gibs";
+import { gibsViewportTileCoordinates, inspectNasaGibsViewport, nasaOpacityRatio, NASA_GIBS_PRODUCTS, type NasaGibsProductId, type NasaGibsTileCoordinate, type NasaGibsTileCoverage } from "@/lib/nasa-gibs";
+import { nasaGibsMaskedTileTemplate } from "@/lib/nasa-gibs-protocol";
 import { subscribeTerrariumDemTiles, TERRARIUM_DEM_TILE_TEMPLATE, type TerrariumDemTileEvent } from "@/lib/terrarium-dem-protocol";
 import { EXPLORATION_TERRAIN } from "@/lib/exploration-terrain";
 import type { TopographicOpacity, TopographicVisibility } from "@/lib/topographic-layers";
@@ -71,7 +72,7 @@ type Terrain3DViewProps = {
   highResolutionImagerySource: HighResolutionImagerySourceId | null;
   onHighResolutionImageryDisplayedSourceChange: (source: HighResolutionImagerySourceId | null) => void;
   onHighResolutionImageryStatusChange: (status: HighResolutionImageryStatus) => void;
-  onSatelliteImageryStatusChange: (status: SatelliteImageryStatus) => void;
+  onSatelliteImageryStatusChange: (status: SatelliteImageryStatus, coordinates?: NasaGibsTileCoordinate[]) => void;
   exaggeration: number;
   theme: "light" | "dark";
   navigationRevision: number;
@@ -465,6 +466,7 @@ export default function Terrain3DView({
     let satelliteProbeStatus: NasaGibsTileCoverage | null = null;
     let satelliteProbeKey = "";
     let satelliteProbeController: AbortController | null = null;
+    let satelliteProbeMoveTimer: ReturnType<typeof setTimeout> | null = null;
     let satelliteSourceKey = "";
     let solarSourceKey = "";
     let solarSourceId = `${SOLAR_SOURCE_ID}-0`;
@@ -586,7 +588,7 @@ export default function Terrain3DView({
       if (!map.getSource(SATELLITE_SOURCE_ID)) {
         map.addSource(SATELLITE_SOURCE_ID, {
           type: "raster",
-          tiles: buildGibsTileUrls(productId, date ?? "2000-01-01"),
+          tiles: [nasaGibsMaskedTileTemplate(productId, date ?? "2000-01-01")],
           tileSize: 256,
           minzoom: 0,
           maxzoom: NASA_GIBS_PRODUCTS[productId].maxZoom,
@@ -620,19 +622,20 @@ export default function Terrain3DView({
         satelliteImageryStatusRef.current(satelliteImageryVisibleRef.current ? "no-observations" : "disabled");
       } else {
         const center = map.getCenter();
-        const coordinate = gibsTileCoordinate(center.lng, center.lat, map.getZoom());
-        const probeKey = `${nextSatelliteKey}:${coordinate.z}/${coordinate.x}/${coordinate.y}`;
+        const bounds = map.getBounds();
+        const coordinates = gibsViewportTileCoordinates([center.lng, center.lat], [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()], map.getZoom());
+        const probeKey = `${nextSatelliteKey}:${coordinates.map((coordinate) => `${coordinate.z}/${coordinate.x}/${coordinate.y}`).join(",")}`;
         if (probeKey !== satelliteProbeKey) {
           satelliteProbeController?.abort();
           const controller = new AbortController();
           satelliteProbeController = controller;
           satelliteProbeKey = probeKey;
           satelliteProbeStatus = null;
-          satelliteImageryStatusRef.current("loading");
-          void inspectNasaGibsTile(productId, date as string, coordinate, controller.signal).then((coverage) => {
+          satelliteImageryStatusRef.current("loading", coordinates);
+          void inspectNasaGibsViewport(productId, date as string, coordinates, controller.signal).then((coverage) => {
             if (controller.signal.aborted || satelliteProbeController !== controller) return;
             satelliteProbeStatus = coverage;
-            satelliteImageryStatusRef.current(coverage);
+            satelliteImageryStatusRef.current(coverage, coordinates);
           }).catch(() => {
             if (controller.signal.aborted || satelliteProbeController !== controller) return;
             satelliteProbeStatus = "error";
@@ -880,7 +883,11 @@ export default function Terrain3DView({
 
     const handleMoveEnd = () => {
       updateVisibleTerrain();
-      updateSatelliteImageryRef.current?.();
+      if (satelliteProbeMoveTimer) clearTimeout(satelliteProbeMoveTimer);
+      satelliteProbeMoveTimer = setTimeout(() => {
+        satelliteProbeMoveTimer = null;
+        updateSatelliteImageryRef.current?.();
+      }, 450);
       updateSolarImageryRef.current?.();
       onCameraChange(readCamera());
     };
@@ -949,6 +956,7 @@ export default function Terrain3DView({
       map.off("sourcedata", handleSatelliteSourceData);
       map.getCanvas().removeEventListener("webglcontextlost", handleContextLost);
       satelliteProbeController?.abort();
+      if (satelliteProbeMoveTimer) clearTimeout(satelliteProbeMoveTimer);
       onCameraReaderChange(null);
       onLocateElementReaderChange(null);
       map.remove();

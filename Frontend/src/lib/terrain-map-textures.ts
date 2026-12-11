@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { GEOGRAPHIC_OVERLAYS, HIGH_RESOLUTION_IMAGERY, resolveHighResolutionImagery, SATELLITE_IMAGERY_SOURCES, type GeographicOverlayId, type HighResolutionImageryMode, type HighResolutionImagerySourceId } from "@/lib/cartographic-layers";
-import { buildGibsTileUrls, classifyNasaTileCoverage, NASA_GIBS_PRODUCTS, nasaReflectancePixelsContainData, type NasaGibsProductId } from "@/lib/nasa-gibs";
+import { buildGibsTileUrls, loadNasaGibsTileBlob, NasaGibsHttpError, NASA_GIBS_PRODUCTS, type NasaGibsProductId, type NasaGibsTileCoverage, type NasaGibsTileCoordinate } from "@/lib/nasa-gibs";
 import { terrainGridFrame, type TerrainMeshData } from "@/lib/terrain-model-mesh";
 import type { TerrainModelResponse } from "@/lib/terrain-model";
 import { inverseUtmToWgs84, wgs84ToWebMercator } from "@/lib/terrain-coordinate-projection";
@@ -34,6 +34,7 @@ export type TerrainTextureResult = {
   attribution: string;
   label: string;
   partialCoverage: boolean;
+  coverageVerified: boolean;
 };
 
 function localProjectedToMercator(east: number, north: number, model: TerrainModelResponse): [number, number] {
@@ -60,6 +61,33 @@ function modelMercatorExtent(model: TerrainModelResponse): [number, number, numb
     Math.min(...projected.map(([x]) => x)), Math.min(...projected.map(([, y]) => y)),
     Math.max(...projected.map(([x]) => x)), Math.max(...projected.map(([, y]) => y)),
   ];
+}
+
+export function terrainNasaProbeCoordinate(model: TerrainModelResponse): NasaGibsTileCoordinate {
+  return terrainNasaProbeCoordinates(model)[0];
+}
+
+export function terrainNasaProbeCoordinates(model: TerrainModelResponse): NasaGibsTileCoordinate[] {
+  const extent = modelMercatorExtent(model);
+  const zoom = 9;
+  const count = 2 ** zoom;
+  const samples: Array<[number, number]> = [
+    [(extent[0] + extent[2]) / 2, (extent[1] + extent[3]) / 2],
+    [extent[0] * 0.9 + extent[2] * 0.1, extent[1] * 0.9 + extent[3] * 0.1],
+    [extent[0] * 0.9 + extent[2] * 0.1, extent[1] * 0.1 + extent[3] * 0.9],
+    [extent[0] * 0.1 + extent[2] * 0.9, extent[1] * 0.9 + extent[3] * 0.1],
+    [extent[0] * 0.1 + extent[2] * 0.9, extent[1] * 0.1 + extent[3] * 0.9],
+  ];
+  const coordinates = new Map<string, NasaGibsTileCoordinate>();
+  for (const [xValue, yValue] of samples) {
+    const coordinate = {
+      z: zoom,
+      x: Math.max(0, Math.min(count - 1, Math.floor((xValue + WEB_MERCATOR_LIMIT) / (2 * WEB_MERCATOR_LIMIT) * count))),
+      y: Math.max(0, Math.min(count - 1, Math.floor((WEB_MERCATOR_LIMIT - yValue) / (2 * WEB_MERCATOR_LIMIT) * count))),
+    };
+    coordinates.set(`${zoom}/${coordinate.x}/${coordinate.y}`, coordinate);
+  }
+  return [...coordinates.values()];
 }
 
 function tileCoordinate(value: number, zoom: number, yAxis = false): number {
@@ -94,60 +122,15 @@ async function imageForUrl(url: string, signal: AbortSignal): Promise<ImageBitma
   return createImageBitmap(await response.blob());
 }
 
-function nasaTileContainsData(bitmap: ImageBitmap): boolean {
-  const sample = document.createElement("canvas");
-  sample.width = 32;
-  sample.height = 32;
-  const context = sample.getContext("2d", { willReadFrequently: true });
-  if (!context) return true;
-  try {
-    context.drawImage(bitmap, 0, 0, sample.width, sample.height);
-    return nasaReflectancePixelsContainData(context.getImageData(0, 0, sample.width, sample.height).data);
-  } catch {
-    // Keep an otherwise valid image if this browser cannot inspect pixels.
-    return true;
-  }
-}
-
-function nasaModelCoverageRatio(
-  canvas: HTMLCanvasElement,
-  tileExtent: [number, number, number, number],
-  modelExtent: [number, number, number, number],
-): number | null {
-  const width = tileExtent[2] - tileExtent[0];
-  const height = tileExtent[3] - tileExtent[1];
-  if (!(width > 0) || !(height > 0)) return null;
-  const sourceX = Math.max(0, (modelExtent[0] - tileExtent[0]) / width * canvas.width);
-  const sourceY = Math.max(0, (tileExtent[3] - modelExtent[3]) / height * canvas.height);
-  const sourceWidth = Math.min(canvas.width - sourceX, (modelExtent[2] - modelExtent[0]) / width * canvas.width);
-  const sourceHeight = Math.min(canvas.height - sourceY, (modelExtent[3] - modelExtent[1]) / height * canvas.height);
-  if (!(sourceWidth > 0) || !(sourceHeight > 0)) return null;
-  const sample = document.createElement("canvas");
-  sample.width = 32;
-  sample.height = 32;
-  const context = sample.getContext("2d", { willReadFrequently: true });
-  if (!context) return null;
-  try {
-    context.drawImage(canvas, sourceX, sourceY, sourceWidth, sourceHeight, 0, 0, sample.width, sample.height);
-    const pixels = context.getImageData(0, 0, sample.width, sample.height).data;
-    let dataPixels = 0;
-    const pixelCount = pixels.length / 4;
-    for (let index = 0; index < pixels.length; index += 4) {
-      if (Math.max(pixels[index], pixels[index + 1], pixels[index + 2]) > 12) dataPixels += 1;
-    }
-    return dataPixels / pixelCount;
-  } catch {
-    return null;
-  }
-}
-
 async function xyzCanvas(
   extent: [number, number, number, number],
   maxZoom: number,
   urls: string[],
   signal: AbortSignal,
   detectNasaNoData = false,
-): Promise<{ canvas: HTMLCanvasElement; extent: [number, number, number, number]; partialCoverage: boolean }> {
+  nasaProduct?: NasaGibsProductId,
+  nasaDate?: string,
+): Promise<{ canvas: HTMLCanvasElement; extent: [number, number, number, number]; partialCoverage: boolean; coverageVerified: boolean }> {
   const layout = xyzLayout(extent, maxZoom);
   const columns = layout.maxX - layout.minX + 1;
   const rows = layout.maxY - layout.minY + 1;
@@ -157,47 +140,70 @@ async function xyzCanvas(
   const context = canvas.getContext("2d", { alpha: true });
   if (!context) throw new Error("El navegador no pudo crear la textura del terreno.");
   if (signal.aborted) throw new DOMException("Solicitud cancelada", "AbortError");
-  const tileRequests: Array<Promise<{ bitmap: ImageBitmap; x: number; y: number }>> = [];
+  const tileTasks: Array<{ url: string; x: number; y: number }> = [];
   for (let y = layout.minY; y <= layout.maxY; y += 1) {
     for (let x = layout.minX; x <= layout.maxX; x += 1) {
       const urlTemplate = urls[(x + y) % urls.length];
       const url = urlTemplate.replace("{z}", String(layout.zoom)).replace("{x}", String(x)).replace("{y}", String(y));
-      tileRequests.push(imageForUrl(url, signal).then((bitmap) => ({ bitmap, x, y })));
+      tileTasks.push({ url, x, y });
     }
   }
-  const settled = await Promise.allSettled(tileRequests);
+  const settled: PromiseSettledResult<{ bitmap: ImageBitmap; x: number; y: number; coverage?: NasaGibsTileCoverage }>[] = new Array(tileTasks.length);
+  let nextTile = 0;
+  await Promise.all(Array.from({ length: Math.min(4, tileTasks.length) }, async () => {
+    while (nextTile < tileTasks.length) {
+      const index = nextTile++;
+      const task = tileTasks[index];
+      try {
+        if (detectNasaNoData) {
+          if (!nasaProduct || !nasaDate) throw new Error("Falta identificar el producto o la fecha NASA de la textura.");
+          const xyz = task.url.match(/\/(\d+)\/(\d+)\/(\d+)\.(?:jpg|jpeg|png)$/i);
+          if (!xyz) throw new Error("No se pudieron leer las coordenadas de la tesela NASA.");
+          const [z, x, y] = xyz.slice(1).map(Number);
+          const result = await loadNasaGibsTileBlob(task.url, nasaProduct, nasaDate, { z, x, y }, signal);
+          settled[index] = { status: "fulfilled", value: { ...task, bitmap: await createImageBitmap(result.blob), coverage: result.coverage } };
+        } else {
+          settled[index] = { status: "fulfilled", value: { ...task, bitmap: await imageForUrl(task.url, signal) } };
+        }
+      } catch (reason) {
+        settled[index] = { status: "rejected", reason };
+      }
+    }
+  }));
   if (signal.aborted) {
     settled.forEach((result) => { if (result.status === "fulfilled") result.value.bitmap.close(); });
     throw new DOMException("Solicitud cancelada", "AbortError");
   }
-  const loadedTiles = settled.filter((result): result is PromiseFulfilledResult<{ bitmap: ImageBitmap; x: number; y: number }> => result.status === "fulfilled");
+  const loadedTiles = settled.filter((result): result is PromiseFulfilledResult<{ bitmap: ImageBitmap; x: number; y: number; coverage?: NasaGibsTileCoverage }> => result.status === "fulfilled");
   let coveredTiles = 0;
-  let emptyTiles = 0;
   loadedTiles.forEach(({ value: { bitmap, x, y } }) => {
-    if (detectNasaNoData && !nasaTileContainsData(bitmap)) {
-      emptyTiles += 1;
-      bitmap.close();
-      return;
-    }
     coveredTiles += 1;
     context.drawImage(bitmap, (x - layout.minX) * 256, (y - layout.minY) * 256, 256, 256);
     bitmap.close();
   });
   if (detectNasaNoData) {
-    const notFoundTiles = settled.filter((result) => result.status === "rejected" && result.reason instanceof TileHttpError && result.reason.status === 404).length;
-    const errorTiles = settled.filter((result) => result.status === "rejected" && !(result.reason instanceof TileHttpError && result.reason.status === 404)).length;
-    const coverage = classifyNasaTileCoverage({ coveredTiles, emptyTiles, notFoundTiles, errorTiles });
-    if (coverage === "no-coverage") throw new TerrainTextureNoCoverageError();
-    if (coverage === "error") {
+    const sourceNotFound = settled.filter((result) => result.status === "rejected" && (result.reason instanceof TileHttpError || result.reason instanceof NasaGibsHttpError) && result.reason.status === 404).length;
+    if (loadedTiles.length === 0 && sourceNotFound === settled.length) throw new TerrainTextureNoCoverageError();
+    const maskResults: Array<{ x: number; y: number; coverage: NasaGibsTileCoverage }> = loadedTiles.map(({ value }) => ({
+      x: value.x, y: value.y, coverage: value.coverage ?? "unverified",
+    }));
+    const noCoverage = maskResults.filter((result) => result.coverage === "no-coverage");
+    const verifiedTiles = maskResults.filter((result) => result.coverage === "available" || result.coverage === "partial");
+    const unverifiedTiles = maskResults.filter((result) => result.coverage === "unverified");
+    const maskErrors = maskResults.filter((result) => result.coverage === "error");
+    if (verifiedTiles.length === 0 && unverifiedTiles.length === 0 && noCoverage.length > 0 && maskErrors.length === 0) throw new TerrainTextureNoCoverageError();
+    if (coveredTiles === 0 || verifiedTiles.length === 0 && unverifiedTiles.length === 0) {
       const failure = settled.find((result) => result.status === "rejected");
-      throw failure?.status === "rejected" ? failure.reason : new Error("No se pudo consultar la fuente NASA GIBS.");
+      if (failure?.status === "rejected") throw failure.reason;
+      if (maskErrors.length > 0) throw new Error("No se pudo verificar la cobertura en NASA GIBS.");
     }
-    const modelCoverage = nasaModelCoverageRatio(canvas, layout.extent, extent);
-    if (modelCoverage !== null && modelCoverage < 0.005) throw new TerrainTextureNoCoverageError();
-    return { canvas, extent: layout.extent, partialCoverage: coverage === "partial" || modelCoverage !== null && modelCoverage < 0.995 };
+    const partialCoverage = noCoverage.length > 0 || maskErrors.length > 0
+      || verifiedTiles.some((result) => result.coverage === "partial")
+      || settled.some((result) => result.status === "rejected");
+    return { canvas, extent: layout.extent, partialCoverage, coverageVerified: unverifiedTiles.length === 0 };
   }
   if (coveredTiles === 0) throw new Error("La fuente no devolvió teselas disponibles para esta fecha y cobertura.");
-  return { canvas, extent: layout.extent, partialCoverage: coveredTiles < settled.length };
+  return { canvas, extent: layout.extent, partialCoverage: coveredTiles < settled.length, coverageVerified: true };
 }
 
 async function wmsCanvas(
@@ -221,9 +227,9 @@ async function wmsCanvas(
   return canvas;
 }
 
-const sourceCache = new Map<string, { canvas: HTMLCanvasElement; extent: [number, number, number, number]; partialCoverage: boolean }>();
+const sourceCache = new Map<string, { canvas: HTMLCanvasElement; extent: [number, number, number, number]; partialCoverage: boolean; coverageVerified: boolean }>();
 
-function cacheResult(key: string, result: { canvas: HTMLCanvasElement; extent: [number, number, number, number]; partialCoverage: boolean }) {
+function cacheResult(key: string, result: { canvas: HTMLCanvasElement; extent: [number, number, number, number]; partialCoverage: boolean; coverageVerified: boolean }) {
   sourceCache.delete(key);
   sourceCache.set(key, result);
   while (sourceCache.size > 4) sourceCache.delete(sourceCache.keys().next().value as string);
@@ -248,17 +254,18 @@ export async function buildTerrainMapTexture(
       raster = await xyzCanvas(extent, HIGH_RESOLUTION_IMAGERY.sentinel2024.maxZoom,
         [HIGH_RESOLUTION_IMAGERY.sentinel2024.urlTemplate], signal);
     } else if (request.id === "pnoa") {
-      raster = { canvas: await wmsCanvas(HIGH_RESOLUTION_IMAGERY.pnoa.url, [HIGH_RESOLUTION_IMAGERY.pnoa.layer], extent, signal), extent, partialCoverage: false };
+      raster = { canvas: await wmsCanvas(HIGH_RESOLUTION_IMAGERY.pnoa.url, [HIGH_RESOLUTION_IMAGERY.pnoa.layer], extent, signal), extent, partialCoverage: false, coverageVerified: true };
     } else if (request.id === "nasa") {
       const urls = buildGibsTileUrls(request.product, request.date);
-      raster = await xyzCanvas(extent, NASA_GIBS_PRODUCTS[request.product].maxZoom, urls, signal, true);
+      raster = await xyzCanvas(extent, NASA_GIBS_PRODUCTS[request.product].maxZoom, urls, signal, true, request.product, request.date);
     } else if (request.id === "solar") {
-      raster = { canvas: await wmsCanvas(request.serviceUrl, [request.layerName], extent, signal), extent, partialCoverage: false };
+      raster = { canvas: await wmsCanvas(request.serviceUrl, [request.layerName], extent, signal), extent, partialCoverage: false, coverageVerified: true };
     } else {
       raster = {
         canvas: await wmsCanvas("/qgis/ogc/world", [...GEOGRAPHIC_OVERLAYS[request.overlay].layers], extent, signal),
         extent,
         partialCoverage: false,
+        coverageVerified: true,
       };
     }
     if (signal.aborted) throw new DOMException("Solicitud cancelada", "AbortError");
@@ -275,7 +282,7 @@ export async function buildTerrainMapTexture(
       : request.id === "nasa" ? `${SATELLITE_IMAGERY_SOURCES[request.product].title} · ${request.date}`
         : request.id === "solar" ? request.title
         : `${GEOGRAPHIC_OVERLAYS[request.overlay].title} · Natural Earth`;
-  return { id: request.id, canvas: raster.canvas, mercatorExtent: raster.extent, attribution, label, partialCoverage: raster.partialCoverage };
+  return { id: request.id, canvas: raster.canvas, mercatorExtent: raster.extent, attribution, label, partialCoverage: raster.partialCoverage, coverageVerified: raster.coverageVerified };
 }
 
 export function terrainTextureUvForMesh(model: TerrainModelResponse, meshData: TerrainMeshData, extent: [number, number, number, number]): Float32Array {
