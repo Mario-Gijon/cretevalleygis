@@ -2418,10 +2418,11 @@ export default function App() {
     })();
   };
 
-  const persistenceActionsFor = (element: DrawnElement) => (
+  const persistenceActionsFor = (element: DrawnElement, compact = false) => (
     <GeometryPersistenceActions
       state={geometryPersistence.viewFor(element, projectCatalog.activeProjectId)}
       persistent={Boolean(projectCatalog.activeProjectId)}
+      compact={compact}
       onSave={() => { void geometryPersistence.saveElement(element, projectCatalog.activeProjectId); }}
       onReconcile={() => { void geometryPersistence.reconcile(element, projectCatalog.activeProjectId, () => drawingTools.deleteElement(element.id)); }}
       onUseRemote={() => geometryPersistence.useRemoteVersion(element.id, drawingTools.replaceElementFromGeoJSON, drawingTools.renameElement)}
@@ -2738,7 +2739,7 @@ export default function App() {
           <div className="panel-tabs" role="tablist" aria-label="Contenido del panel">
             {([
               ["layers", "Capas"],
-              ["areas", dssIssueId ? ("Alternativas" + (issueAlternatives.alternatives.length ? " · " + issueAlternatives.alternatives.length : "")) : ("Áreas" + (drawingTools.elements.length ? " · " + drawingTools.elements.length : ""))],
+              ["areas", dssIssueId ? ("Alternativas" + (issueAlternatives.alternatives.length ? " · " + issueAlternatives.alternatives.length : "")) : "Áreas"],
             ] as const).map(([tab, label]) => (
               <button
                 key={tab}
@@ -2871,12 +2872,12 @@ export default function App() {
             onRegisterModelNavigation={(navigate) => { dssIssueModelNavigatorRef.current = navigate; }}
           />}
           {panelTab === "areas" && !dssIssueId && (areaPanelView === "list" || !selectedElement ? <>
-            {drawingTools.elements.length > 0 && <Button variant="ghost" size="small" onClick={fitWorkspaceGeometries}>Encuadrar elementos</Button>}
             {workspaceFitMessage && <p role="status">{workspaceFitMessage}</p>}
             <DrawnElementsList
               elements={drawingTools.elements}
               selectedIds={drawingTools.selectedIds}
               previewsAvailable={viewMode === "2d"}
+              onFitElements={fitWorkspaceGeometries}
               activeProjectId={projectCatalog.activeProjectId}
               persistenceFor={(element) => geometryPersistence.viewFor(element, projectCatalog.activeProjectId)}
               onFocus={openAreaDetails}
@@ -3047,7 +3048,9 @@ export default function App() {
               if (execution) void terrainAnalysis.retryPersistentSave(selectedElement.id, execution, action);
             }}
             onRename={drawingTools.renameElement}
-            persistenceActions={persistenceActionsFor(selectedElement)}
+            onOpenOperations={() => openGeometryOperations([selectedElement.id])}
+            onDeleteElement={handleDeleteElement}
+            persistenceActions={persistenceActionsFor(selectedElement, true)}
             onGenerateProfile={() => {
               if (selectedElement.geometry.kind !== "LineString" || !selectedElement.geoJsonLineString) return;
               void elevationProfiles.openOrGenerate(

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Activity, ArrowLeft, Box, LoaderCircle, X } from "lucide-react";
+import { Activity, ArrowLeft, Box, Ellipsis, GitCompareArrows, LoaderCircle, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { SelectedElementInfo } from "@/hooks/useDrawingTools";
 import type { ElevationProfileState } from "@/hooks/useElevationProfiles";
@@ -20,12 +20,11 @@ import type { SurfaceAnalysisProgress } from "@/lib/surface-analysis-coordinator
 import { formatArea, formatCoordinate, formatDistance } from "@/lib/geometry-metrics";
 import { PERSISTED_TERRAIN_GEOMETRY_MISMATCH } from "@/lib/terrain-analysis-geometry";
 
-type SurfaceTab = "summary" | "terrain" | "solar" | "operations";
+type SurfaceTab = "summary" | "terrain" | "solar";
 const SURFACE_TABS: readonly { id: SurfaceTab; label: string }[] = [
   { id: "summary", label: "Resumen" },
   { id: "terrain", label: "Terreno" },
   { id: "solar", label: "Solar" },
-  { id: "operations", label: "Operaciones" },
 ];
 
 type GeometryDetailsProps = {
@@ -63,6 +62,8 @@ type GeometryDetailsProps = {
   onRetryAnalysisPersistence?: (action: "retry" | "check") => void;
   onViewTerrainModel: (trigger: HTMLButtonElement) => void;
   onRename: (id: string, name: string) => void;
+  onOpenOperations: () => void;
+  onDeleteElement: (id: string) => void;
   onGenerateProfile: () => void;
   onCancelProfile: () => void;
   onGenerateBuffer: (direction: BufferDirection, distanceMeters: number) => void;
@@ -71,7 +72,7 @@ type GeometryDetailsProps = {
   persistenceActions?: ReactNode;
 };
 
-export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, solarCatalog, solarIdentity, solarGeometryChangesPending = false, solarGeometry, solarAnalysis, solarPersistence, solarPersistenceEligible, solarPersistenceReason, isSolarIdentityCurrent, solarEditable = true, batchBusy = false, surfaceAnalysisState = null, surfaceAnalysisBusy = false, elevationProfile, bufferState, bufferGeometry, sourceAreaSquareMeters, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onAnalyzeSurface, onRecalculateSurface, onRetryFailedSurfaceAnalysis, onCancelSurfaceAnalysis, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
+export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, solarCatalog, solarIdentity, solarGeometryChangesPending = false, solarGeometry, solarAnalysis, solarPersistence, solarPersistenceEligible, solarPersistenceReason, isSolarIdentityCurrent, solarEditable = true, batchBusy = false, surfaceAnalysisState = null, surfaceAnalysisBusy = false, elevationProfile, bufferState, bufferGeometry, sourceAreaSquareMeters, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onAnalyzeSurface, onRecalculateSurface, onRetryFailedSurfaceAnalysis, onCancelSurfaceAnalysis, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onOpenOperations, onDeleteElement, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
   const [name, setName] = useState(element?.name ?? "");
   const [activeTab, setActiveTab] = useState<SurfaceTab>("summary");
   const [focusSolarProductId, setFocusSolarProductId] = useState<string | null>(null);
@@ -179,14 +180,21 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
       {isArea ? (
         <>
           <div className="surface-detail-heading">
-            <Button variant="ghost" size="small" className="geometry-back-button" onClick={onBackToList}>
-              <ArrowLeft size={15} aria-hidden="true" /> Volver a áreas
+            <Button variant="ghost" size="small" className="geometry-back-button" title="Volver a áreas" aria-label="Volver a áreas" onClick={onBackToList}>
+              <ArrowLeft size={15} aria-hidden="true" />
             </Button>
-            <span className="surface-detail-kind">Superficie</span>
+            {nameInput}
+            {persistenceActions}
+            <details className="surface-detail-menu">
+              <summary aria-label={`Más opciones para ${element.name}`} title="Más opciones"><Ellipsis size={17} aria-hidden="true" /></summary>
+              <div className="drawn-element-menu-actions">
+                <button type="button" className="drawn-element-delete" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); onDeleteElement(element.id); }}>
+                  <Trash2 size={14} aria-hidden="true" /> Eliminar superficie
+                </button>
+              </div>
+            </details>
           </div>
           <h2 className="sr-only" id="geometry-details-title">Superficie {element.name}</h2>
-          {nameInput}
-          {persistenceActions}
           <dl className="geometry-metrics-list geometry-metrics-list--surface">
             <div><dt>Superficie</dt><dd>{formatArea(value.area)}</dd></div>
             <div><dt>Perímetro</dt><dd>{formatDistance(value.perimeter)}</dd></div>
@@ -213,20 +221,32 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
               onRecalculate={onRecalculateSurface}
               onRetryFailed={onRetryFailedSurfaceAnalysis}
               onCancel={onCancelSurfaceAnalysis}
+              compact
             />
-            <section className="geometry-terrain-3d-action" aria-label="Modelo de terreno tridimensional">
-              <Button
-                variant="outline"
-                size="small"
-                disabled={!currentAnalysis || modelUnavailable}
-                onClick={(event) => onViewTerrainModel(event.currentTarget)}
-              >
-                <Box size={15} aria-hidden="true" /> Ver terreno en 3D
-              </Button>
-              {!currentAnalysis && <p>{terrainModelHint}</p>}
-              {currentAnalysis && modelUnavailable && <p>{visibleAnalysis?.persistence?.modelUnavailableReason ?? (visibleAnalysis?.mode === "persistent" ? "El modelo 3D no está disponible para este resultado persistido." : "")}</p>}
-            </section>
+            <Button
+              variant="outline"
+              size="small"
+              className="surface-detail-toolbar-button"
+              title={!currentAnalysis ? terrainModelHint : undefined}
+              disabled={!currentAnalysis || modelUnavailable}
+              onClick={(event) => onViewTerrainModel(event.currentTarget)}
+            ><Box size={15} aria-hidden="true" /> Terreno 3D</Button>
+            <Button variant="outline" size="small" className="surface-detail-toolbar-button" title={!previewActionsAvailable ? "Vuelve a 2D para previsualizar operaciones geométricas." : undefined} disabled={!previewActionsAvailable} onClick={onOpenOperations}>
+              <GitCompareArrows size={15} aria-hidden="true" /> Operaciones
+            </Button>
           </div>
+          {currentAnalysis && modelUnavailable && <p className="surface-detail-model-message" role="status">{visibleAnalysis?.persistence?.modelUnavailableReason ?? (visibleAnalysis?.mode === "persistent" ? "El modelo 3D no está disponible para este resultado persistido." : "")}</p>}
+          {previewActionsAvailable && bufferGeometry && <GeometryBufferControl
+            key={`${element.id}-${element.geometryRevision}`}
+            sourceName={element.name}
+            sourceGeometryType={element.geometryType}
+            sourceAreaSquareMeters={sourceAreaSquareMeters}
+            state={bufferState}
+            onGenerate={onGenerateBuffer}
+            onConfirm={onConfirmBuffer}
+            onCancel={onCancelBuffer}
+          />}
+          {!previewActionsAvailable && bufferGeometry && <p className="geometry-preview-availability">Vuelve a 2D para previsualizar operaciones geométricas.</p>}
           <div
             className="surface-detail-tabs"
             role="tablist"
@@ -305,18 +325,6 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
                 focusProductId={focusSolarProductId}
                 geometryChangesPending={solarGeometryChangesPending}
               />}
-            </section>
-            <section role="tabpanel" id="surface-panel-operations" aria-labelledby="surface-tab-operations" hidden={activeTab !== "operations"}>
-              {previewActionsAvailable && bufferGeometry ? <GeometryBufferControl
-                key={`${element.id}-${element.geometryRevision}`}
-                sourceName={element.name}
-                sourceGeometryType={element.geometryType}
-                sourceAreaSquareMeters={sourceAreaSquareMeters}
-                state={bufferState}
-                onGenerate={onGenerateBuffer}
-                onConfirm={onConfirmBuffer}
-                onCancel={onCancelBuffer}
-              /> : <p className="geometry-preview-availability">Vuelve a 2D para previsualizar operaciones geométricas.</p>}
             </section>
           </div>
         </>

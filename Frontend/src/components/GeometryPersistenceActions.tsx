@@ -1,4 +1,4 @@
-import { AlertTriangle, Check, Cloud, LoaderCircle, RefreshCw, Save, Server, X } from "lucide-react";
+import { AlertTriangle, Check, CheckCircle2, Cloud, LoaderCircle, RefreshCw, Save, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { PersistenceView } from "@/hooks/useGeometryPersistence";
 import type { StoredGeometry } from "@/lib/projects-api";
@@ -11,6 +11,7 @@ function candidateLabel(candidate: StoredGeometry): string {
 type GeometryPersistenceActionsProps = {
   state: PersistenceView;
   persistent: boolean;
+  compact?: boolean;
   onSave: () => void;
   onReconcile: () => void;
   onUseRemote: () => void;
@@ -23,16 +24,19 @@ type GeometryPersistenceActionsProps = {
   onRemoveLocal: () => void;
 };
 
-export function GeometryPersistenceActions({ state, persistent, onSave, onReconcile, onUseRemote, onKeepLocal, onSaveAsNew, onRetryUncertain, onRetryDelete, onConfirmRemoteDelete, onAssociateCandidate, onRemoveLocal }: GeometryPersistenceActionsProps) {
+export function GeometryPersistenceActions({ state, persistent, compact = false, onSave, onReconcile, onUseRemote, onKeepLocal, onSaveAsNew, onRetryUncertain, onRetryDelete, onConfirmRemoteDelete, onAssociateCandidate, onRemoveLocal }: GeometryPersistenceActionsProps) {
   const issue = state.issue;
+  const StatusIcon = state.busy ? LoaderCircle : issue ? AlertTriangle : state.dirty ? Cloud : persistent ? CheckCircle2 : Cloud;
   return (
-    <div className={`geometry-persistence geometry-persistence--${state.busy ? "busy" : state.dirty ? "pending" : "saved"}`}>
-      <div className="geometry-persistence-status" role="status">
-        {state.busy ? <LoaderCircle size={13} className="spinner" aria-hidden="true" /> : persistent ? <Server size={13} aria-hidden="true" /> : <Cloud size={13} aria-hidden="true" />}
-        <span>{state.label}</span>
+    <div className={`geometry-persistence${compact ? " geometry-persistence--compact" : ""} geometry-persistence--${state.busy ? "busy" : issue ? "pending" : state.dirty ? "pending" : "saved"}`}>
+      <div className="geometry-persistence-status" role="status" aria-label={state.label} title={state.label}>
+        <StatusIcon size={compact ? 15 : 13} className={state.busy ? "spinner" : undefined} aria-hidden="true" />
+        <span className={compact ? "sr-only" : undefined}>{state.label}</span>
       </div>
       {persistent && !state.busy && state.dirty && !issue && (
-        <Button variant="outline" size="small" onClick={onSave}><Save size={13} /> Guardar</Button>
+        compact
+          ? <button type="button" className="geometry-persistence-save" title="Guardar cambios" aria-label="Guardar cambios" onClick={onSave}><Save size={15} aria-hidden="true" /></button>
+          : <Button variant="outline" size="small" onClick={onSave}><Save size={13} /> Guardar</Button>
       )}
       {issue && <p className="geometry-persistence-message" role="alert"><AlertTriangle size={13} /> {issue.message}</p>}
       {issue?.kind === "error" && persistent && <Button variant="outline" size="small" disabled={state.busy} onClick={onSave}><RefreshCw size={13} /> Reintentar</Button>}

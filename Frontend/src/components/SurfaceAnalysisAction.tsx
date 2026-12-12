@@ -12,6 +12,7 @@ type SurfaceAnalysisActionProps = {
   resultsReady?: boolean;
   hasExistingResults?: boolean;
   disabled?: boolean;
+  compact?: boolean;
   onAnalyze: () => void;
   onRecalculate: () => void;
   onRetryFailed: () => void;
@@ -53,7 +54,7 @@ function taskMessageLabel(message: string): string {
   }
 }
 
-export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision, state, busy, resultsReady = false, hasExistingResults = false, disabled = false, onAnalyze, onRecalculate, onRetryFailed, onCancel }: SurfaceAnalysisActionProps) {
+export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision, state, busy, resultsReady = false, hasExistingResults = false, disabled = false, compact = false, onAnalyze, onRecalculate, onRetryFailed, onCancel }: SurfaceAnalysisActionProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const active = Boolean(state && (state.phase === "running" || state.phase === "stopping"));
   const currentRun = Boolean(state && state.surfaceId === surfaceId && state.identityKey === identityKey
@@ -72,7 +73,7 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
   }, [active, currentState?.phase]);
 
   return (
-    <section className="surface-analysis-action" aria-label="Análisis completo de la superficie">
+    <section className={`surface-analysis-action${compact ? " surface-analysis-action--compact" : ""}`} aria-label="Análisis completo de la superficie">
       <div className="surface-analysis-action__controls">
         <Button
           variant="primary"
@@ -80,9 +81,10 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
           className="surface-analysis-action__primary"
           disabled={disabled || busy}
           onClick={onAnalyze}
+          aria-label={busy ? "Analizando superficie" : "Analizar superficie"}
         >
           {busy ? <LoaderCircle size={15} className="spinner" aria-hidden="true" /> : <Play size={15} aria-hidden="true" />}
-          {busy ? "Analizando superficie…" : "Analizar superficie"}
+          {busy ? compact ? "Analizando…" : "Analizando superficie…" : compact ? "Analizar" : "Analizar superficie"}
         </Button>
         {active && currentRun && (
           <Button variant="ghost" size="small" onClick={onCancel} disabled={state?.phase === "stopping"}>
