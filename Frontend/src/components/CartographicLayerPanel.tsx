@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import {
-  ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GripVertical, Info, LoaderCircle, RefreshCw,
+  ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Clock3, GripVertical, Info, LoaderCircle, RefreshCw,
   MapPinned, ScanLine, Waves, Droplets, Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -23,6 +23,7 @@ import {
 } from "@/lib/exploration-terrain";
 import { TOPOGRAPHIC_LAYERS, type TopographicLayerId, type TopographicOpacity, type TopographicVisibility } from "@/lib/topographic-layers";
 import type { GlobalContourInterval } from "@/lib/global-terrain-contours";
+import { CartographicLayerIndicatorController, type CartographicLayerIndicatorState, type CartographicLoad } from "@/lib/cartographic-loading";
 import {
   solarLegendGradient, solarLegendStopPosition,
   solarPublicationRecoveryAction,
@@ -39,9 +40,37 @@ const BASE_OPTIONS: Array<{ id: BaseMapId; title: string; description: string }>
   { id: "none", title: "Sin fondo", description: "Solo capas activas" },
 ];
 
+function usePresentedLayerLoading(
+  loads: readonly CartographicLoad[],
+  eligibleIds: readonly CartographicLayerId[],
+): Map<CartographicLayerId, CartographicLayerIndicatorState> {
+  const [presented, setPresented] = useState<CartographicLayerIndicatorState[]>([]);
+  const controllerRef = useRef<CartographicLayerIndicatorController | null>(null);
+  const latestRef = useRef({ loads, eligibleIds });
+  latestRef.current = { loads, eligibleIds };
+  const loadSignature = loads.map(({ id, status, revision }) => `${id}:${status ?? "active"}:${revision ?? ""}`).join("\u0000");
+  const eligibleSignature = eligibleIds.join("\u0000");
+
+  useLayoutEffect(() => {
+    const controller = new CartographicLayerIndicatorController(setPresented);
+    controllerRef.current = controller;
+    controller.update(latestRef.current.loads, latestRef.current.eligibleIds);
+    return () => {
+      controller.dispose();
+      if (controllerRef.current === controller) controllerRef.current = null;
+    };
+  }, []);
+
+  useLayoutEffect(() => {
+    controllerRef.current?.update(latestRef.current.loads, latestRef.current.eligibleIds);
+  }, [loadSignature, eligibleSignature]);
+
+  return new Map(presented.map((state) => [state.id as CartographicLayerId, state]));
+}
+
 type GlobalProps = {
   mode?: "2d" | "3d";
-  loadingLayerIds: CartographicLayerId[];
+  loadingLayers: CartographicLoad[];
   baseMap: BaseMapId;
   openFreeMapStatus: Record<OpenFreeMapId, OpenFreeMapStatus>;
   qgisUnavailable: boolean;
@@ -126,7 +155,7 @@ type GlobalProps = {
 type IsolatedProps = {
   mode: "isolated";
   isolated: {
-    loadingLayerIds: CartographicLayerId[];
+    loadingLayers: CartographicLoad[];
     imageryVisible: boolean;
     imageryMode: HighResolutionImageryMode;
     imagerySource: HighResolutionImagerySourceId | null;
@@ -634,7 +663,9 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
   const activeSelection = useActiveLayerSelection(ACTIVE_LAYER_SELECTION_PREFERENCE, visibleLayerIds);
   const activeLayers = props.layerOrder.filter((id) => activeSelection.selectedLayerIds.has(id) && supportedInMode(id));
   const layerReorder = useActiveLayerReordering(activeLayers, props.onReorderLayer);
-  const isLayerLoading = (id: CartographicLayerId) => isVisible(id) && props.loadingLayerIds.includes(id);
+  const presentedLayerLoads = usePresentedLayerLoading(props.loadingLayers, activeLayers.filter(isVisible));
+  const isLayerLoading = (id: CartographicLayerId) => presentedLayerLoads.has(id);
+  const isLayerUncertain = (id: CartographicLayerId) => presentedLayerLoads.get(id)?.uncertain === true;
   const latestAvailableIndex = props.nasaDates.length - 1;
   const currentDateIndex = props.effectiveNasaDate ? props.nasaDates.indexOf(props.effectiveNasaDate) : -1;
   const elevationGradientAbsolute = elevationGradient(ABSOLUTE_ELEVATION_STOPS, 0, ABSOLUTE_ELEVATION_MAX_M);
@@ -923,9 +954,11 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
     <section className="layer-section active-layer-order" aria-labelledby="active-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
       {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <>
-        <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-visible={isVisible(id) ? "true" : "false"} data-loading={isLayerLoading(id) ? "true" : undefined} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
+        <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-visible={isVisible(id) ? "true" : "false"} data-loading={isLayerLoading(id) ? isLayerUncertain(id) ? "uncertain" : "true" : undefined} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
           <details className="active-layer-accordion">
-            <summary><ActiveLayerDragHandle label={activeLabel(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{activeLabel(id)}</span>{isLayerLoading(id) && <LoaderCircle className="active-layer-loading-spinner" size={13} aria-hidden="true" />}</summary>
+            <summary><ActiveLayerDragHandle label={activeLabel(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{activeLabel(id)}</span>{isLayerLoading(id) && (isLayerUncertain(id)
+              ? <span className="active-layer-loading-uncertain" title="Carga sin confirmar"><Clock3 size={13} aria-hidden="true" /></span>
+              : <LoaderCircle className="active-layer-loading-spinner" size={13} aria-hidden="true" />)}</summary>
             {renderSettings(id)}
           </details>
           <div className="active-layer-actions">
@@ -971,7 +1004,9 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
   );
   const activeLayers = layers.layerOrder.filter((id) => activeSelection.selectedLayerIds.has(id));
   const layerReorder = useActiveLayerReordering(activeLayers, layers.onReorderLayer);
-  const isLayerLoading = (id: CartographicLayerId) => visible(id) && layers.loadingLayerIds.includes(id);
+  const presentedLayerLoads = usePresentedLayerLoading(layers.loadingLayers, activeLayers.filter(visible));
+  const isLayerLoading = (id: CartographicLayerId) => presentedLayerLoads.has(id);
+  const isLayerUncertain = (id: CartographicLayerId) => presentedLayerLoads.get(id)?.uncertain === true;
   const setLayerVisibility = (id: CartographicLayerId, value: boolean) => {
     if (value) activeSelection.includeLayer(id);
     setVisible(id, value);
@@ -1134,8 +1169,10 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
     </section>
     <section className="layer-section active-layer-order" aria-labelledby="isolated-active-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="isolated-active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
-      {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-visible={visible(id) ? "true" : "false"} data-loading={isLayerLoading(id) ? "true" : undefined} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
-        <details className="active-layer-accordion"><summary><ActiveLayerDragHandle label={title(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{title(id)}</span>{isLayerLoading(id) && <LoaderCircle className="active-layer-loading-spinner" size={13} aria-hidden="true" />}</summary>{renderSettings(id)}</details>
+      {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-visible={visible(id) ? "true" : "false"} data-loading={isLayerLoading(id) ? isLayerUncertain(id) ? "uncertain" : "true" : undefined} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
+        <details className="active-layer-accordion"><summary><ActiveLayerDragHandle label={title(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{title(id)}</span>{isLayerLoading(id) && (isLayerUncertain(id)
+          ? <span className="active-layer-loading-uncertain" title="Carga sin confirmar"><Clock3 size={13} aria-hidden="true" /></span>
+          : <LoaderCircle className="active-layer-loading-spinner" size={13} aria-hidden="true" />)}</summary>{renderSettings(id)}</details>
         <div className="active-layer-actions"><Switch checked={visible(id)} disabled={id === "topography:elevation" && layers.topographicElevationRequired} onCheckedChange={(value) => setVisible(id, value)} aria-label={(visible(id) ? "Desactivar " : "Activar ") + title(id)} />
           <Button variant="ghost" size="icon" className="active-layer-remove" aria-label={"Retirar " + title(id) + " de Capas activas"} title="Retirar de Capas activas" disabled={id === "topography:elevation" && layers.topographicElevationRequired} onClick={() => removeActiveLayer(id)}><Trash2 size={14} /></Button>
           <Button variant="ghost" size="icon" aria-label={"Bajar " + title(id)} disabled={index === layerReorder.orderedLayers.length - 1} onClick={() => { const neighbor = layerReorder.orderedLayers[index + 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronDown size={14} /></Button>

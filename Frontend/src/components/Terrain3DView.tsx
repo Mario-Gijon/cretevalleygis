@@ -31,7 +31,7 @@ import type { Feature, FeatureCollection, Geometry } from "geojson";
 import { loadGlobalContourCollections } from "@/lib/global-terrain-contour-source";
 import { lonLatBoundsToWebMercatorExtent, resolveGlobalContourInterval, visibleDemTiles, type GlobalContourInterval } from "@/lib/global-terrain-contours";
 import { buildSolarWmsTileTemplate, isOutsideSolarExtent, shouldRequestSolarWms, type SolarCatalogState, type SolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
-import { CARTOGRAPHIC_LOADING_TIMING, CartographicLoadRegistry, type CartographicLoadId } from "@/lib/cartographic-loading";
+import { CARTOGRAPHIC_LOADING_TIMING, CartographicLoadRegistry, type CartographicLoadId, type CartographicLoadSnapshot } from "@/lib/cartographic-loading";
 
 export type Terrain3DCamera = {
   center: [number, number];
@@ -68,7 +68,7 @@ type Terrain3DViewProps = {
   solarOpacity: number;
   solarRetryRevision: number;
   onSolarWmsStatusChange: (status: SolarWmsStatus) => void;
-  onCartographicLoadsChange: (layerIds: CartographicLoadId[]) => void;
+  onCartographicLoadsChange: (loads: CartographicLoadSnapshot[]) => void;
   highResolutionImageryVisible: boolean;
   highResolutionImageryOpacity: number;
   highResolutionImagerySource: HighResolutionImagerySourceId | null;
@@ -353,7 +353,7 @@ export default function Terrain3DView({
     } catch (error) {
       const message = error instanceof Error ? error.message : "Este navegador no dispone de WebGL compatible.";
       setLoadError(message);
-      cartographicLoads.finish("base-map", initialStyleToken);
+      cartographicLoads.finish("base-map", initialStyleToken, "error");
       cartographicLoadsCallbackRef.current([]);
       if (cartographicLoadsRegistryRef.current === cartographicLoads) cartographicLoadsRegistryRef.current = null;
       return;
@@ -371,22 +371,30 @@ export default function Terrain3DView({
     let highResolutionSourceKey = "";
     let styleWatchdog: ReturnType<typeof setTimeout> | null = setTimeout(() => {
       styleWatchdog = null;
-      cartographicLoads.finish("base-map", initialStyleToken);
+      cartographicLoads.markUncertain("base-map", initialStyleToken);
     }, CARTOGRAPHIC_LOADING_TIMING.requestWatchdogMs);
     const finishInitialStyleLoad = () => {
       cartographicLoads.finish("base-map", initialStyleToken);
       if (styleWatchdog) clearTimeout(styleWatchdog);
       styleWatchdog = null;
     };
-    const sourceRequests = new Map<string, { token: object; layerIds: CartographicLoadId[]; watchdog: ReturnType<typeof setTimeout> }>();
-    const finishTrackedSource = (sourceId: string) => {
-      const request = sourceRequests.get(sourceId);
-      if (!request) return;
-      clearTimeout(request.watchdog);
-      sourceRequests.delete(sourceId);
-      request.layerIds.forEach((id) => cartographicLoads.finish(id, request.token));
+    type TrackedSourceRequest = {
+      token: object;
+      layerIds: CartographicLoadId[];
+      status: "active" | "uncertain";
+      watchdog: ReturnType<typeof setTimeout> | null;
     };
-    const clearTrackedSources = () => [...sourceRequests.keys()].forEach(finishTrackedSource);
+    const sourceRequests = new Map<string, TrackedSourceRequest[]>();
+    const finishTrackedSource = (sourceId: string, status: "finished" | "error" | "cancelled" = "finished") => {
+      const requests = sourceRequests.get(sourceId);
+      if (!requests) return;
+      sourceRequests.delete(sourceId);
+      requests.forEach((request) => {
+        if (request.watchdog !== null) clearTimeout(request.watchdog);
+        request.layerIds.forEach((id) => cartographicLoads.finish(id, request.token, status));
+      });
+    };
+    const clearTrackedSources = () => [...sourceRequests.keys()].forEach((sourceId) => finishTrackedSource(sourceId, "cancelled"));
     const sourceLayerIds = (sourceId: string): CartographicLoadId[] => {
       if (sourceId === satelliteSourceId) return map.getLayer(SATELLITE_LAYER_ID)
         && map.getLayoutProperty(SATELLITE_LAYER_ID, "visibility") === "visible" ? ["nasa-observation"] : [];
@@ -399,12 +407,20 @@ export default function Terrain3DView({
       return !customSourceIds.has(sourceId) && Object.hasOwn(map.getStyle()?.sources ?? {}, sourceId) ? ["base-map"] : [];
     };
     const handleSourceLoading = (event: { sourceId?: string; isSourceLoaded?: boolean }) => {
-      if (!event.sourceId || event.isSourceLoaded || sourceRequests.has(event.sourceId)) return;
+      if (!event.sourceId || event.isSourceLoaded) return;
+      const requests = sourceRequests.get(event.sourceId) ?? [];
+      if (requests.some(({ status }) => status === "active")) return;
       const layerIds = [...new Set(sourceLayerIds(event.sourceId))];
       if (!layerIds.length) return;
       const token = {};
-      const watchdog = setTimeout(() => finishTrackedSource(event.sourceId!), CARTOGRAPHIC_LOADING_TIMING.requestWatchdogMs);
-      sourceRequests.set(event.sourceId, { token, layerIds, watchdog });
+      const request: TrackedSourceRequest = { token, layerIds, status: "active", watchdog: null };
+      request.watchdog = setTimeout(() => {
+        request.watchdog = null;
+        request.status = "uncertain";
+        layerIds.forEach((id) => cartographicLoads.markUncertain(id, token));
+      }, CARTOGRAPHIC_LOADING_TIMING.requestWatchdogMs);
+      requests.push(request);
+      sourceRequests.set(event.sourceId, requests);
       layerIds.forEach((id) => cartographicLoads.begin(id, token));
     };
     const handleSourceData = (event: { sourceId?: string; isSourceLoaded?: boolean }) => {
@@ -598,7 +614,7 @@ export default function Terrain3DView({
 
       const nextSourceKey = `${styleSourceRevision}:${product.id}:${product.cartographic.wms_service_url}:${product.cartographic.wms_layer_name}:${settings.retryRevision}`;
       if (solarSourceKey !== nextSourceKey) {
-        finishTrackedSource(solarSourceId);
+        finishTrackedSource(solarSourceId, "cancelled");
         if (map.getLayer(SOLAR_LAYER_ID)) map.removeLayer(SOLAR_LAYER_ID);
         if (map.getSource(solarSourceId)) map.removeSource(solarSourceId);
         solarSourceId = `${SOLAR_SOURCE_ID}-${styleSourceRevision}-${++solarSourceGeneration}`;
@@ -646,7 +662,7 @@ export default function Terrain3DView({
       const date = satelliteObservationDateRef.current;
       const nextSatelliteKey = `${styleSourceRevision}:${productId}:${date ?? "unavailable"}:${satelliteImageryRetryRevisionRef.current}`;
       if (satelliteSourceKey !== nextSatelliteKey) {
-        finishTrackedSource(satelliteSourceId);
+        finishTrackedSource(satelliteSourceId, "cancelled");
         satelliteProbeController?.abort();
         satelliteProbeController = null;
         satelliteProbeKey = "";
@@ -722,7 +738,7 @@ export default function Terrain3DView({
       const highResolutionId = highResolutionSourceRef.current;
       const nextHighResolutionKey = `${styleSourceRevision}:${highResolutionId ?? "none"}:${highResolutionVisibleRef.current}`;
       if (highResolutionSourceKey !== nextHighResolutionKey) {
-        finishTrackedSource(highResolutionSourceId);
+        finishTrackedSource(highResolutionSourceId, "cancelled");
         if (map.getLayer(HIGH_RES_LAYER_ID)) map.removeLayer(HIGH_RES_LAYER_ID);
         if (map.getSource(highResolutionSourceId)) map.removeSource(highResolutionSourceId);
         highResolutionSourceId = `${HIGH_RES_SOURCE_ID}-${styleSourceRevision}-${++highResolutionSourceGeneration}`;
@@ -970,7 +986,7 @@ export default function Terrain3DView({
       // MapLibre aborts requests that are no longer visible after a pan, zoom, or style change.
       // Those cancellations are expected and should not be shown as terrain failures.
       if ((event.error as Error & { name?: string }).name === "AbortError" || /signal is aborted|aborterror/i.test(message)) return;
-      if (sourceId && map.getSource(sourceId) && map.isSourceLoaded(sourceId)) finishTrackedSource(sourceId);
+      if (sourceId && map.getSource(sourceId) && map.isSourceLoaded(sourceId)) finishTrackedSource(sourceId, "error");
       if (sourceId === solarSourceId) {
         solarHadError = true;
         if (solarSettingsRef.current.visible) solarStatusRef.current("error");
@@ -1115,7 +1131,7 @@ export default function Terrain3DView({
     registry?.begin("base-map", styleToken);
     let styleWatchdog: ReturnType<typeof setTimeout> | null = setTimeout(() => {
       styleWatchdog = null;
-      registry?.finish("base-map", styleToken);
+      registry?.markUncertain("base-map", styleToken);
     }, CARTOGRAPHIC_LOADING_TIMING.requestWatchdogMs);
     const finishStyleLoad = () => {
       registry?.finish("base-map", styleToken);
@@ -1127,7 +1143,7 @@ export default function Terrain3DView({
     map.setStyle(terrainStyleUrl(styleId));
     return () => {
       if (styleWatchdog) clearTimeout(styleWatchdog);
-      registry?.finish("base-map", styleToken);
+      registry?.finish("base-map", styleToken, "cancelled");
       map.off("style.load", finishStyleLoad);
     };
   }, [styleId]);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { LoaderCircle } from "lucide-react";
+import { Clock3, LoaderCircle } from "lucide-react";
 import {
   CartographicLoadPresentationController,
   type CartographicLoad,
@@ -37,7 +37,9 @@ export function CartographicLoadingIndicator({
     aria-atomic="true"
     data-prolonged={presentation.prolonged ? "true" : undefined}
   >
-    <LoaderCircle size={15} className="cartographic-loading-indicator__spinner" aria-hidden="true" />
+    {presentation.uncertain
+      ? <Clock3 size={15} className="cartographic-loading-indicator__uncertain" aria-hidden="true" />
+      : <LoaderCircle size={15} className="cartographic-loading-indicator__spinner" aria-hidden="true" />}
     <span>{presentation.message}</span>
   </div>;
 }

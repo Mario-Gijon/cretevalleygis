@@ -77,7 +77,7 @@ import { getSharedTerrariumDataTileSource, TERRARIUM_DATA_GUTTER } from "@/lib/t
 import { loadGlobalContourCollections } from "@/lib/global-terrain-contour-source";
 import { resolveGlobalContourInterval, visibleDemTiles, type GlobalContourInterval } from "@/lib/global-terrain-contours";
 import { isOutsideSolarExtent, shouldRequestSolarWms, type SolarCatalogState, type SolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
-import { CartographicLoadRegistry, trackCartographicSourceLoads, type CartographicLoadId, type CartographicSourceLoadBinding } from "@/lib/cartographic-loading";
+import { CartographicLoadRegistry, trackCartographicSourceLoads, type CartographicLoadId, type CartographicLoadSnapshot, type CartographicSourceLoadBinding } from "@/lib/cartographic-loading";
 
 export type MapStatus = {
   ready: boolean;
@@ -447,7 +447,7 @@ type MapViewProps = {
   onQgisStatusChange: (status: QgisStatus) => void;
   onOpenFreeMapStatusChange: (id: OpenFreeMapId, status: OpenFreeMapStatus) => void;
   onOverlayAvailabilityChange: (id: GeographicOverlayId, available: boolean) => void;
-  onCartographicLoadsChange: (layerIds: CartographicLoadId[]) => void;
+  onCartographicLoadsChange: (loads: CartographicLoadSnapshot[]) => void;
   onSatelliteImageryStatusChange: (status: SatelliteImageryStatus, coordinates?: NasaGibsTileCoordinate[]) => void;
   onSolarWmsStatusChange: (status: SolarWmsStatus) => void;
   onHighResolutionImageryStatusChange: (status: HighResolutionImageryStatus) => void;
@@ -1807,12 +1807,22 @@ export default function MapView({
     onOpenFreeMapStatusChange(styleId, "loading");
     if (vectorPromisesRef.current.has(styleId)) return;
 
+    const vectorStyleRegistry = cartographicLoadsRegistryRef.current;
+    const vectorStyleToken = {};
+    vectorStyleRegistry?.begin("base-map", vectorStyleToken);
+    let vectorStyleSettled = false;
+    const finishVectorStyleLoad = (status: "finished" | "error" | "cancelled") => {
+      if (vectorStyleSettled) return;
+      vectorStyleSettled = true;
+      vectorStyleRegistry?.finish("base-map", vectorStyleToken, status);
+    };
     const styleUrl = OPEN_FREE_MAP_STYLES[styleId].url;
     let loadPromise: Promise<void>;
     loadPromise = import("ol-mapbox-style")
       .then(({ apply }) => apply(group, styleUrl))
       .then(() => {
         if (disposedRef.current || baseLayersRef.current?.vector[styleId] !== group) {
+          finishVectorStyleLoad("cancelled");
           if (vectorPromisesRef.current.get(styleId) === loadPromise) {
             vectorPromisesRef.current.delete(styleId);
           }
@@ -1865,9 +1875,11 @@ export default function MapView({
         vectorTileListenersRef.current.set(styleId, cleanups);
 
         onOpenFreeMapStatusChange(styleId, "available");
+        finishVectorStyleLoad("finished");
         if (baseMapRef.current === baseMap) activate(baseMap);
       })
       .catch(() => {
+        finishVectorStyleLoad("error");
         group.getLayers().clear();
         if (baseLayersRef.current?.vector[styleId] !== group) {
           if (vectorPromisesRef.current.get(styleId) === loadPromise) {

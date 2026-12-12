@@ -7110,10 +7110,13 @@ button {
 .cartographic-loading-indicator > span { overflow: hidden; text-overflow: ellipsis; }
 .cartographic-loading-indicator__spinner,
 .active-layer-loading-spinner { flex: 0 0 auto; color: var(--cv-blue); animation: cartographic-loading-spin 1s linear infinite; }
+.cartographic-loading-indicator__uncertain,
+.active-layer-loading-uncertain { flex: 0 0 auto; color: var(--muted); }
 .app-shell[data-theme="dark"] .cartographic-loading-indicator__spinner,
 .app-shell[data-theme="dark"] .active-layer-loading-spinner { color: #83d7d3; }
 .cartographic-loading-indicator--isolated { top: 14px; }
 .active-layer-loading-spinner { margin-left: auto; }
+.active-layer-loading-uncertain { margin-left: auto; }
 .cartographic-layer-panel .topography-state:empty { display: none; }
 
 @keyframes cartographic-loading-spin { to { transform: rotate(360deg); } }

@@ -88,7 +88,7 @@ import {
   type SatelliteImageryStatus,
 } from "@/lib/cartographic-layers";
 import type { GlobalContourInterval } from "@/lib/global-terrain-contours";
-import { cartographicLoadLabel, type CartographicLoadId } from "@/lib/cartographic-loading";
+import { cartographicLoadLabel, type CartographicLoad, type CartographicLoadId, type CartographicLoadSnapshot } from "@/lib/cartographic-loading";
 import { booleanPreferenceOrDefault, choicePreferenceOrDefault, colorPreferenceOrDefault, isBoundedPreferenceNumber, numberPreferenceOrDefault, readStoredBooleanPreference } from "@/lib/display-preferences";
 import { useNasaGibsDates } from "@/hooks/useNasaGibsDates";
 import { useSolarProducts } from "@/hooks/useSolarProducts";
@@ -666,8 +666,8 @@ export default function App() {
     loading: true,
     error: false,
   });
-  const [mapCartographicLoadIds, setMapCartographicLoadIds] = useState<CartographicLoadId[]>([]);
-  const [terrain3DCartographicLoadIds, setTerrain3DCartographicLoadIds] = useState<CartographicLoadId[]>([]);
+  const [mapCartographicLoads, setMapCartographicLoads] = useState<CartographicLoadSnapshot[]>([]);
+  const [terrain3DCartographicLoads, setTerrain3DCartographicLoads] = useState<CartographicLoadSnapshot[]>([]);
   const highResolutionImagerySource = highResolutionImageryVisible
     ? resolveHighResolutionImagery(highResolutionImageryMode, mapCenter[0], mapCenter[1], mapZoom, highResolutionSourceMemoryRef.current)
     : null;
@@ -729,13 +729,15 @@ export default function App() {
   const handleMapStatus = useCallback((status: MapStatus) => {
     setMapStatus(status);
   }, []);
-  const handleTrackedMapLoads = useCallback((layerIds: CartographicLoadId[]) => {
-    setMapCartographicLoadIds((current) => current.length === layerIds.length
-      && current.every((id, index) => id === layerIds[index]) ? current : layerIds);
+  const handleTrackedMapLoads = useCallback((loads: CartographicLoadSnapshot[]) => {
+    setMapCartographicLoads((current) => current.length === loads.length
+      && current.every((load, index) => load.id === loads[index].id
+        && load.status === loads[index].status && load.revision === loads[index].revision) ? current : loads);
   }, []);
-  const handleTrackedTerrain3DLoads = useCallback((layerIds: CartographicLoadId[]) => {
-    setTerrain3DCartographicLoadIds((current) => current.length === layerIds.length
-      && current.every((id, index) => id === layerIds[index]) ? current : layerIds);
+  const handleTrackedTerrain3DLoads = useCallback((loads: CartographicLoadSnapshot[]) => {
+    setTerrain3DCartographicLoads((current) => current.length === loads.length
+      && current.every((load, index) => load.id === loads[index].id
+        && load.status === loads[index].status && load.revision === loads[index].revision) ? current : loads);
   }, []);
   const issueFitKeyRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1191,8 +1193,13 @@ export default function App() {
   const selectedVectorBaseMap: OpenFreeMapId | null = baseMap === "osm" || baseMap === "qgis" || baseMap === "none" ? null : baseMap;
   const selectedVectorStatus = selectedVectorBaseMap ? openFreeMapStatus[selectedVectorBaseMap] : "idle";
   const cartographicLoadingItems = useMemo(() => {
-    const ids = new Set<CartographicLoadId>();
-    const add = (id: CartographicLoadId, condition: boolean) => { if (condition) ids.add(id); };
+    const loadsById = new globalThis.Map<CartographicLoadId, Omit<CartographicLoad, "label">>();
+    const addTracked = (load: CartographicLoadSnapshot, condition: boolean) => {
+      if (condition) loadsById.set(load.id, load);
+    };
+    const addFallback = (id: CartographicLoadId, condition: boolean) => {
+      if (condition && !loadsById.has(id)) loadsById.set(id, { id, status: "active" });
+    };
     const isLayerVisible = (id: CartographicLoadId) => {
       if (id === "base-map") return true;
       if (id === "nasa-observation") return satelliteImageryVisible
@@ -1207,38 +1214,36 @@ export default function App() {
       return false;
     };
     if (viewMode === "2d") {
-      mapCartographicLoadIds.forEach((id) => { if (isLayerVisible(id)) ids.add(id); });
-      add("base-map", baseMap === "osm" && mapStatus.loading);
-      add("base-map", baseMap === "qgis" && qgisStatus === "loading");
-      add("base-map", Boolean(selectedVectorBaseMap && selectedVectorStatus === "loading"));
-      add("nasa-observation", satelliteImageryVisible && effectiveSatelliteImageryStatus === "loading");
-      add("solar-irradiation", solarPreferences.visible && solarWmsStatus === "loading");
-      add("high-resolution-imagery", highResolutionImageryVisible && highResolutionImageryStatus === "loading");
-      add("geographic:contours", contoursVisible && contourStatus === "loading");
+      mapCartographicLoads.forEach((load) => addTracked(load, isLayerVisible(load.id)));
+      addFallback("base-map", baseMap === "osm" && mapStatus.loading);
+      addFallback("base-map", baseMap === "qgis" && qgisStatus === "loading");
+      addFallback("base-map", Boolean(selectedVectorBaseMap && selectedVectorStatus === "loading"));
+      addFallback("nasa-observation", satelliteImageryVisible && effectiveSatelliteImageryStatus === "loading");
+      addFallback("solar-irradiation", solarPreferences.visible && solarWmsStatus === "loading");
+      addFallback("high-resolution-imagery", highResolutionImageryVisible && highResolutionImageryStatus === "loading");
+      addFallback("geographic:contours", contoursVisible && contourStatus === "loading");
       if (explorationTerrainStatus === "loading") {
         (Object.keys(topographicVisibility) as TopographicLayerId[]).forEach((id) => {
-          add(`topography:${id}`, topographicVisibility[id]);
+          addFallback(`topography:${id}`, topographicVisibility[id]);
         });
       }
     } else {
-      terrain3DCartographicLoadIds.forEach((id) => { if (isLayerVisible(id)) ids.add(id); });
-      add("nasa-observation", satelliteImageryVisible && effectiveSatelliteImageryStatus === "loading");
-      add("solar-irradiation", solarPreferences.visible && solarWmsStatus === "loading");
-      add("high-resolution-imagery", highResolutionImageryVisible && highResolutionImageryStatus === "loading");
-      add("geographic:contours", contoursVisible && contourStatus === "loading");
+      terrain3DCartographicLoads.forEach((load) => addTracked(load, isLayerVisible(load.id)));
+      addFallback("nasa-observation", satelliteImageryVisible && effectiveSatelliteImageryStatus === "loading");
+      addFallback("solar-irradiation", solarPreferences.visible && solarWmsStatus === "loading");
+      addFallback("high-resolution-imagery", highResolutionImageryVisible && highResolutionImageryStatus === "loading");
+      addFallback("geographic:contours", contoursVisible && contourStatus === "loading");
     }
-    return [...ids].map((id) => ({ id, label: cartographicLoadLabel(id) }));
+    return [...loadsById.values()].map((load) => ({ ...load, label: cartographicLoadLabel(load.id) }));
   }, [
     baseMap, contourStatus, contoursVisible, effectiveSatelliteImageryStatus,
     explorationTerrainStatus, highResolutionImageryStatus, highResolutionImageryVisible,
-    mapCartographicLoadIds, mapStatus.loading, openFreeMapStatus, qgisStatus,
+    mapCartographicLoads, mapStatus.loading, openFreeMapStatus, qgisStatus,
     selectedVectorBaseMap, selectedVectorStatus, satelliteImageryVisible,
     solarPreferences.visible, solarWmsStatus,
-    terrain3DCartographicLoadIds, topographicVisibility, overlayVisibility, viewMode,
+    terrain3DCartographicLoads, topographicVisibility, overlayVisibility, viewMode,
   ]);
-  const loadingLayerIds = cartographicLoadingItems
-    .map(({ id }) => id)
-    .filter((id): id is CartographicLayerId => id !== "base-map");
+  const loadingLayers = cartographicLoadingItems.filter(({ id }) => id !== "base-map");
 
   const changeViewMode = (nextMode: ViewMode) => {
     if (nextMode === viewMode) return;
@@ -2752,7 +2757,7 @@ export default function App() {
             </div>}
           <CartographicLayerPanel
             mode={viewMode}
-            loadingLayerIds={loadingLayerIds}
+            loadingLayers={loadingLayers}
             baseMap={baseMap}
             openFreeMapStatus={openFreeMapStatus}
             qgisUnavailable={qgisStatus === "error"}

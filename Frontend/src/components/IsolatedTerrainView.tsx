@@ -1737,7 +1737,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
       .map((id) => `geographic:${id}` as CartographicLayerId)),
     ...(showContours && !contourSummary ? [GLOBAL_CONTOUR_LAYER.id] : []),
   ];
-  const isolatedLoadingItems = isolatedLoadingLayerIds.map((id) => ({ id, label: cartographicLoadLabel(id) }));
+  const isolatedLoadingItems = isolatedLoadingLayerIds.map((id) => ({ id, label: cartographicLoadLabel(id), status: "active" as const }));
 
   return (
     <div
@@ -1899,7 +1899,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
 
             <section className="isolated-terrain-map-textures" aria-label="Capas cartográficas del terreno">
               <CartographicLayerPanel mode="isolated" isolated={{
-                loadingLayerIds: isolatedLoadingLayerIds,
+                loadingLayers: isolatedLoadingItems,
                 imageryVisible: textureState.imageryVisible,
                 imageryMode: textureState.imageryMode,
                 imagerySource: imageryAttributionSource,

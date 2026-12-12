@@ -2,7 +2,14 @@
 
 Fecha: 12 de diciembre de 2026
 Rama: `feat/gis-dss-integration`
-Checkpoint inicial: `0820be73c8eab1ad4d98845bd18db4f2cadcbc8e`
+Checkpoint inicial de este refinamiento: `8d44ae1c68b321c0b9477ce499af83085ee24210`
+
+## Refinamiento 1
+
+- Las tarjetas usan un controlador independiente por capa activa visible: esperan 300 ms antes de mostrar el spinner y conservan la señal durante al menos 400 ms. La ventana de finalización agrupa ráfagas breves; los estados ocultos, retirados o de otro visor se limpian inmediatamente. El icono ocupa el espacio reservado del encabezado, por lo que su aparición no desplaza el título ni los controles.
+- Las solicitudes rastreadas pasan a `uncertain` a los 20 s sin respuesta terminal. Se conserva la solicitud pendiente y se reemplaza el spinner animado por un reloj estático con mensaje de demora; no se afirma que la capa haya terminado ni se inventa un error. La primera respuesta posterior válida restablece el seguimiento. Los estados de carga heredados, sin token rastreable, también caducan como inciertos a los 20 s. No hay polling ni solicitudes de comprobación.
+- Los inicios de la misma tesela o imagen se deduplican mientras la petición está activa. Una nueva carga después de un terminal o del watchdog crea una generación distinta; las respuestas terminales consumen la cola de intentos en orden, de modo que una respuesta antigua no finaliza una petición posterior. Error, cancelación, fin correcto, incertidumbre y cleanup tienen estados distintos. Al retirar listeners o destruir un visor se limpian tokens y temporizadores.
+- `DrawingToolbar.tsx` mantiene su cambio local preexistente sin tocarse y queda fuera del commit.
 
 ## Diseño
 
@@ -50,12 +57,14 @@ En `Frontend/`:
 - `npm run build`
 - `git diff --check`
 
-La prueba específica usa un scheduler determinista para cargas cortas, demora, duración mínima, continuidad, concurrencia lógica y umbral prolongado; fuentes simuladas cubren WMS agrupado, fallback individual, deduplicación, error, cancelación, reemplazo de producto, destrucción y watchdog.
+La prueba específica usa un scheduler determinista para cargas rápidas, retraso de 300 ms, visibilidad mínima de 400 ms, continuidad, concurrencia lógica, demora e incertidumbre a 20 s. Fuentes simuladas cubren WMS agrupado, fallback individual, inicios duplicados por identidad, reintentos, respuestas tardías, error, cancelación, reemplazo de producto, limpieza de fuentes compartidas y watchdog.
 
 ## Revisión en navegador y límites
 
-Se revisaron en directo el mapa base Crete Valley GIS y NASA VIIRS en 2D, la respuesta de fechas MODIS Terra con cobertura y fecha efectiva, y el mapa 3D general mientras aparecía la señal propia `Cargando relieve…`; esa carga no produjo un segundo indicador de modelo. Los cambios de estilo 3D y sus cargas rápidas no mostraron un aviso fugaz. La superficie sintética seleccionada tenía el resumen topográfico recuperado, pero `Ver terreno en 3D` estaba deshabilitado; por ello no se pudo abrir el visor aislado sin lanzar un análisis que alteraría datos.
+En la sesión GIS autenticada se abrió el proyecto sintético `Test 2` (vacío), se activó Energía solar SARAH3, se comprobó su representación real y se observó que la carga rápida no dejó un spinner fugaz. Después se restauraron su estado apagado y el tema oscuro originales. Se comprobó la transición 2D–3D–2D y la aparición de la vista general 3D; el cambio no produjo errores visibles. Temas claro y oscuro revisados. Para el viewport móvil se fijaron 507×1097 píxeles físicos debido a `devicePixelRatio=1.3`; la página reportó 390×844 CSS px y `documentElement.scrollWidth=390`, sin desbordamiento horizontal. La vista GIS quedó restaurada en 2D y con el tema y las capas previas.
 
-La sesión CUA no permitió interceptar o ralentizar respuestas del navegador. Las transiciones reales terminaron antes del umbral de 300 ms, por lo que no se pudo observar en directo la aparición del indicador global durante una carga cartográfica lenta; esa presentación se valida con el scheduler determinista. La capacidad de viewport se configuró a 390×844, pero la página siguió exponiendo `window.innerWidth=1375` y `innerHeight=943`; no se considera esa ejecución una validación móvil. Tampoco se validaron en directo OSM/vector tiles, capas solares ERA5/SARAH3, overlays geográficos, MODIS Aqua ni una respuesta de red fallida/lenta. Los eventos lentos, de error, cancelación, fuente reemplazada y cleanup sí tienen cobertura de regresión determinista. No se guardaron capturas fuera del historial visual del navegador.
+Se preparó Playwright 1.64 desde el caché npm, sin añadir dependencias al repositorio, y se interceptaron solicitudes WMS para retrasarlas 1,2 s. El contexto Playwright nuevo no tenía la sesión del navegador del usuario: al abrir GIS recibió 401 y redirigió a la pantalla de login de DSS (`localhost:5173`). La API del navegador compartido permite inspeccionar e interactuar con la página, pero no interceptar rutas; el atajo de DevTools tampoco abrió herramientas. Por eso la demora controlada solo se observó a nivel de solicitudes en la sesión no autenticada, no visualmente dentro de la aplicación autenticada.
 
-El build terminó correctamente; Vite conserva la advertencia existente de chunks mayores de 500 kB. No se modificaron calidad, estilos, fuentes, texturas, rásteres, cálculos, configuraciones de servicios, DSS, datos persistentes ni `DrawingToolbar.tsx`.
+Queda pendiente observar visualmente, con una sesión autenticada y una ruta de red interceptable, los estados de energía solar lenta, capas simultáneas, más de 20 s, cancelación por paneo, ocultación durante carga, error y recuperación, y el icono de incertidumbre. También queda pendiente probar el visor 3D aislado; en esta sesión no se abrió para evitar iniciar un análisis o cambiar datos persistidos. Las transiciones, carreras, estados terminales, watchdog y limpieza sí están cubiertos por las regresiones deterministas. No se archivaron capturas en disco; la herramienta de navegador compartido mostró las capturas durante la revisión, y Playwright guardó únicamente una imagen temporal de la redirección de login en `/tmp/gis-loading-desktop.png`.
+
+Las seis regresiones focalizadas, typecheck, build y `git diff --check` terminaron correctamente. Vite conserva la advertencia de chunks mayores de 500 kB. No se modificaron calidad, estilos, fuentes, texturas, rásteres, cálculos, configuraciones de servicios, DSS ni datos persistentes. `DrawingToolbar.tsx` conserva intacto su cambio local y no se publicará.
