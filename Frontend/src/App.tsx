@@ -714,8 +714,8 @@ export default function App() {
       id,
       geometryType,
       geometryRevision,
-    })), geometryBufferContextKey, drawingTools.selectedElementInfo?.id ?? null);
-  }, [drawingTools.elements, drawingTools.selectedElementInfo?.id, geometryBuffer.syncElements, geometryBufferContextKey]);
+    })), geometryBufferContextKey);
+  }, [drawingTools.elements, geometryBuffer.syncElements, geometryBufferContextKey]);
 
   useEffect(() => {
     if (!panelOpen || panelTab !== "areas" || areaPanelView !== "detail" || viewMode !== "2d") {
@@ -1970,6 +1970,7 @@ export default function App() {
   const openGeometryOperations = (selectedElementIds?: string[]) => {
     geometrySplit.close();
     geometryOperations.clearPreview();
+    geometryBuffer.clearPreview();
     setGeometryOperationInitialSelection(selectedElementIds ?? []);
     setPanelTab("areas");
     setAreaPanelView("list");
@@ -1990,7 +1991,15 @@ export default function App() {
     view.fit(extent, { padding: [72, 72, 72, 72], duration: 260, maxZoom: 17 });
   }, [geometryOperations.inputPreviewLayer, geometryOperations.previewLayer]);
 
-  const openGeometrySplit = () => {
+  const centerGeometryBufferPreview = useCallback(() => {
+    const view = mapRef.current?.getView();
+    const source = geometryBuffer.previewLayer.getSource();
+    const extent = source && !source.isEmpty() ? source.getExtent() : null;
+    if (!view || !extent) return;
+    view.fit(extent, { padding: [72, 72, 72, 72], duration: 260, maxZoom: 17 });
+  }, [geometryBuffer.previewLayer]);
+
+  const openGeometrySplit = (preferredSourceId: string | null) => {
     if (viewMode !== "2d" || dssIssueId || projectLoadBusyRef.current || projectSwitchSavingRef.current
       || projectSwitchRequestRef.current || isolatedTerrainTarget || dssIssueTerrainTarget) return;
     geometryBuffer.clearPreview();
@@ -2001,11 +2010,11 @@ export default function App() {
     setAreaPanelView("list");
     setPanelOpen(true);
     setGeometryOperationsOpen(true);
-    const selectedAreaId = drawingTools.selectedIds.length === 1
-      && drawingTools.elements.some((element) => element.id === drawingTools.selectedIds[0]
+    const selectedAreaId = preferredSourceId
+      && drawingTools.elements.some((element) => element.id === preferredSourceId
         && (element.geometryType === "Polygon" || element.geometryType === "MultiPolygon")
         && element.geoJsonGeometry?.type === element.geometryType)
-      ? drawingTools.selectedIds[0]
+      ? preferredSourceId
       : null;
     geometrySplit.open(selectedAreaId);
   };
@@ -2929,12 +2938,45 @@ export default function App() {
                 onCenterResult={centerGeometryOperationPreview}
                 onConfirm={confirmGeometryOperation}
                 onClearPreview={geometryOperations.clearPreview}
+                bufferState={geometryBuffer.bufferState?.contextKey === geometryBufferContextKey ? geometryBuffer.bufferState : null}
+                bufferContextKey={geometryBufferContextKey}
+                onGenerateBuffer={(source, direction, distanceMeters) => {
+                  const geometry = source.geoJsonPoint ?? source.geoJsonLineString ?? source.geoJsonGeometry;
+                  if (!geometry) return;
+                  void geometryBuffer.generatePreview(
+                    source.id,
+                    source.geometryRevision,
+                    geometry,
+                    direction,
+                    distanceMeters,
+                    geometryBufferContextKey,
+                  );
+                }}
+                onConfirmBuffer={(source, name, direction, distanceMeters) => {
+                  const geometry = source.geoJsonPoint ?? source.geoJsonLineString ?? source.geoJsonGeometry;
+                  if (!geometry) return;
+                  const identity: GeometryBufferIdentity = {
+                    sourceId: source.id,
+                    geometryRevision: source.geometryRevision,
+                    inputGeometryType: geometry.type,
+                    direction,
+                    distanceMeters,
+                    contextKey: geometryBufferContextKey,
+                  };
+                  const generatedSurface = geometryBuffer.getConfirmableSurfaceGeometry(identity);
+                  if (!generatedSurface) return;
+                  const id = drawingTools.addSurfaceGeometryFromGeoJSON(generatedSurface, name);
+                  if (id) geometryBuffer.clearPreview();
+                }}
+                onCenterBufferResult={centerGeometryBufferPreview}
+                onClearBufferPreview={geometryBuffer.clearPreview}
                 onOpenSplit={openGeometrySplit}
                 canOpenSplit={viewMode === "2d" && !dssIssueId && !projectLoadBusy && !projectSwitchSaving
                   && !projectSwitchRequest && !isolatedTerrainTarget && !dssIssueTerrainTarget}
                 onClose={() => {
                   geometryOperations.clearPreview();
                   geometrySplit.close();
+                  geometryBuffer.clearPreview();
                   setGeometryOperationsOpen(false);
                 }}
               />
@@ -2960,14 +3002,6 @@ export default function App() {
               && (surfaceAnalysisCoordinator.state.phase === "running" || surfaceAnalysisCoordinator.state.phase === "stopping"))}
             previewActionsAvailable={viewMode === "2d"}
             elevationProfile={elevationProfiles.profilesById[selectedElement.id]}
-            bufferState={geometryBuffer.bufferState?.sourceId === selectedElement.id
-              && geometryBuffer.bufferState.geometryRevision === selectedElement.geometryRevision
-              && geometryBuffer.bufferState.inputGeometryType === selectedElement.geometryType
-              && geometryBuffer.bufferState.contextKey === geometryBufferContextKey
-              ? geometryBuffer.bufferState
-              : null}
-            bufferGeometry={selectedElement.geoJsonPoint ?? selectedElement.geoJsonLineString ?? selectedElement.geoJsonGeometry}
-            sourceAreaSquareMeters={selectedElement.geometry.kind === "Area" ? selectedElement.geometry.area : undefined}
             batchBusy={terrainAnalysis.batchState?.phase === "running" || terrainAnalysis.batchState?.phase === "stopping"}
             onBackToList={() => {
               geometryBuffer.clearPreview();
@@ -3048,7 +3082,6 @@ export default function App() {
               if (execution) void terrainAnalysis.retryPersistentSave(selectedElement.id, execution, action);
             }}
             onRename={drawingTools.renameElement}
-            onOpenOperations={() => openGeometryOperations([selectedElement.id])}
             onDeleteElement={handleDeleteElement}
             persistenceActions={persistenceActionsFor(selectedElement, true)}
             onGenerateProfile={() => {
@@ -3060,35 +3093,6 @@ export default function App() {
               );
             }}
             onCancelProfile={() => elevationProfiles.cancelProfile(selectedElement.id)}
-            onGenerateBuffer={(direction, distanceMeters) => {
-              const geometry = selectedElement.geoJsonPoint ?? selectedElement.geoJsonLineString ?? selectedElement.geoJsonGeometry;
-              if (!geometry) return;
-              void geometryBuffer.generatePreview(
-                selectedElement.id,
-                selectedElement.geometryRevision,
-                geometry,
-                direction,
-                distanceMeters,
-                geometryBufferContextKey,
-              );
-            }}
-            onConfirmBuffer={(name, direction, distanceMeters) => {
-              const geometry = selectedElement.geoJsonPoint ?? selectedElement.geoJsonLineString ?? selectedElement.geoJsonGeometry;
-              if (!geometry) return;
-              const identity: GeometryBufferIdentity = {
-                sourceId: selectedElement.id,
-                geometryRevision: selectedElement.geometryRevision,
-                inputGeometryType: geometry.type,
-                direction,
-                distanceMeters,
-                contextKey: geometryBufferContextKey,
-              };
-              const generatedSurface = geometryBuffer.getConfirmableSurfaceGeometry(identity);
-              if (!generatedSurface) return;
-              const id = drawingTools.addSurfaceGeometryFromGeoJSON(generatedSurface, name);
-              if (id) geometryBuffer.clearPreview();
-            }}
-            onCancelBuffer={geometryBuffer.clearPreview}
           />)}
           </div>
 

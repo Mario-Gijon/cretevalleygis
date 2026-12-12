@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, GitCompareArrows, LoaderCircle, MapPin, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, CircleDot, GitCompareArrows, LoaderCircle, MapPin, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { GeometryBufferControl } from "@/components/GeometryBufferControl";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
+import type { GeometryBufferState } from "@/hooks/useGeometryBuffer";
 import type { GeometryOperationPreview, GeometryOverlayOperation } from "@/hooks/useGeometryOperations";
+import { geometryBufferIdentityIsCurrent, type BufferDirection } from "@/lib/geometry-buffer-state";
 import { formatArea, formatDistance } from "@/lib/geometry-metrics";
 import { isSurfaceGeometryType, type DrawingGeometryType } from "@/lib/geometry-types";
 import {
@@ -32,7 +35,13 @@ type GeometryOperationsPanelProps = {
   onCenterResult: () => void;
   onConfirm: (operation: GeometryOverlayOperation, areaIds: string[], name: string, toleranceM?: number) => void;
   onClearPreview: () => void;
-  onOpenSplit: () => void;
+  bufferState: GeometryBufferState | null;
+  bufferContextKey: string;
+  onGenerateBuffer: (source: DrawnElement, direction: BufferDirection, distanceMeters: number) => void;
+  onConfirmBuffer: (source: DrawnElement, name: string, direction: BufferDirection, distanceMeters: number) => void;
+  onCenterBufferResult: () => void;
+  onClearBufferPreview: () => void;
+  onOpenSplit: (sourceId: string | null) => void;
   canOpenSplit: boolean;
   onClose: () => void;
 };
@@ -125,11 +134,18 @@ export function GeometryOperationsPanel({
   onCenterResult,
   onConfirm,
   onClearPreview,
+  bufferState,
+  bufferContextKey,
+  onGenerateBuffer,
+  onConfirmBuffer,
+  onCenterBufferResult,
+  onClearBufferPreview,
   onOpenSplit,
   canOpenSplit,
   onClose,
 }: GeometryOperationsPanelProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const modalOpenRef = useRef(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const geometryElements = useMemo(() => areas.filter(elementHasGeoJSON), [areas]);
   const surfaceElements = useMemo(() => geometryElements.filter((element) => isSurfaceGeometryType(element.geometryType)), [geometryElements]);
@@ -144,6 +160,8 @@ export function GeometryOperationsPanel({
   const [mainAreaId, setMainAreaId] = useState("");
   const [exclusionIds, setExclusionIds] = useState<string[]>([]);
   const [operation, setOperation] = useState<GeometryOverlayOperation>(initialOperation);
+  const [bufferMode, setBufferMode] = useState(false);
+  const [bufferSourceId, setBufferSourceId] = useState(() => initialSelectionIds.length === 1 ? initialSelectionIds[0] : "");
   const [toleranceValue, setToleranceValue] = useState("100");
   const [toleranceUnit, setToleranceUnit] = useState<SimplificationToleranceUnit>("m");
   const [name, setName] = useState("Resultado geométrico");
@@ -206,6 +224,19 @@ export function GeometryOperationsPanel({
     )
     : null;
   const hasVertexReduction = Boolean(simplificationMetrics && simplificationMetrics.removedVertices > 0);
+  const bufferSource = geometryElements.find((element) => element.id === bufferSourceId) ?? null;
+  const bufferStateIsCurrent = Boolean(bufferSource && bufferState && geometryBufferIdentityIsCurrent(
+    bufferState,
+    bufferState,
+    {
+      sourceId: bufferSource.id,
+      geometryRevision: bufferSource.geometryRevision,
+      inputGeometryType: bufferSource.geometryType,
+    },
+    bufferContextKey,
+  ));
+  const bufferPreviewReady = bufferStateIsCurrent && bufferState?.status === "preview";
+  const spatialReview = step === 3 || Boolean(bufferMode && bufferPreviewReady);
 
   useEffect(() => {
     const changed = !sameAreaIds(selectedIds, selectionState.selectedIds)
@@ -219,16 +250,40 @@ export function GeometryOperationsPanel({
   }, [availableIds, selectedIds, mainAreaId, exclusionIds, selectionState, onClearPreview]);
 
   const updateOperation = (next: GeometryOverlayOperation) => {
-    if (next === operation) return;
-    if (operation === "difference") {
-      const differenceSelection = differenceAreaIds(selectionState.mainAreaId, selectionState.exclusionIds);
-      if (differenceSelection.length > 0) setSelectedIds(differenceSelection);
-    }
+    const previousSelection = operation === "difference"
+      ? differenceAreaIds(selectionState.mainAreaId, selectionState.exclusionIds)
+      : selectionState.selectedIds;
+    if (operation === "difference" && previousSelection.length > 0) setSelectedIds(previousSelection);
+    setBufferMode(false);
     setMainAreaId("");
     setExclusionIds([]);
     setOperation(next);
     setSelectionNotice(next === "difference" ? "Elige el área principal y marca las áreas que quieres restar." : "");
+    onClearBufferPreview();
     onClearPreview();
+
+    const candidateIds = previousSelection.filter((id) => {
+      const element = geometryElements.find((candidate) => candidate.id === id);
+      return Boolean(element && (next === "convex_hull" || isSurfaceGeometryType(element.geometryType)));
+    });
+    const canPreviewImmediately = ["union", "intersection", "symmetric_difference", "convex_hull"].includes(next)
+      && geometryOperationSelectionIsValid(next, candidateIds);
+    if (canPreviewImmediately) {
+      onGeneratePreview(next, candidateIds);
+      setStep(3);
+    } else {
+      setStep(2);
+    }
+  };
+
+  const chooseBuffer = () => {
+    setBufferMode(true);
+    setStep(2);
+    setBufferSourceId(initialSelectionIds.length === 1 && geometryElements.some((element) => element.id === initialSelectionIds[0])
+      ? initialSelectionIds[0]
+      : "");
+    onClearPreview();
+    onClearBufferPreview();
   };
 
   const toggle = (id: string, difference = false) => {
@@ -266,18 +321,31 @@ export function GeometryOperationsPanel({
       : "No hay elementos seleccionados";
   const selectionNames = activeSelection.map((id) => geometryElements.find((element) => element.id === id)?.name).filter(Boolean).join(", ");
   const stepItems = step === 2
-    ? [{ label: "Operación", value: 1 }, { label: "Áreas", value: 2 }, { label: "Resultado", value: 3 }]
+    ? [{ label: "Operación", value: 1 }, { label: bufferMode ? "Parámetros" : "Áreas", value: 2 }, { label: "Resultado", value: 3 }]
     : [{ label: "Operación", value: 1 }, { label: "Resultado", value: 3 }];
 
   useEffect(() => {
     const dialog = dialogRef.current;
-    if (dialog && !dialog.open) dialog.showModal();
-  }, []);
+    if (!dialog) return;
+    if (spatialReview) {
+      if (dialog.open && modalOpenRef.current) {
+        dialog.close();
+        modalOpenRef.current = false;
+      }
+      if (!dialog.open) dialog.show();
+      return;
+    }
+    if (dialog.open && !modalOpenRef.current) dialog.close();
+    if (!dialog.open) {
+      dialog.showModal();
+      modalOpenRef.current = true;
+    }
+  }, [spatialReview]);
 
   return (
     <dialog
       ref={dialogRef}
-      className={`geometry-operations-dialog${step === 3 ? " is-result-step" : ""}`}
+      className={`geometry-operations-dialog${spatialReview ? " is-spatial-review" : ""}`}
       aria-labelledby="geometry-operations-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
@@ -303,13 +371,23 @@ export function GeometryOperationsPanel({
             <div className="geometry-operations-stage-heading"><div><h4>¿Qué quieres hacer?</h4><p>Elige una operación para ver sus opciones.</p></div></div>
             <div className="geometry-operation-cards" role="radiogroup" aria-label="Operación geométrica">
               {operations.map(([value, label]) => (
-                <button type="button" className={`geometry-operation-card${operation === value ? " is-selected" : ""}`} role="radio" aria-checked={operation === value} key={value} onClick={() => updateOperation(value)}>
+                <button type="button" className={`geometry-operation-card${!bufferMode && operation === value ? " is-selected" : ""}`} role="radio" aria-checked={!bufferMode && operation === value} key={value} onClick={() => updateOperation(value)}>
                   <GeometryOperationIllustration operation={value} />
                   <span className="geometry-operation-card__copy"><strong>{label}</strong><small>{operationDescriptions[value]}</small></span>
                 </button>
               ))}
+              <button type="button" className={`geometry-operation-card${bufferMode ? " is-selected" : ""}`} role="radio" aria-checked={bufferMode} onClick={chooseBuffer}>
+                <span className="geometry-operation-card__illustration" aria-hidden="true"><CircleDot size={30} /></span>
+                <span className="geometry-operation-card__copy"><strong>Zona de influencia</strong><small>Amplía o reduce una geometría con una distancia definida.</small></span>
+              </button>
               {canOpenSplit && surfaceElements.length > 0 && (
-                <button type="button" className="geometry-operation-card geometry-operation-card--split" onClick={onOpenSplit}>
+                <button type="button" className="geometry-operation-card geometry-operation-card--split" onClick={() => {
+                  const preferredSourceId = initialSelectionIds.length === 1
+                    && surfaceElements.some((element) => element.id === initialSelectionIds[0])
+                    ? initialSelectionIds[0]
+                    : null;
+                  onOpenSplit(preferredSourceId);
+                }}>
                   <span className="geometry-operation-card__illustration" aria-hidden="true">
                     <svg viewBox="0 0 64 48" focusable="false"><path className="geometry-operation-illustration__split-area" d="M10 11h44v26H10z" /><path className="geometry-operation-illustration__split-line" d="M17 33 46 14" /></svg>
                   </span>
@@ -342,7 +420,45 @@ export function GeometryOperationsPanel({
           </div>
         )}
 
-        {step === 2 && (
+        {step === 2 && bufferMode && (
+          <div className="geometry-operations-stage geometry-buffer-operation-stage">
+            <div className="geometry-operations-stage-heading">
+              <div><h4>Zona de influencia</h4><p>Elige una geometría y define la distancia.</p></div>
+              <button type="button" className="geometry-operations-change" onClick={() => { onClearBufferPreview(); setStep(1); }}><ArrowLeft size={13} /> Cambiar operación</button>
+            </div>
+            <label className="geometry-operations-area-row" htmlFor="geometry-buffer-source">
+              <span>Geometría</span>
+              <select id="geometry-buffer-source" value={bufferSourceId} onChange={(event) => {
+                setBufferSourceId(event.currentTarget.value);
+                onClearBufferPreview();
+              }}>
+                <option value="">Seleccionar geometría</option>
+                {geometryElements.map((element) => <option key={element.id} value={element.id}>{element.name} · {geometryLabels[element.geometryType]}</option>)}
+              </select>
+            </label>
+            {bufferSource ? (
+              <GeometryBufferControl
+                key={`${bufferSource.id}-${bufferSource.geometryRevision}`}
+                embedded
+                startExpanded
+                sourceName={bufferSource.name}
+                sourceGeometryType={bufferSource.geometryType}
+                sourceAreaSquareMeters={bufferSource.geometryInfo?.kind === "Area" ? bufferSource.geometryInfo.area : undefined}
+                state={bufferStateIsCurrent ? bufferState : null}
+                onGenerate={(direction, distanceMeters) => onGenerateBuffer(bufferSource, direction, distanceMeters)}
+                onConfirm={(name, direction, distanceMeters) => onConfirmBuffer(bufferSource, name, direction, distanceMeters)}
+                onCenterResult={onCenterBufferResult}
+                onCancel={onClearBufferPreview}
+              />
+            ) : <p className="geometry-operations-message" role="status">Selecciona una geometría para continuar.</p>}
+            <div className="geometry-operations-stage-actions">
+              <Button variant="ghost" size="small" onClick={() => { onClearBufferPreview(); setStep(1); }}><ArrowLeft size={14} /> Atrás</Button>
+              <Button variant="ghost" size="small" onClick={onClose}>Cancelar</Button>
+            </div>
+          </div>
+        )}
+
+        {step === 2 && !bufferMode && (
           <div className="geometry-operations-stage">
             <div className="geometry-operations-stage-heading">
               <div><h4>{operationLabels[operation]}</h4><p>{operationDescriptions[operation]}</p></div>

@@ -50,6 +50,13 @@ test("preview identity includes source, revision, direction, distance, and works
   assert.equal(geometryBufferIdentityIsCurrent(baseIdentity, baseIdentity, { ...source, geometryRevision: 4 }, baseIdentity.contextKey), false);
 });
 
+test("the operations view validates a Buffer preview against its Buffer context", () => {
+  const bufferState = { ...baseIdentity, status: "preview" };
+  const operationPreviewContext = `${baseIdentity.contextKey}:split-session-generation`;
+  assert.equal(geometryBufferIdentityIsCurrent(bufferState, bufferState, source, baseIdentity.contextKey), true);
+  assert.equal(geometryBufferIdentityIsCurrent(bufferState, bufferState, source, operationPreviewContext), false);
+});
+
 test("cancelled, late, edited, removed, or context-stale requests cannot publish", () => {
   assert.equal(geometryBufferRequestIsCurrent(5, 5, false, baseIdentity, baseIdentity, source, baseIdentity.contextKey), true);
   assert.equal(geometryBufferRequestIsCurrent(4, 5, false, baseIdentity, baseIdentity, source, baseIdentity.contextKey), false);

@@ -6,6 +6,14 @@
   border-top: 1px solid var(--border);
 }
 
+.geometry-buffer-control--embedded {
+  margin: 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-soft);
+}
+
 .geometry-buffer-control > summary {
   display: flex;
   min-width: 0;

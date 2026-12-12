@@ -2675,6 +2675,30 @@ button {
   max-height: min(72vh, 640px);
   overflow: auto;
 }
+.geometry-split-floating {
+  position: fixed;
+  z-index: 1200;
+  top: 72px;
+  left: clamp(16px, calc(30vw + 12px), 440px);
+  width: min(390px, calc(100vw - 32px));
+  max-height: calc(100dvh - 88px);
+  margin: 0;
+  padding: 14px;
+  border-color: var(--border-strong);
+  background: var(--surface);
+  box-shadow: 0 16px 42px rgb(3 23 43 / 28%);
+}
+.geometry-split-hint {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.geometry-split-budget-details { color: var(--muted); font-size: 10px; }
+.geometry-split-budget-details > summary { cursor: pointer; }
 
 .geometry-split-source-info,
 .geometry-split-budget {
@@ -2701,6 +2725,7 @@ button {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.geometry-split-center-source { width: 28px !important; height: 28px !important; min-height: 28px !important; margin-left: auto; padding: 0 !important; }
 
 .geometry-split-budget {
   flex-wrap: wrap;
@@ -7750,16 +7775,12 @@ dialog.geometry-operations-dialog {
   box-shadow: 0 22px 70px rgb(3 23 43 / 28%);
 }
 dialog.geometry-operations-dialog::backdrop { background: rgb(5 26 44 / 58%); backdrop-filter: blur(2px); }
-dialog.geometry-operations-dialog.is-result-step::backdrop { background: rgb(5 26 44 / 20%); backdrop-filter: none; }
-@media (min-width: 901px) {
-  dialog.geometry-operations-dialog.is-result-step {
-    inset: 14px auto 14px 14px;
-    width: min(420px, calc(100vw - 28px));
-    height: calc(100dvh - 28px);
-    max-height: none;
-    transform: none;
-  }
-  .geometry-operations-dialog.is-result-step .geometry-operations-panel { height: 100%; max-height: 100%; }
+dialog.geometry-operations-dialog.is-spatial-review {
+  inset: 72px auto auto clamp(16px, calc(30vw + 12px), 440px);
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100dvh - 88px);
+  transform: none;
+  border-radius: 14px;
 }
 .geometry-operations-dialog .geometry-operations-panel {
   gap: 0;
@@ -8001,6 +8022,8 @@ dialog.geometry-operations-dialog.is-result-step::backdrop { background: rgb(5 2
 @media (max-width: 720px) {
   dialog.geometry-operations-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); border-radius: 13px; }
   .geometry-operations-dialog .geometry-operations-panel { max-height: calc(100dvh - 16px); padding: 14px; }
+  dialog.geometry-operations-dialog.is-spatial-review { inset: auto 8px 8px; width: auto; max-height: min(62dvh, 520px); }
+  .geometry-split-floating { inset: auto 8px 8px; width: auto; max-height: min(62dvh, 520px); }
   .geometry-operation-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .geometry-operation-card { min-height: 88px; grid-template-columns: 44px minmax(0, 1fr); gap: 6px; padding: 7px; }
   .geometry-operation-card > svg { width: 44px; }

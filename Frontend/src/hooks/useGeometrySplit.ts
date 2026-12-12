@@ -3,6 +3,7 @@ import Feature from "ol/Feature.js";
 import type Geometry from "ol/geom/Geometry.js";
 import LineString from "ol/geom/LineString.js";
 import Draw from "ol/interaction/Draw.js";
+import GeoJSON from "ol/format/GeoJSON.js";
 import type OlMap from "ol/Map.js";
 import { transform } from "ol/proj.js";
 import type { ProjectionLike } from "ol/proj.js";
@@ -49,6 +50,7 @@ const completedCutStyle = [
   new Style({ stroke: new Stroke({ color: "rgba(255,255,255,0.96)", width: 7 }) }),
   new Style({ stroke: new Stroke({ color: "#a30d49", width: 3.5, lineDash: [11, 7], lineCap: "round" }) }),
 ];
+const geoJsonFormat = new GeoJSON();
 const sketchStyle = [
   new Style({ stroke: new Stroke({ color: "rgba(255,255,255,0.96)", width: 8 }) }),
   new Style({ stroke: new Stroke({ color: "#c1165c", width: 4, lineDash: [10, 6], lineCap: "round" }) }),
@@ -520,6 +522,19 @@ export function useGeometrySplit() {
     return true;
   }, [cutSource]);
 
+  const fitSource = useCallback(() => {
+    const map = mapRef.current;
+    const source = selectedSourceRef.current;
+    if (!map || !source) return false;
+    const geometry = geoJsonFormat.readGeometry(source.geometry, {
+      dataProjection: "EPSG:4326",
+      featureProjection: map.getView().getProjection(),
+    });
+    if (!geometry) return false;
+    map.getView().fit(geometry.getExtent(), { padding: [64, 64, 64, 64], maxZoom: 17, duration: 240 });
+    return true;
+  }, []);
+
   const getSnapshot = useCallback((): GeometrySplitSnapshot | null => {
     const selected = selectedSourceRef.current;
     if (!isOpenRef.current || !compatibleRef.current || drawRef.current || !selected) return null;
@@ -776,6 +791,7 @@ export function useGeometrySplit() {
     removeCut,
     clearCuts,
     fitCut,
+    fitSource,
     fitPreviewPiece,
     getSnapshot,
     calculate,

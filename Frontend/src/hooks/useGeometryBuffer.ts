@@ -101,7 +101,7 @@ export function useGeometryBuffer() {
     publish(null);
   }, [previewSource, publish]);
 
-  const syncElements = useCallback((elements: GeometryBufferElementRef[], contextKey: string, selectedSourceId: string | null) => {
+  const syncElements = useCallback((elements: GeometryBufferElementRef[], contextKey: string) => {
     const next = new Map(elements.map((element) => [element.id, {
       geometryType: element.geometryType,
       geometryRevision: element.geometryRevision,
@@ -111,7 +111,7 @@ export function useGeometryBuffer() {
     const currentState = bufferStateRef.current;
     if (!currentState) return;
     const currentSource = next.get(currentState.sourceId);
-    if (currentState.contextKey !== contextKey || currentState.sourceId !== selectedSourceId || !currentSource
+    if (currentState.contextKey !== contextKey || !currentSource
       || currentSource.geometryRevision !== currentState.geometryRevision
       || currentSource.geometryType !== currentState.inputGeometryType) clearPreview();
   }, [clearPreview]);

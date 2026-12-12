@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CircleDot, LoaderCircle, Sparkles, X } from "lucide-react";
+import { CircleDot, LoaderCircle, MapPin, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { InfoTip } from "@/components/CartographicLayerPanel";
 import type { GeometryBufferState } from "@/hooks/useGeometryBuffer";
@@ -16,6 +16,9 @@ type GeometryBufferControlProps = {
   onGenerate: (direction: BufferDirection, distanceMeters: number) => void;
   onConfirm: (name: string, direction: BufferDirection, distanceMeters: number) => void;
   onCancel: () => void;
+  onCenterResult?: () => void;
+  startExpanded?: boolean;
+  embedded?: boolean;
 };
 
 const MAX_DISTANCE_METERS = 50_000;
@@ -27,13 +30,13 @@ function formattedDistance(distanceMeters: number): string {
     : `${percentFormat.format(distanceMeters)} m`;
 }
 
-export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAreaSquareMeters, state, onGenerate, onConfirm, onCancel }: GeometryBufferControlProps) {
+export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAreaSquareMeters, state, onGenerate, onConfirm, onCancel, onCenterResult, startExpanded = false, embedded = false }: GeometryBufferControlProps) {
   const [distanceValue, setDistanceValue] = useState("500");
   const [unit, setUnit] = useState<"m" | "km">("m");
   const [direction, setDirection] = useState<BufferDirection>("outward");
   const [areaName, setAreaName] = useState(() => `Buffer de ${sourceName}`.slice(0, 80));
   const [formMessage, setFormMessage] = useState("");
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(startExpanded);
   const isLoading = state?.status === "loading";
   useEffect(() => {
     if (state) setExpanded(true);
@@ -109,8 +112,8 @@ export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAr
     : null;
 
   return (
-    <details className="geometry-buffer-control" open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
-      <summary><h3><CircleDot size={14} aria-hidden="true" /> Crear zona de influencia</h3></summary>
+    <details className={`geometry-buffer-control${embedded ? " geometry-buffer-control--embedded" : ""}`} open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary><h3><CircleDot size={14} aria-hidden="true" /> Zona de influencia</h3></summary>
       <InfoTip label="Sobre la zona de influencia">Exterior amplía la geometría; interior reduce una superficie. La vista previa se calcula en el servidor y no modifica el elemento original.</InfoTip>
       {allowsInward && (
         <div className="geometry-buffer-direction-row">
@@ -188,21 +191,24 @@ export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAr
       <div className="geometry-buffer-actions">
         {hasPreview ? (
           <>
-            <Button variant="primary" size="small" onClick={() => onConfirm(areaName.trim(), direction, distanceMeters)} disabled={!areaName.trim()}>
+            {onCenterResult && <Button type="button" variant="outline" size="small" onClick={onCenterResult}>
+              <MapPin size={14} aria-hidden="true" /> Centrar resultado
+            </Button>}
+            <Button type="button" variant="primary" size="small" onClick={() => onConfirm(areaName.trim(), direction, distanceMeters)} disabled={!areaName.trim()}>
               <Sparkles size={14} aria-hidden="true" /> Crear área
             </Button>
-            <Button variant="ghost" size="small" onClick={onCancel}>
+            <Button type="button" variant="ghost" size="small" onClick={onCancel}>
               <X size={14} aria-hidden="true" /> Cancelar
             </Button>
           </>
         ) : (
           <>
-            <Button variant="outline" size="small" onClick={generate} disabled={isLoading}>
+            <Button type="button" variant="outline" size="small" onClick={generate} disabled={isLoading}>
               {isLoading ? <LoaderCircle size={14} className="spinner" aria-hidden="true" /> : <CircleDot size={14} aria-hidden="true" />}
               {isLoading ? "Calculando…" : "Generar vista previa"}
             </Button>
             {(isLoading || state?.status === "error") && (
-              <Button variant="ghost" size="small" onClick={onCancel}>
+              <Button type="button" variant="ghost" size="small" onClick={onCancel}>
                 <X size={14} aria-hidden="true" /> Cancelar
               </Button>
             )}

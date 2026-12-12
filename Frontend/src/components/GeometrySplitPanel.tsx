@@ -20,19 +20,21 @@ function elementHasSurfaceGeoJSON(element: DrawnElement): boolean {
 }
 
 export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: GeometrySplitPanelProps) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
+  const lastAutoCalculationKeyRef = useRef<string | null>(null);
   const surfaces = elements.filter(elementHasSurfaceGeoJSON);
   const selected = split.selectedSource;
   const usedVertices = split.budget.vertexCount + (split.isDrawing ? split.drawingVertexCount : 0);
 
   useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog && !dialog.open) dialog.showModal();
-  }, []);
+    if (!split.canCalculate || split.requestStatus !== "idle" || split.cuts.length === 0) return;
+    const cutKey = split.cuts.map((cut) => cut.id).join("|");
+    if (lastAutoCalculationKeyRef.current === cutKey) return;
+    lastAutoCalculationKeyRef.current = cutKey;
+    void split.calculate();
+  }, [split.canCalculate, split.calculate, split.cuts, split.requestStatus]);
 
   return (
-    <dialog ref={dialogRef} className="geometry-operations-dialog" aria-labelledby="geometry-split-title" onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
-    <section className="geometry-operations-panel geometry-split-panel" aria-labelledby="geometry-split-title">
+    <section className="geometry-operations-panel geometry-split-panel geometry-split-floating" role="dialog" aria-modal="false" aria-labelledby="geometry-split-title">
       <div className="geometry-operations-heading">
         <div>
           <h3 id="geometry-split-title"><Scissors size={15} aria-hidden="true" /> Dividir superficie</h3>
@@ -65,6 +67,9 @@ export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: Geom
           <span>{selected.name}</span>
           <span>{selected.geometryType === "Polygon" ? "Polygon" : "MultiPolygon"}</span>
           {selected.areaM2 !== undefined && <span>{formatArea(selected.areaM2)}</span>}
+          <Button type="button" variant="ghost" size="icon" className="geometry-split-center-source" aria-label={`Centrar superficie ${selected.name}`} title="Centrar superficie en el mapa" onClick={split.fitSource}>
+            <LocateFixed size={14} aria-hidden="true" />
+          </Button>
         </div>
       )}
 
@@ -82,7 +87,6 @@ export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: Geom
           size="small"
           disabled={!split.canStartDrawing}
           onClick={split.startDrawing}
-          title="Dibuja una línea abierta, quebrada o cerrada; no se recorta al contorno."
         >
           <Scissors size={14} aria-hidden="true" /> Dibujar línea de corte
         </Button>
@@ -99,6 +103,8 @@ export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: Geom
           </Button>
         </div>
       )}
+
+      {split.isDrawing && <p className="geometry-split-hint">Dibuja una línea que atraviese el área. Haz clic para añadir puntos y termina al otro lado.</p>}
 
       {!split.isDrawing && !split.isCalculating && (
         <Button
@@ -117,10 +123,13 @@ export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: Geom
         </Button>
       )}
 
-      <div className="geometry-split-budget" aria-label="Presupuesto de cortes">
-        <span>Cortes <strong>{split.budget.cutCount} / 20</strong></span>
-        <span>Vértices <strong>{usedVertices.toLocaleString("es-ES")} / 10.000</strong></span>
-      </div>
+      <details className="geometry-split-budget-details">
+        <summary>Límites de dibujo</summary>
+        <div className="geometry-split-budget" aria-label="Presupuesto de cortes">
+          <span>Cortes <strong>{split.budget.cutCount} / 20</strong></span>
+          <span>Vértices <strong>{usedVertices.toLocaleString("es-ES")} / 10.000</strong></span>
+        </div>
+      </details>
 
       {!split.isDrawing && split.budget.remainingCuts === 0 && (
         <p className="geometry-operations-message" role="status">Elimina un corte para dibujar otro.</p>
@@ -182,7 +191,6 @@ export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: Geom
             <span>Superficie resultante <strong>{formatArea(split.result.totalAreaM2)}</strong></span>
             {selected?.areaM2 !== undefined && <span>Superficie original <strong>{formatArea(selected.areaM2)}</strong></span>}
             <span>Cortes <strong>{split.cuts.length}</strong></span>
-            <span>CRS <strong>{split.result.processingCrs}</strong></span>
           </div>
           {split.result.warnings.length > 0 && (
             <ul className="geometry-split-warnings">
@@ -253,6 +261,5 @@ export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: Geom
             : "Selecciona una superficie y completa al menos un corte."}
       </p>
     </section>
-    </dialog>
   );
 }

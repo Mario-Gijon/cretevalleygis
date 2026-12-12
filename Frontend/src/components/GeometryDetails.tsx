@@ -1,11 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { Activity, ArrowLeft, Box, Ellipsis, GitCompareArrows, LoaderCircle, Trash2, X } from "lucide-react";
+import { Activity, ArrowLeft, Box, Ellipsis, LoaderCircle, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { SelectedElementInfo } from "@/hooks/useDrawingTools";
 import type { ElevationProfileState } from "@/hooks/useElevationProfiles";
-import type { BufferInputGeometry, GeometryBufferState } from "@/hooks/useGeometryBuffer";
-import { GeometryBufferControl } from "@/components/GeometryBufferControl";
-import type { BufferDirection } from "@/lib/geometry-buffer-state";
 import { TerrainAnalysisPanel } from "@/components/TerrainAnalysisPanel";
 import { SolarAnalysisPanel } from "@/components/SolarAnalysisPanel";
 import { SurfaceAnalysisAction } from "@/components/SurfaceAnalysisAction";
@@ -47,9 +44,6 @@ type GeometryDetailsProps = {
   surfaceAnalysisState?: SurfaceAnalysisProgress | null;
   surfaceAnalysisBusy?: boolean;
   elevationProfile?: ElevationProfileState;
-  bufferState?: GeometryBufferState | null;
-  bufferGeometry?: BufferInputGeometry;
-  sourceAreaSquareMeters?: number;
   previewActionsAvailable?: boolean;
   onBackToList: () => void;
   onAnalyzeArea: () => void;
@@ -62,17 +56,13 @@ type GeometryDetailsProps = {
   onRetryAnalysisPersistence?: (action: "retry" | "check") => void;
   onViewTerrainModel: (trigger: HTMLButtonElement) => void;
   onRename: (id: string, name: string) => void;
-  onOpenOperations: () => void;
   onDeleteElement: (id: string) => void;
   onGenerateProfile: () => void;
   onCancelProfile: () => void;
-  onGenerateBuffer: (direction: BufferDirection, distanceMeters: number) => void;
-  onConfirmBuffer: (name: string, direction: BufferDirection, distanceMeters: number) => void;
-  onCancelBuffer: () => void;
   persistenceActions?: ReactNode;
 };
 
-export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, solarCatalog, solarIdentity, solarGeometryChangesPending = false, solarGeometry, solarAnalysis, solarPersistence, solarPersistenceEligible, solarPersistenceReason, isSolarIdentityCurrent, solarEditable = true, batchBusy = false, surfaceAnalysisState = null, surfaceAnalysisBusy = false, elevationProfile, bufferState, bufferGeometry, sourceAreaSquareMeters, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onAnalyzeSurface, onRecalculateSurface, onRetryFailedSurfaceAnalysis, onCancelSurfaceAnalysis, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onOpenOperations, onDeleteElement, onGenerateProfile, onCancelProfile, onGenerateBuffer, onConfirmBuffer, onCancelBuffer, persistenceActions }: GeometryDetailsProps) {
+export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, solarCatalog, solarIdentity, solarGeometryChangesPending = false, solarGeometry, solarAnalysis, solarPersistence, solarPersistenceEligible, solarPersistenceReason, isSolarIdentityCurrent, solarEditable = true, batchBusy = false, surfaceAnalysisState = null, surfaceAnalysisBusy = false, elevationProfile, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onAnalyzeSurface, onRecalculateSurface, onRetryFailedSurfaceAnalysis, onCancelSurfaceAnalysis, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onDeleteElement, onGenerateProfile, onCancelProfile, persistenceActions }: GeometryDetailsProps) {
   const [name, setName] = useState(element?.name ?? "");
   const [activeTab, setActiveTab] = useState<SurfaceTab>("summary");
   const [focusSolarProductId, setFocusSolarProductId] = useState<string | null>(null);
@@ -231,22 +221,8 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
               disabled={!currentAnalysis || modelUnavailable}
               onClick={(event) => onViewTerrainModel(event.currentTarget)}
             ><Box size={15} aria-hidden="true" /> Terreno 3D</Button>
-            <Button variant="outline" size="small" className="surface-detail-toolbar-button" title={!previewActionsAvailable ? "Vuelve a 2D para previsualizar operaciones geométricas." : undefined} disabled={!previewActionsAvailable} onClick={onOpenOperations}>
-              <GitCompareArrows size={15} aria-hidden="true" /> Operaciones
-            </Button>
           </div>
           {currentAnalysis && modelUnavailable && <p className="surface-detail-model-message" role="status">{visibleAnalysis?.persistence?.modelUnavailableReason ?? (visibleAnalysis?.mode === "persistent" ? "El modelo 3D no está disponible para este resultado persistido." : "")}</p>}
-          {previewActionsAvailable && bufferGeometry && <GeometryBufferControl
-            key={`${element.id}-${element.geometryRevision}`}
-            sourceName={element.name}
-            sourceGeometryType={element.geometryType}
-            sourceAreaSquareMeters={sourceAreaSquareMeters}
-            state={bufferState}
-            onGenerate={onGenerateBuffer}
-            onConfirm={onConfirmBuffer}
-            onCancel={onCancelBuffer}
-          />}
-          {!previewActionsAvailable && bufferGeometry && <p className="geometry-preview-availability">Vuelve a 2D para previsualizar operaciones geométricas.</p>}
           <div
             className="surface-detail-tabs"
             role="tablist"
@@ -349,19 +325,9 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
               <div><dt>Vértices</dt><dd>{value.vertices.toLocaleString("es-ES")}</dd></div>
             </>}
           </dl>
-          {!previewActionsAvailable && (bufferGeometry || value.kind === "LineString" && element.geoJsonLineString) && (
-            <p className="geometry-preview-availability">Vuelve a 2D para previsualizar buffers y perfiles.</p>
+          {!previewActionsAvailable && value.kind === "LineString" && element.geoJsonLineString && (
+            <p className="geometry-preview-availability">Vuelve a 2D para generar perfiles de elevación.</p>
           )}
-          {previewActionsAvailable && bufferGeometry && <GeometryBufferControl
-            key={`${element.id}-${element.geometryRevision}`}
-            sourceName={element.name}
-            sourceGeometryType={element.geometryType}
-            sourceAreaSquareMeters={sourceAreaSquareMeters}
-            state={bufferState}
-            onGenerate={onGenerateBuffer}
-            onConfirm={onConfirmBuffer}
-            onCancel={onCancelBuffer}
-          />}
           {previewActionsAvailable && value.kind === "LineString" && element.geoJsonLineString && (
             <section className="geometry-profile-action" aria-label="Perfil de elevación">
               <Button variant="outline" size="small" onClick={onGenerateProfile} disabled={elevationProfile?.status === "loading"}>
