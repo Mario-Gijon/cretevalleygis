@@ -7827,6 +7827,8 @@ button {
   font-size: 11px;
   line-height: 1.5;
 }
+.objective-comparison-methodology > div strong { display: block; margin-bottom: 4px; font-size: 11px; }
+.objective-comparison-methodology > div p { margin: 0; }
 .objective-comparison-config__active { grid-column: 2 / -1; grid-row: 1; padding-right: 22px; }
 .objective-comparison-config__active > span:last-child { color: var(--muted); font-size: 10px; }
 .objective-comparison-statusbar { min-height: 32px; }

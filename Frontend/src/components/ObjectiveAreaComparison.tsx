@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, BookOpenCheck, Check, Cloud, Database, Download, FilePlus2, Info, LoaderCircle, Play, RefreshCw, Save, Square, X } from "lucide-react";
+import { AlertCircle, ArrowDown, ArrowUp, ArrowUpRight, BookOpenCheck, Check, Cloud, Database, Download, Info, LoaderCircle, Play, RefreshCw, Save, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatTerrainAnalysisWarning } from "@/components/TerrainAnalysisPanel";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
@@ -105,6 +105,9 @@ function collectQualityNotes(
       ...statistics.slope.warnings,
       ...statistics.aspect.warnings,
     ]) {
+      // This describes the established zonal sampling method; retain it in provenance,
+      // but do not classify it as a data incident.
+      if (isPixelCenterMethodologyWarning(warning)) continue;
       // Coverage is rendered once per variable below, including its measured percent.
       // Suppress the backend's equivalent English warnings here to avoid duplicates.
       if (/valid (?:elevation|slope|aspect) coverage of the polygon area/i.test(warning)) continue;
@@ -146,6 +149,11 @@ function analysisStageLabel(stage: string | undefined): string {
 
 function sameValues(left: string[], right: string[]): boolean {
   return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function isPixelCenterMethodologyWarning(warning: string): boolean {
+  return /pixel inclusion uses pixel centers/i.test(warning)
+    || /selección de píxeles por su centro/i.test(warning);
 }
 
 function ComparisonCell({ cell }: { cell: ReturnType<typeof buildObjectiveCriterionCell> }) {
@@ -388,12 +396,12 @@ export function ObjectiveAreaComparison({
     ? (saved ? !savedMatchesSelection : selectionTouched) || (preview !== null && preview.content_fingerprint !== saved?.content_fingerprint)
     : selectionTouched;
   const persistedDirty = locallyDirty || (preview !== null && preview.content_fingerprint !== saved?.content_fingerprint);
-  const matrixCellCount = selectedAreaIds.length * selectedCriterionIds.length;
+  const matrixCellCount = selectedAreas.length * selectedCriterionIds.length;
   const matrixExceedsTechnicalLimit = matrixCellCount > OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS;
   const canPublish = Boolean(mode === "persistent" && projectId && saved && savedMatchesSelection
-    && persistentSelectionReady && savedFreshnessCheck === "confirmed" && !persistedDirty && !remoteConflict
+    && dssImportMode && persistentSelectionReady && savedFreshnessCheck === "confirmed" && !persistedDirty && !remoteConflict
     && actionState === "idle" && !publicationBusy && !matrixExceedsTechnicalLimit);
-  const canSaveComparison = Boolean(projectId && catalog && persistentSelectionReady
+  const canSaveComparison = Boolean(dssImportMode && projectId && catalog && persistentSelectionReady
     && selectedAreas.length > 0 && selectedAreas.length === selectedAreaIds.length
     && selectedCriterionIds.length > 0 && unknownSelectedCriteria.length === 0
     && !matrixExceedsTechnicalLimit && !batchActive && !analysisOptionsLoading && actionState === "idle"
@@ -453,6 +461,11 @@ export function ObjectiveAreaComparison({
   }, [open, dssImportMode]);
 
   useEffect(() => {
+    if (!dssImportMode) {
+      setCatalogLoading(false);
+      setCatalogError(null);
+      return;
+    }
     const controller = new AbortController();
     catalogControllerRef.current?.abort();
     catalogControllerRef.current = controller;
@@ -467,7 +480,7 @@ export function ObjectiveAreaComparison({
       if (!controller.signal.aborted) setCatalogLoading(false);
     });
     return () => controller.abort();
-  }, []);
+  }, [dssImportMode]);
 
   useEffect(() => {
     if (currentProjectRef.current !== projectId) {
@@ -481,7 +494,7 @@ export function ObjectiveAreaComparison({
       setSavedComparison(null);
       setPreviewComparison(null);
       setPreviewSelectionKey(null);
-      setSavedState(projectId ? "loading" : "none");
+      setSavedState(dssImportMode && projectId ? "loading" : "none");
       setSavedError(null);
       setSavedFreshnessCheck("unknown");
       setPublications([]);
@@ -499,10 +512,26 @@ export function ObjectiveAreaComparison({
       setAction("idle");
       selectionTouchedRef.current = false;
       setSelectionTouched(false);
-      setMode("temporary");
+      setMode(dssImportMode ? "persistent" : "temporary");
     }
-    if (!projectId) {
+    if (!dssImportMode || !projectId) {
+      savedControllerRef.current?.abort();
+      setSavedComparison(null);
       setSavedState("none");
+      setSavedError(null);
+      setSavedFreshnessCheck("unknown");
+      setPreviewComparison(null);
+      setPreviewSelectionKey(null);
+      setRemoteConflict(null);
+      setActionError(null);
+      setActionMessage(null);
+      setShowPublications(false);
+      setSelectedPublication(null);
+      setPublicationError(null);
+      setPublicationMessage(null);
+      selectionTouchedRef.current = false;
+      setSelectionTouched(false);
+      setMode("temporary");
       return;
     }
     const controller = new AbortController();
@@ -530,13 +559,20 @@ export function ObjectiveAreaComparison({
       setSavedFreshnessCheck("unknown");
     });
     return () => controller.abort();
-  }, [catalog, onSelectedAreaIdsChange, onSelectedCriterionIdsChange, projectId, setAction, setPreviewComparison, setSavedComparison]);
+  }, [catalog, dssImportMode, onSelectedAreaIdsChange, onSelectedCriterionIdsChange, projectId, setAction, setPreviewComparison, setSavedComparison]);
 
   useEffect(() => {
-    if (!saved || selectionTouchedRef.current) return;
+    if (dssImportMode) return;
+    const availableIds = new Set(areas.map((area) => area.id));
+    const currentIds = selectedAreaIds.filter((id) => availableIds.has(id));
+    if (!sameValues(currentIds, selectedAreaIds)) onSelectedAreaIdsChange(currentIds);
+  }, [areas, dssImportMode, onSelectedAreaIdsChange, selectedAreaIds]);
+
+  useEffect(() => {
+    if (!dssImportMode || !saved || selectionTouchedRef.current) return;
     const mapped = saved.selection.alternatives.map((item) => areas.find((area) => areaPersistence[area.id]?.geometryId === item.geometry_id)?.id ?? item.geometry_id);
     if (!sameValues(mapped, selectedAreaIds)) onSelectedAreaIdsChange(mapped);
-  }, [areas, areaPersistence, onSelectedAreaIdsChange, saved, selectedAreaIds]);
+  }, [areas, areaPersistence, dssImportMode, onSelectedAreaIdsChange, saved, selectedAreaIds]);
 
   const savedGeometryValidityKey = saved ? JSON.stringify(saved.selection.alternatives.map((item) => {
     const area = areas.find((candidate) => areaPersistence[candidate.id]?.geometryId === item.geometry_id);
@@ -544,7 +580,7 @@ export function ObjectiveAreaComparison({
     return [item.geometry_id, item.geometry_revision, binding?.geometryRevision ?? null, Boolean(area)];
   })) : "";
   useEffect(() => {
-    if (!projectId || !saved || !savedGeometryValidityKey) return;
+    if (!dssImportMode || !projectId || !saved || !savedGeometryValidityKey) return;
     const controller = new AbortController();
     const expectedVersion = saved.version;
     const expectedFingerprint = saved.content_fingerprint;
@@ -566,10 +602,10 @@ export function ObjectiveAreaComparison({
       if (!controller.signal.aborted && currentProjectRef.current === projectId) setSavedFreshnessCheck("unknown");
     });
     return () => controller.abort();
-  }, [areas, areaPersistence, catalog, projectId, saved?.content_fingerprint, saved?.version, savedGeometryValidityKey, setSavedComparison]);
+  }, [areas, areaPersistence, catalog, dssImportMode, projectId, saved?.content_fingerprint, saved?.version, savedGeometryValidityKey, setSavedComparison]);
 
   useEffect(() => {
-    if (!open || !projectId || !showPublications) return;
+    if (!dssImportMode || !open || !projectId || !showPublications) return;
     const controller = new AbortController();
     publicationListControllerRef.current?.abort();
     publicationListControllerRef.current = controller;
@@ -586,11 +622,11 @@ export function ObjectiveAreaComparison({
       setPublicationsError(error instanceof Error ? error.message : "No se pudieron consultar las publicaciones.");
     });
     return () => controller.abort();
-  }, [open, projectId, publicationRefreshVersion, showPublications]);
+  }, [dssImportMode, open, projectId, publicationRefreshVersion, showPublications]);
 
   const analysisRequestKey = JSON.stringify({ projectId, open, mode, selectedGeometryKey, analysisRefreshVersion });
   useEffect(() => {
-    if (!open || !projectId || selectedAreas.length === 0) {
+    if (!dssImportMode || !open || !projectId || selectedAreas.length === 0) {
       setAnalysisOptions({});
       setAnalysisOptionsLoading(false);
       return;
@@ -640,7 +676,7 @@ export function ObjectiveAreaComparison({
       }
     });
     return () => { current = false; controller.abort(); };
-  }, [analysisRequestKey, areaPersistence, open, projectId, selectedAreas]);
+  }, [analysisRequestKey, areaPersistence, dssImportMode, open, projectId, selectedAreas]);
 
   useEffect(() => {
     const previous = previousBatchPhaseRef.current;
@@ -651,12 +687,12 @@ export function ObjectiveAreaComparison({
   }, [batchState?.phase]);
 
   useEffect(() => {
-    onUnsavedChange(persistedDirty || (mode === "temporary" && selectionTouched));
-  }, [mode, onUnsavedChange, persistedDirty, selectionTouched]);
+    onUnsavedChange(dssImportMode && (persistedDirty || (mode === "temporary" && selectionTouched)));
+  }, [dssImportMode, mode, onUnsavedChange, persistedDirty, selectionTouched]);
 
   useEffect(() => {
-    onBusyChange(actionState === "saving" || actionState === "loading-preview");
-  }, [actionState, onBusyChange]);
+    onBusyChange(dssImportMode && (actionState === "saving" || actionState === "loading-preview"));
+  }, [actionState, dssImportMode, onBusyChange]);
 
   const toggleArea = (id: string) => {
     if (batchActive) return;
@@ -703,7 +739,7 @@ export function ObjectiveAreaComparison({
     : OBJECTIVE_CRITERIA.map((criterion) => criterion.id);
 
   const currentRequest = useCallback((): ObjectiveComparisonRequest | null => {
-    if (!projectId || !catalog || !persistentSelectionReady || selectedAreas.length !== selectedAreaIds.length
+    if (!dssImportMode || !projectId || !catalog || !persistentSelectionReady || selectedAreas.length !== selectedAreaIds.length
       || selectedCriterionIds.length === 0 || unknownSelectedCriteria.length > 0) return null;
     const alternatives: ObjectiveComparisonRequest["alternatives"] = [];
     for (const area of selectedAreas) {
@@ -714,9 +750,10 @@ export function ObjectiveAreaComparison({
       else alternatives.push({ geometry_id: binding.geometryId, geometry_revision: binding.geometryRevision, analysis_selection: "none" });
     }
     return { alternatives, criteria: persistentCriteriaToSubmit };
-  }, [analysisSelections, areaPersistence, catalog, persistentCriteriaToSubmit, persistentSelectionReady, projectId, selectedAreaIds.length, selectedAreas, selectedCriterionIds.length, unknownSelectedCriteria.length]);
+  }, [analysisSelections, areaPersistence, catalog, dssImportMode, persistentCriteriaToSubmit, persistentSelectionReady, projectId, selectedAreaIds.length, selectedAreas, selectedCriterionIds.length, unknownSelectedCriteria.length]);
 
   const previewServerMatrix = useCallback(async () => {
+    if (!dssImportMode) return false;
     const input = currentRequest();
     if (!input || !catalog || !projectId) {
       setActionError(unknownSelectedCriteria.length ? "Quita de la selección los criterios antiguos que ya no están disponibles." : "Guarda las áreas seleccionadas y espera a que sus revisiones persistentes estén confirmadas antes de previsualizar.");
@@ -749,7 +786,7 @@ export function ObjectiveAreaComparison({
     } finally {
       if (requestId === requestGenerationRef.current) setAction("idle");
     }
-  }, [activeSelectionKey, catalog, currentRequest, projectId, setAction, setPreviewComparison, unknownSelectedCriteria.length]);
+  }, [activeSelectionKey, catalog, currentRequest, dssImportMode, projectId, setAction, setPreviewComparison, unknownSelectedCriteria.length]);
 
   const restoreFromSaved = useCallback((comparison: SavedObjectiveComparison) => {
     setMode("persistent");
@@ -768,7 +805,7 @@ export function ObjectiveAreaComparison({
   }, [onSelectedAreaIdsChange, onSelectedCriterionIdsChange, setPreviewComparison, setSavedComparison]);
 
   const refreshSavedComparison = useCallback(async () => {
-    if (!projectId) return null;
+    if (!dssImportMode || !projectId) return null;
     const controller = new AbortController();
     actionControllerRef.current?.abort();
     actionControllerRef.current = controller;
@@ -800,9 +837,10 @@ export function ObjectiveAreaComparison({
     } finally {
       if (requestId === requestGenerationRef.current) setAction("idle");
     }
-  }, [catalog, projectId, setAction, setSavedComparison]);
+  }, [catalog, dssImportMode, projectId, setAction, setSavedComparison]);
 
   const saveServerMatrix = useCallback(async (): Promise<boolean> => {
+    if (!dssImportMode) return false;
     const input = currentRequest();
     const currentSaved = savedRef.current;
     if (!projectId || !catalog || !input || !persistentSelectionReady) {
@@ -890,12 +928,12 @@ export function ObjectiveAreaComparison({
     } finally {
       if (requestId === requestGenerationRef.current) setAction("idle");
     }
-  }, [activeSelectionKey, catalog, currentRequest, persistentSelectionReady, previewSelectionKey, projectId, refreshSavedComparison, selectedGeometrySnapshotPending, setAction, setPreviewComparison, setSavedComparison]);
+  }, [activeSelectionKey, catalog, currentRequest, dssImportMode, persistentSelectionReady, previewSelectionKey, projectId, refreshSavedComparison, selectedGeometrySnapshotPending, setAction, setPreviewComparison, setSavedComparison]);
 
   useEffect(() => {
-    onRegisterSaveHandler(saveServerMatrix);
+    onRegisterSaveHandler(dssImportMode ? saveServerMatrix : null);
     return () => onRegisterSaveHandler(null);
-  }, [onRegisterSaveHandler, saveServerMatrix]);
+  }, [dssImportMode, onRegisterSaveHandler, saveServerMatrix]);
 
   const loadRemoteVersion = () => {
     if (!remoteConflict) return;
@@ -921,7 +959,7 @@ export function ObjectiveAreaComparison({
   };
 
   const publishSavedComparison = async (): Promise<ObjectiveComparisonPublication | null> => {
-    if (!canPublish || !projectId || !saved) {
+    if (!dssImportMode || !canPublish || !projectId || !saved) {
       setPublicationError("Guarda y confirma la comparación actual antes de publicarla.");
       return null;
     }
@@ -999,7 +1037,7 @@ export function ObjectiveAreaComparison({
   const serverQualityNotes = [...new Set((orderedServerMatrix?.alternatives ?? []).flatMap((alternative) => {
     const areaName = areas.find((area) => areaPersistence[area.id]?.geometryId === alternative.geometry_id)?.name ?? alternative.name;
     return alternative.cells.flatMap((cell) => Array.isArray(cell.provenance.warnings)
-      ? cell.provenance.warnings.filter((warning): warning is string => typeof warning === "string").map((warning) => `${areaName}: ${warning}`)
+      ? cell.provenance.warnings.filter((warning): warning is string => typeof warning === "string" && !isPixelCenterMethodologyWarning(warning)).map((warning) => `${areaName}: ${warning}`)
       : []);
   }))];
   const serverMatrixIsCurrent = displayedServerKind === "preview" ? previewMatchesSelection
@@ -1059,13 +1097,14 @@ export function ObjectiveAreaComparison({
           <div>
             <p className="eyebrow">ÁREAS</p>
             <h2 id="objective-comparison-title">Comparación de áreas</h2>
-            <p>{selectedAreaIds.length} {selectedAreaIds.length === 1 ? "área" : "áreas"} · {selectedCriterionIds.length} {selectedCriterionIds.length === 1 ? "criterio" : "criterios"}</p>
+            <p>{selectedAreas.length} {selectedAreas.length === 1 ? "área" : "áreas"} · {selectedCriterionIds.length} {selectedCriterionIds.length === 1 ? "criterio" : "criterios"}</p>
           </div>
           <div className="objective-comparison-header__actions">
             <details className="objective-comparison-methodology">
-              <summary aria-label="Información sobre la metodología" title="Información sobre la metodología"><Info size={15} aria-hidden="true" /></summary>
+              <summary aria-label="¿Cómo se calculan los resultados?" title="¿Cómo se calculan los resultados?"><Info size={15} aria-hidden="true" /></summary>
               <div role="note">
-                Los porcentajes de pendiente y orientación usan la superficie válida analizada. Cero es un valor; «sin datos» indica ausencia de datos. Los valores se muestran con formato de lectura, conservando su precisión. La matriz compara datos geográficos: las preferencias y el ranking se definen en el DSS.
+                <strong>¿Cómo se calculan los resultados?</strong>
+                <p>Los datos del terreno se representan mediante pequeñas celdas que contienen información geográfica. Para analizar un área, se utilizan las celdas cuyo centro está dentro de sus límites. Esto puede producir pequeñas diferencias en los bordes, especialmente en superficies pequeñas.</p>
               </div>
             </details>
             <Button ref={closeButtonRef} variant="ghost" size="icon" aria-label="Cerrar comparación" onClick={onClose}>
@@ -1091,7 +1130,7 @@ export function ObjectiveAreaComparison({
                   <h3 id="comparison-areas-title">Áreas incluidas</h3>
                 <p>El orden define las columnas.</p>
                 </div>
-                <span>{selectedAreaIds.length} áreas</span>
+                <span>{selectedAreas.length} áreas</span>
               </div>
               <ul className="comparison-area-list">
                 {areas.map((area) => {
@@ -1126,7 +1165,7 @@ export function ObjectiveAreaComparison({
                           </button>
                         )}
                       </div>
-                      {projectId && (
+                      {dssImportMode && projectId && (
                         <div className="comparison-persistent-area">
                           {!binding ? <span>Guarda esta geometría antes de guardar una comparación.</span>
                             : binding.geometryChangesPending || !binding.eligible
@@ -1159,7 +1198,7 @@ export function ObjectiveAreaComparison({
                     </li>
                   );
                 })}
-                {mode === "persistent" && saved && saved.selection.alternatives.filter((item) => !areas.some((area) => areaPersistence[area.id]?.geometryId === item.geometry_id)).map((item) => (
+                {dssImportMode && mode === "persistent" && saved && saved.selection.alternatives.filter((item) => !areas.some((area) => areaPersistence[area.id]?.geometryId === item.geometry_id)).map((item) => (
                   <li className="comparison-area-option comparison-area-option--historical" key={`missing:${item.geometry_id}`}>
                     <span><strong>{saved.alternatives.find((alternative) => alternative.geometry_id === item.geometry_id)?.name ?? "Área eliminada"}</strong><small>Ya no existe en el proyecto · la fila guardada se conserva como histórico.</small></span>
                     <button type="button" className="comparison-area-remove-historical" disabled={actionState === "saving"}
@@ -1167,7 +1206,7 @@ export function ObjectiveAreaComparison({
                   </li>
                 ))}
               </ul>
-              {analysisOptionsError && <p className="comparison-inline-error" role="status">{analysisOptionsError}</p>}
+              {dssImportMode && analysisOptionsError && <p className="comparison-inline-error" role="status">{analysisOptionsError}</p>}
             </section>
 
             <section className="comparison-control-section comparison-criteria-section" aria-labelledby="comparison-criteria-title">
@@ -1257,7 +1296,7 @@ export function ObjectiveAreaComparison({
                   onClick={() => onCalculate(selectedAreas, selectedCriterionIds, true)}>
                   <Play size={13} aria-hidden="true" /> {calculationButtonLabel}
                 </Button>}
-                {!batchActive && projectId && <Button variant={needsTerrainAnalysis && terrainWorkCount > 0 ? "outline" : "primary"} size="small"
+                {!batchActive && dssImportMode && projectId && <Button variant={needsTerrainAnalysis && terrainWorkCount > 0 ? "outline" : "primary"} size="small"
                   disabled={!canSaveComparison} title={selectedGeometrySnapshotPending ? "Guarda primero las geometrías seleccionadas" : !catalog ? "El catálogo de criterios no está disponible" : undefined}
                   onClick={() => { void saveServerMatrix(); }}>
                   {actionState === "loading-preview" ? <LoaderCircle size={13} className="spinner" aria-hidden="true" /> : actionState === "saving" ? <LoaderCircle size={13} className="spinner" aria-hidden="true" /> : <Save size={13} aria-hidden="true" />}
@@ -1266,35 +1305,35 @@ export function ObjectiveAreaComparison({
                 {dssImportMode && <Button variant="outline" size="small" disabled={publicationBusy || (!selectedPublication && !canPublish)} title={selectedPublication ? "Importar la publicación inmutable seleccionada" : canPublish ? "Publicar una instantánea inmutable e importarla en el DSS" : "Guarda y confirma la comparación actual antes de importarla"} onClick={() => { void importToDss(); }}>
                   {publicationBusy ? <LoaderCircle size={13} className="spinner" aria-hidden="true" /> : <Download size={13} aria-hidden="true" />} Importar al DSS
                 </Button>}
-                {projectId && <Button variant="ghost" size="small" onClick={() => { setShowPublications((current) => !current); setPublicationRefreshVersion((value) => value + 1); }}>
-                  <BookOpenCheck size={13} aria-hidden="true" /> {showPublications ? "Ocultar historial" : "Historial"}
+                {dssImportMode && projectId && <Button variant="ghost" size="small" onClick={() => { setShowPublications((current) => !current); setPublicationRefreshVersion((value) => value + 1); }}>
+                  <BookOpenCheck size={13} aria-hidden="true" /> {showPublications ? "Ocultar publicaciones DSS" : "Publicaciones DSS"}
                 </Button>}
               </div>
             </div>
 
             <div className="objective-comparison-statusbar" aria-live="polite">
-              {saved && savedMatchesSelection
+              {dssImportMode && saved && savedMatchesSelection
                 ? <span className={`comparison-state-pill${serverMatrixIsCurrent ? "" : " comparison-state-pill--stale"}`}><Database size={12} /> Guardada · {savedStatusLabel}</span>
-                  : displayedServerKind === "preview" && previewMatchesSelection
+                  : dssImportMode && displayedServerKind === "preview" && previewMatchesSelection
                     ? <span className="comparison-state-pill comparison-state-pill--stale"><Check size={12} /> Revisión lista · sin guardar</span>
-                    : saved || selectionTouched ? <span className="comparison-state-pill comparison-state-pill--stale">Cambios sin guardar</span>
-                      : <span className="comparison-state-pill"><Cloud size={12} /> Valores orientativos · sin guardar</span>}
-              {saved && savedFreshnessCheck === "checking" && <span><LoaderCircle size={12} className="spinner" /> Comprobando vigencia…</span>}
-              {catalogLoading && projectId && <span><LoaderCircle size={12} className="spinner" /> Consultando criterios…</span>}
-              {analysisOptionsLoading && <span><LoaderCircle size={12} className="spinner" /> Consultando análisis disponibles…</span>}
-              {actionState === "saving" && <span><LoaderCircle size={12} className="spinner" /> Guardando comparación…</span>}
-              {actionState === "loading-preview" && <span><LoaderCircle size={12} className="spinner" /> Comprobando los valores antes del guardado…</span>}
-              {actionMessage && <span role="status">{actionMessage}</span>}
+                    : dssImportMode && (saved || selectionTouched) ? <span className="comparison-state-pill comparison-state-pill--stale">Cambios sin guardar</span>
+                      : dssImportMode ? <span className="comparison-state-pill"><Cloud size={12} /> Valores orientativos · sin guardar</span> : null}
+              {dssImportMode && saved && savedFreshnessCheck === "checking" && <span><LoaderCircle size={12} className="spinner" /> Comprobando vigencia…</span>}
+              {dssImportMode && catalogLoading && projectId && <span><LoaderCircle size={12} className="spinner" /> Consultando criterios…</span>}
+              {dssImportMode && analysisOptionsLoading && <span><LoaderCircle size={12} className="spinner" /> Consultando análisis disponibles…</span>}
+              {dssImportMode && actionState === "saving" && <span><LoaderCircle size={12} className="spinner" /> Guardando comparación…</span>}
+              {dssImportMode && actionState === "loading-preview" && <span><LoaderCircle size={12} className="spinner" /> Comprobando los valores antes del guardado…</span>}
+              {dssImportMode && actionMessage && <span role="status">{actionMessage}</span>}
               {actionError && <span className="comparison-inline-error" role="alert">{actionError}</span>}
-              {publicationMessage && <span role="status">{publicationMessage}</span>}
-              {publicationError && <span className="comparison-inline-error" role="alert">{publicationError}</span>}
+              {dssImportMode && publicationMessage && <span role="status">{publicationMessage}</span>}
+              {dssImportMode && publicationError && <span className="comparison-inline-error" role="alert">{publicationError}</span>}
               {needsTerrainAnalysis && pendingCount > 0 && <span>{pendingCount} {pendingCount === 1 ? "área pendiente de análisis" : "áreas pendientes de análisis"}</span>}
               {needsTerrainAnalysis && pendingCount === 0 && trackedCount > 0 && <span>{trackedCount} {trackedCount === 1 ? "análisis en curso" : "análisis en curso"}</span>}
-              {catalogError && <span className="comparison-inline-error" role="status">No se puede guardar ahora: {catalogError}</span>}
-              {savedError && <span className="comparison-inline-error" role="status">No se pudo recuperar el guardado: {savedError}</span>}
+              {dssImportMode && catalogError && <span className="comparison-inline-error" role="status">No se puede preparar el envío ahora: {catalogError}</span>}
+              {dssImportMode && savedError && <span className="comparison-inline-error" role="status">No se pudo recuperar el borrador: {savedError}</span>}
             </div>
 
-            {remoteConflict && (
+            {dssImportMode && remoteConflict && (
               <section className="comparison-conflict-panel" role="alert">
                 <strong>Conflicto de versión: otro cliente guardó la comparación.</strong>
                 <p>Tu selección y previsualización se han conservado. La versión remota es la {remoteConflict.etag}.</p>
@@ -1305,12 +1344,12 @@ export function ObjectiveAreaComparison({
               </section>
             )}
 
-            {projectId && selectedGeometrySnapshotPending && selectedAreaIds.length > 0 && (
+            {dssImportMode && projectId && selectedGeometrySnapshotPending && selectedAreaIds.length > 0 && (
               <section className="comparison-persistence-hint" role="status">
                 Guarda las geometrías seleccionadas antes de guardar una comparación.
               </section>
             )}
-            {projectId && selectedAreas.some((area) => areaPersistence[area.id]?.nameChangesPending) && (
+            {dssImportMode && projectId && selectedAreas.some((area) => areaPersistence[area.id]?.nameChangesPending) && (
               <section className="comparison-persistence-hint" role="status">El nombre local no está guardado; la comparación usará el último nombre confirmado.</section>
             )}
             {matrixExceedsTechnicalLimit && <section className="comparison-persistence-hint" role="alert">La matriz supera el límite técnico de {OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS.toLocaleString("es-ES")} celdas. Reduce el número de áreas o criterios.</section>}
@@ -1399,18 +1438,15 @@ export function ObjectiveAreaComparison({
               )}
             </div>
 
-            {showPublications && (
+            {dssImportMode && showPublications && (
               <section className="objective-publications" aria-labelledby="objective-publications-title">
                 <div className="objective-publications__heading">
-                  <div><h3 id="objective-publications-title">Historial y publicaciones</h3><p>Versiones guardadas y publicaciones inmutables.</p></div>
+                  <div><h3 id="objective-publications-title">Publicaciones DSS</h3><p>Versiones guardadas y publicaciones inmutables.</p></div>
                   <div className="objective-publications__actions">
                     {projectId && <Button variant="ghost" size="small" disabled={actionState === "saving" || actionState === "loading-preview"} onClick={() => { void refreshSavedComparison(); }}>
                       <RefreshCw size={13} aria-hidden="true" /> Actualizar guardada
                     </Button>}
                     {saved && (preview || !savedMatchesSelection) && <Button variant="ghost" size="small" disabled={actionState === "saving"} onClick={() => restoreFromSaved(saved)}>Ver guardada</Button>}
-                    {!dssImportMode && saved && <Button variant="outline" size="small" disabled={!canPublish} title={canPublish ? "Crear una publicación inmutable" : "Guarda y confirma la comparación seleccionada antes de publicarla"} onClick={() => { void publishSavedComparison(); }}>
-                      {publicationBusy ? <LoaderCircle size={13} className="spinner" aria-hidden="true" /> : <FilePlus2 size={13} aria-hidden="true" />} Publicar
-                    </Button>}
                     <Button variant="ghost" size="icon" aria-label="Actualizar publicaciones" title="Actualizar publicaciones" disabled={publicationsState === "loading"} onClick={() => setPublicationRefreshVersion((value) => value + 1)}>
                       {publicationsState === "loading" ? <LoaderCircle size={14} className="spinner" /> : <RefreshCw size={14} />}
                     </Button>
