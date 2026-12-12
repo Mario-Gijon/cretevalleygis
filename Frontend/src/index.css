@@ -7793,6 +7793,45 @@ button {
   .issue-selector .project-manager-dialog__footer > .issue-footer-primary { min-width: 0; }
 }
 
+/* DEMO.02.UX.COMPARISON.2: one scroll area for the independent GIS selector. */
+.objective-comparison-controls--single-scroll {
+  max-height: none;
+  overflow: hidden;
+}
+.objective-comparison-config--single-scroll[open] {
+  display: flex;
+  max-height: min(48dvh, 480px);
+  flex-direction: column;
+}
+.objective-comparison-config--single-scroll[open] > summary { flex: 0 0 auto; }
+.objective-comparison-config--single-scroll[open] > .objective-comparison-config__body {
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.objective-comparison-config--single-scroll .comparison-area-list,
+.objective-comparison-config--single-scroll .comparison-criteria-groups {
+  max-height: none;
+  overflow: visible;
+}
+.objective-comparison-config--single-scroll .comparison-criteria-section {
+  display: block;
+  min-height: 0;
+  overflow: visible;
+}
+.objective-comparison-config--single-scroll .comparison-criterion-group { padding-bottom: 4px; }
+.objective-comparison-config--single-scroll .comparison-criterion-group > summary { min-height: 29px; }
+.objective-comparison-config--single-scroll .comparison-area-list { gap: 4px; margin-top: 7px; }
+.objective-comparison-config--single-scroll .comparison-area-option { padding: 5px 7px; }
+.objective-comparison-config--single-scroll .comparison-area-option__copy { gap: 2px; }
+.objective-comparison-config--single-scroll .comparison-criteria-actions { margin: 6px 0; }
+
+@media (max-width: 720px) {
+  .objective-comparison-config--single-scroll[open] { max-height: min(48dvh, 390px); }
+  .objective-comparison-config--single-scroll[open] > .objective-comparison-config__body { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* DEMO.02.UX.COMPARISON: keep the matrix central and expose details on demand. */
 .objective-comparison-header__actions,
 .objective-publications__actions { display: flex; align-items: center; gap: 6px; }

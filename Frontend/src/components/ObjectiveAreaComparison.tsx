@@ -156,6 +156,34 @@ function isPixelCenterMethodologyWarning(warning: string): boolean {
     || /selección de píxeles por su centro/i.test(warning);
 }
 
+const criterionHelp: Record<string, string> = {
+  "geometry-area-ha": "Superficie geodésica actual del área.",
+  "geometry-perimeter-m": "Perímetro geodésico actual del área.",
+  "elevation-minimum-m": "Elevación mínima entre los datos válidos del área.",
+  "elevation-maximum-m": "Elevación máxima entre los datos válidos del área.",
+  "elevation-mean-m": "Elevación media de los datos válidos del área.",
+  "elevation-standard-deviation-m": "Variación de las elevaciones dentro del área.",
+  "elevation-maximum-relief-m": "Diferencia entre la elevación más alta y la más baja.",
+  "slope-minimum-percent": "Pendiente mínima registrada en el área.",
+  "slope-maximum-percent": "Pendiente máxima registrada en el área.",
+  "slope-mean-percent": "Pendiente media de los datos válidos del área.",
+  "slope-standard-deviation-percent": "Variación de las pendientes dentro del área.",
+  "slope-up-to-5-percent": "Porcentaje de la superficie válida con pendiente de hasta el 5 %.",
+  "slope-up-to-15-percent": "Porcentaje de la superficie válida con pendiente de hasta el 15 %.",
+  "slope-up-to-30-percent": "Porcentaje de la superficie válida con pendiente de hasta el 30 %.",
+  "slope-over-60-percent": "Porcentaje de la superficie válida con pendiente superior al 60 %.",
+  "aspect-north-percent": "Porcentaje de la superficie analizada cuyas laderas están orientadas hacia el norte.",
+  "aspect-east-percent": "Porcentaje de la superficie analizada cuyas laderas están orientadas hacia el este.",
+  "aspect-south-percent": "Porcentaje de la superficie analizada cuyas laderas están orientadas hacia el sur.",
+  "aspect-west-percent": "Porcentaje de la superficie analizada cuyas laderas están orientadas hacia el oeste.",
+  "aspect-southern-quadrants-percent": "Porcentaje de la superficie analizada orientada al sur, sureste o suroeste.",
+  "aspect-flat-percent": "Porcentaje de la superficie analizada que es llana.",
+};
+
+function criterionTooltip(criterion: Pick<ObjectiveCriterion, "id" | "name">): string {
+  return criterionHelp[criterion.id] ?? criterion.name;
+}
+
 function ComparisonCell({ cell }: { cell: ReturnType<typeof buildObjectiveCriterionCell> }) {
   const showCoverage = Boolean(cell.quality && cell.quality.validCoveragePercent < COVERAGE_WARNING_THRESHOLD);
   return (
@@ -310,12 +338,19 @@ export function ObjectiveAreaComparison({
     if (binding) localPersistentGeometryIdsRef.current[localId] = binding.geometryId;
   }
   const selectedAreas = useMemo(() => {
-    const byId = new Map(areas.map((area) => [area.id, area]));
-    return selectedAreaIds.map((id) => byId.get(id)).filter((area): area is DrawnElement => Boolean(area));
-  }, [areas, selectedAreaIds]);
+    if (dssImportMode) {
+      const byId = new Map(areas.map((area) => [area.id, area]));
+      return selectedAreaIds.map((id) => byId.get(id)).filter((area): area is DrawnElement => Boolean(area));
+    }
+    const selected = new Set(selectedAreaIds);
+    return areas.filter((area) => selected.has(area.id));
+  }, [areas, dssImportMode, selectedAreaIds]);
+  const displayedSelectedCriterionIds = useMemo(() => dssImportMode
+    ? selectedCriterionIds
+    : OBJECTIVE_CRITERIA.filter((criterion) => selectedCriterionIds.includes(criterion.id)).map((criterion) => criterion.id), [dssImportMode, selectedCriterionIds]);
   const selectedCriteria = useMemo(
-    () => selectedCriterionIds.map((id) => OBJECTIVE_CRITERIA.find((criterion) => criterion.id === id)).filter((criterion): criterion is ObjectiveCriterion => Boolean(criterion)),
-    [selectedCriterionIds],
+    () => displayedSelectedCriterionIds.map((id) => OBJECTIVE_CRITERIA.find((criterion) => criterion.id === id)).filter((criterion): criterion is ObjectiveCriterion => Boolean(criterion)),
+    [displayedSelectedCriterionIds],
   );
   const selectedCatalogCriteria = useMemo(() => {
     if (mode !== "persistent" || !catalog) return null;
@@ -563,10 +598,16 @@ export function ObjectiveAreaComparison({
 
   useEffect(() => {
     if (dssImportMode) return;
-    const availableIds = new Set(areas.map((area) => area.id));
-    const currentIds = selectedAreaIds.filter((id) => availableIds.has(id));
+    const selected = new Set(selectedAreaIds);
+    const currentIds = areas.map((area) => area.id).filter((id) => selected.has(id));
     if (!sameValues(currentIds, selectedAreaIds)) onSelectedAreaIdsChange(currentIds);
   }, [areas, dssImportMode, onSelectedAreaIdsChange, selectedAreaIds]);
+
+  useEffect(() => {
+    if (dssImportMode) return;
+    const currentIds = OBJECTIVE_CRITERIA.filter((criterion) => selectedCriterionIds.includes(criterion.id)).map((criterion) => criterion.id);
+    if (!sameValues(currentIds, selectedCriterionIds)) onSelectedCriterionIdsChange(currentIds);
+  }, [dssImportMode, onSelectedCriterionIdsChange, selectedCriterionIds]);
 
   useEffect(() => {
     if (!dssImportMode || !saved || selectionTouchedRef.current) return;
@@ -1055,7 +1096,7 @@ export function ObjectiveAreaComparison({
     : OBJECTIVE_CRITERIA;
   const matrixCriterionIds = mode === "persistent" && orderedServerMatrix
     ? orderedServerMatrix.selection.criteria
-    : selectedCriterionIds;
+    : displayedSelectedCriterionIds;
   const matrixCriteriaById = new Map(uiCriteria.map((criterion) => [criterion.id, criterion]));
   const matrixCategoryLabels = new Map(uiCategories.map((category) => [category.id, category.name]));
   matrixCategoryLabels.set("solar", matrixCategoryLabels.get("solar") ?? "Energía solar");
@@ -1114,8 +1155,8 @@ export function ObjectiveAreaComparison({
         </header>
 
         <div className="objective-comparison-content">
-          <aside className="objective-comparison-controls" aria-label="Selección de áreas y criterios">
-            <details className="objective-comparison-config">
+          <aside className="objective-comparison-controls objective-comparison-controls--single-scroll" aria-label="Selección de áreas y criterios">
+            <details className="objective-comparison-config objective-comparison-config--single-scroll">
               <summary>
                 <span className="objective-comparison-config__title">Editar selección</span>
                 <span className="objective-comparison-config__active" aria-label="Selección activa">
@@ -1128,7 +1169,7 @@ export function ObjectiveAreaComparison({
               <div className="comparison-control-heading">
                 <div>
                   <h3 id="comparison-areas-title">Áreas incluidas</h3>
-                <p>El orden define las columnas.</p>
+                  {dssImportMode && <p>El orden define las columnas.</p>}
                 </div>
                 <span>{selectedAreas.length} áreas</span>
               </div>
@@ -1141,7 +1182,7 @@ export function ObjectiveAreaComparison({
                   const chosenAnalysis = binding ? analysisSelections[binding.geometryId] : undefined;
                   const chosenMissing = Boolean(chosenAnalysis && !options.some((item) => item.id === chosenAnalysis));
                   return (
-                    <li className="comparison-area-option comparison-area-option--ordered" key={area.id}>
+                    <li className={`comparison-area-option${dssImportMode ? " comparison-area-option--ordered" : ""}`} key={area.id}>
                       <div className="comparison-area-option__main">
                         <label>
                           <input type="checkbox" checked={order >= 0} disabled={batchActive || actionState === "saving" || (order < 0 && (selectedAreaIds.length + 1) * selectedCriterionIds.length > OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS)} onChange={() => toggleArea(area.id)} />
@@ -1150,7 +1191,7 @@ export function ObjectiveAreaComparison({
                             <AnalysisStatus area={area} analysis={analyses[area.id]} />
                           </span>
                         </label>
-                        {order >= 0 && (
+                        {dssImportMode && order >= 0 && (
                           <span className="comparison-order-controls" aria-label={`Orden ${order + 1}`}>
                             <span>{order + 1}</span>
                             <button type="button" aria-label={`Mover ${area.name} arriba`} disabled={order === 0 || batchActive || actionState === "saving"}
@@ -1213,15 +1254,15 @@ export function ObjectiveAreaComparison({
               <div className="comparison-control-heading">
                 <div>
                   <h3 id="comparison-criteria-title">Criterios</h3>
-                  <p>El orden de selección define las filas.</p>
+                  {dssImportMode && <p>El orden define las filas.</p>}
                 </div>
                 <span>{selectedCriterionIds.length} criterios</span>
               </div>
               <div className="comparison-criteria-actions">
-                <button type="button" disabled={batchActive || actionState === "saving" || allCriterionIds.length === 0} onClick={() => { markSelectionTouched(); onSelectedCriterionIdsChange(allCriterionIds); }}>Seleccionar todos</button>
-                <button type="button" disabled={batchActive || actionState === "saving"} onClick={() => { markSelectionTouched(); onSelectedCriterionIdsChange([]); }}>Limpiar</button>
+                <button type="button" disabled={batchActive || actionState === "saving" || allCriterionIds.length === 0} onClick={() => { markSelectionTouched(); onSelectedCriterionIdsChange(allCriterionIds); }}>{dssImportMode ? "Seleccionar todos" : "Todos"}</button>
+                <button type="button" disabled={batchActive || actionState === "saving"} onClick={() => { markSelectionTouched(); onSelectedCriterionIdsChange([]); }}>{dssImportMode ? "Limpiar" : "Ninguno"}</button>
               </div>
-              {selectedCriterionIds.length > 0 && (
+              {dssImportMode && selectedCriterionIds.length > 0 && (
                 <ol className="comparison-selected-order" aria-label="Orden de criterios seleccionados">
                   {selectedCriterionIds.map((id, index) => {
                     const criterion = uiCriteria.find((item) => item.id === id);
@@ -1251,14 +1292,14 @@ export function ObjectiveAreaComparison({
                   const categoryIds = categoryCriteria.map((criterion) => criterion.id);
                   const categorySelectedCount = categoryIds.filter((id) => selectedCriterionIds.includes(id)).length;
                   return (
-                    <details className="comparison-criterion-group" key={category.id} open>
+                    <details className="comparison-criterion-group" key={category.id} open={dssImportMode || undefined}>
                       <summary><span>{category.name}</span><small>{categorySelectedCount}/{categoryCriteria.length}</small></summary>
                       <div className="comparison-criterion-group__actions">
                         <button type="button" disabled={batchActive || actionState === "saving"} onClick={() => toggleCategory(categoryIds, true)}>Todos</button>
                         <button type="button" disabled={batchActive || actionState === "saving"} onClick={() => toggleCategory(categoryIds, false)}>Ninguno</button>
                       </div>
                       {categoryCriteria.map((criterion) => (
-                        <label className="comparison-criterion-option" key={criterion.id} title={criterion.description}>
+                        <label className="comparison-criterion-option" key={criterion.id} title={criterionTooltip(criterion)}>
                           <input type="checkbox" checked={selectedCriterionIds.includes(criterion.id)} disabled={batchActive || actionState === "saving" || (!selectedCriterionIds.includes(criterion.id) && (selectedCriterionIds.length + 1) * selectedAreaIds.length > OBJECTIVE_COMPARISON_MAX_MATRIX_CELLS)} onChange={() => toggleCriterion(criterion.id)} />
                           <span>{criterion.name}<small>{criterion.unit}</small></span>
                         </label>
@@ -1392,7 +1433,7 @@ export function ObjectiveAreaComparison({
                       return <Fragment key={criterionId}>
                         {categoryId !== priorCategoryId && <tr className="objective-matrix-category-row" key={`category:${categoryId}:${index}`}><th scope="rowgroup" colSpan={selectedAreas.length + 1}>{matrixCategoryLabels.get(categoryId) ?? categoryId}</th></tr>}
                         {!criterion ? <tr key={criterionId}><th scope="row">Criterio no disponible · {criterionId}</th>{selectedAreas.map((area) => <td key={area.id}>No calculado</td>)}</tr>
-                          : <tr key={criterion.id}><th scope="row" title={criterion.description}><span>{criterion.name}</span><small>{criterion.unit}</small></th>{selectedAreas.map((area) => <ComparisonCell key={`${area.id}:${criterion.id}`} cell={buildObjectiveCriterionCell(area, criterion, analyses[area.id])} />)}</tr>}
+                          : <tr key={criterion.id}><th scope="row" title={criterionTooltip(criterion)}><span>{criterion.name}</span><small>{criterion.unit}</small></th>{selectedAreas.map((area) => <ComparisonCell key={`${area.id}:${criterion.id}`} cell={buildObjectiveCriterionCell(area, criterion, analyses[area.id])} />)}</tr>}
                       </Fragment>;
                     })}</tbody>
                   </table>
@@ -1414,7 +1455,7 @@ export function ObjectiveAreaComparison({
                       <Fragment key={criterionId}>
                         {categoryId !== previousCategoryId && <tr className="objective-matrix-category-row" key={`category:${categoryId}:${index}`}><th scope="rowgroup" colSpan={orderedServerMatrix.alternatives.length + 1}>{matrixCategoryLabels.get(categoryId) ?? categoryId}</th></tr>}
                         <tr key={criterionId}>
-                          <th scope="row" title={criterion?.description ?? "Este criterio ya no forma parte del catálogo actual."}><span>{criterion?.name ?? `Criterio antiguo · ${criterionId}`}</span><small>{cellExample?.unit ?? "unidad desconocida"}</small></th>
+                          <th scope="row" title={criterion ? criterionTooltip(criterion) : "Criterio histórico"}><span>{criterion?.name ?? `Criterio antiguo · ${criterionId}`}</span><small>{cellExample?.unit ?? "unidad desconocida"}</small></th>
                           {orderedServerMatrix.alternatives.map((alternative) => {
                             const cell = alternative.cells.find((item) => item.criterion_id === criterionId);
                             if (!cell) return <td key={alternative.geometry_id}>Celda no disponible</td>;

@@ -38,3 +38,20 @@ Validación ejecutada en este cambio:
 - `git diff --check` — correcto.
 
 Limitación: no se realizó una transferencia DSS en vivo ni se alteró una comparación guardada para probar publicación; se mantuvieron intactas las funciones de previsualización, guardado y publicación con ETag/fingerprint. El tema claro y los viewports reducidos no se volvieron a revisar.
+
+## DEMO.02.UX.COMPARISON.2 — Selección simplificada
+
+- La selección independiente muestra las áreas del proyecto en orden estable, con casillas compactas y estado de análisis. El orden histórico y sus controles siguen disponibles en el flujo GIS–DSS.
+- Los criterios aparecen por categoría; «Todos» y «Ninguno» funcionan globalmente y dentro de cada categoría. Las categorías empiezan plegadas y los criterios independientes siguen su orden canónico.
+- La configuración usa una sola zona de desplazamiento vertical; se distribuye en dos columnas en escritorio y en una columna en pantallas estrechas. Se eliminó la lista duplicada de criterios seleccionados.
+- Las ayudas visibles usan descripciones sencillas; las definiciones y unidades científicas no se modificaron.
+
+Validación del refinamiento:
+
+- `npm run typecheck` — correcto.
+- `npm run test:objective-comparisons` — correcto.
+- `git diff --check` — correcto.
+- Navegador en tema oscuro, 1360 × 943: selección y deselección de áreas con actualización de la matriz; selección individual, «Todos» y «Ninguno» de categoría y global; filtro «Pendientes» y vuelta a «Todas». Se restauró la selección inicial y no se escribieron datos.
+- Al expandir las cuatro categorías se comprobó el desplazamiento único de la configuración. La vista final quedó en la matriz con «Editar selección» plegado.
+
+Limitación: el comportamiento vertical en pantallas estrechas está definido por el breakpoint de 720 px, pero no se verificó en un viewport móvil real durante esta iteración.
