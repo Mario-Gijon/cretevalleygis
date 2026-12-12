@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, GitCompareArrows, LoaderCircle, Sparkles, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, GitCompareArrows, LoaderCircle, MapPin, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import type { GeometryOperationPreview, GeometryOverlayOperation } from "@/hooks/useGeometryOperations";
@@ -30,6 +30,7 @@ type GeometryOperationsPanelProps = {
   contextKey: string;
   preview: GeometryOperationPreview | null;
   onGeneratePreview: (operation: GeometryOverlayOperation, areaIds: string[], toleranceM?: number) => void;
+  onCenterResult: () => void;
   onConfirm: (operation: GeometryOverlayOperation, areaIds: string[], name: string, toleranceM?: number) => void;
   onClearPreview: () => void;
   onOpenSplit: () => void;
@@ -122,6 +123,7 @@ export function GeometryOperationsPanel({
   contextKey,
   preview,
   onGeneratePreview,
+  onCenterResult,
   onConfirm,
   onClearPreview,
   onOpenSplit,
@@ -184,8 +186,19 @@ export function GeometryOperationsPanel({
   const resultWarnings = currentPreview?.warnings
     ?? currentEmpty?.warnings.filter((warning) => warning !== currentEmpty.message)
     ?? [];
-  const selectionReady = geometryOperationSelectionIsValid(operation, activeSelection)
-    && (operation !== "simplify" || toleranceM !== null);
+  const selectionCountReady = geometryOperationSelectionIsValid(operation, activeSelection);
+  const selectionReady = selectionCountReady && (operation !== "simplify" || toleranceM !== null);
+  const selectionGuidance = selectionCountReady
+    ? operation === "simplify" && toleranceM === null ? "Revisa la tolerancia antes de continuar." : "Selección lista para previsualizar."
+    : operation === "simplify"
+      ? "Selecciona una superficie para simplificar."
+      : operation === "symmetric_difference"
+        ? `Selecciona exactamente dos áreas (${activeSelection.length}/2).`
+        : operation === "convex_hull"
+          ? "Selecciona al menos un elemento (hasta 20)."
+          : operation === "difference"
+            ? "Elige un área principal y marca al menos una para restar."
+            : `Selecciona al menos dos áreas (${activeSelection.length}/2 o más).`;
   const simplificationMetrics = operation === "simplify" && currentPreview?.inputGeometryInfo && currentPreview.geometryInfo
     && Number.isInteger(currentPreview.inputVertexCount) && Number.isInteger(currentPreview.resultVertexCount)
     ? getSimplificationMetrics(
@@ -257,7 +270,7 @@ export function GeometryOperationsPanel({
   return (
     <dialog
       ref={dialogRef}
-      className="geometry-operations-dialog"
+      className={`geometry-operations-dialog${step === 3 ? " is-result-step" : ""}`}
       aria-labelledby="geometry-operations-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
       onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
@@ -361,7 +374,10 @@ export function GeometryOperationsPanel({
               )}
               {selectionNotice && <p className="geometry-operations-message" role="status">{selectionNotice}</p>}
               {operation === "simplify" && toleranceM === null && <p className="geometry-operations-message geometry-operations-message--error" role="alert">Introduce una tolerancia mayor que 0 y hasta 50 km.</p>}
-              <div className="geometry-operations-selection-summary"><span>{operation === "difference" && mainArea ? `${mainArea.name} · ${selectionState.exclusionIds.length} para restar` : `${activeSelection.length} seleccionados`}</span></div>
+              <div className="geometry-operations-selection-summary">
+                <span>{operation === "difference" && mainArea ? `${mainArea.name} · ${selectionState.exclusionIds.length} para restar` : `${activeSelection.length} seleccionados`}</span>
+                <small>{selectionGuidance}</small>
+              </div>
             </div>
             <div className="geometry-operations-stage-actions">
               <Button variant="ghost" size="small" onClick={() => setStep(1)}><ArrowLeft size={14} /> Atrás</Button>
@@ -385,6 +401,9 @@ export function GeometryOperationsPanel({
                   <span><i className="geometry-operations-result-legend__input" aria-hidden="true" /> Áreas de entrada</span>
                   <span><i className="geometry-operations-result-legend__result" aria-hidden="true" /> Resultado resaltado</span>
                 </div>
+                <Button type="button" variant="outline" size="small" className="geometry-operations-center-result" onClick={onCenterResult}>
+                  <MapPin size={14} aria-hidden="true" /> Centrar resultado
+                </Button>
                 <div className="geometry-operations-result" role="status">
                   <strong>{formatArea(currentPreview.geometryInfo.area)} · {currentPreview.geometryInfo.polygonCount} {currentPreview.geometryInfo.polygonCount === 1 ? "parte" : "partes"}</strong>
                   <span>{operation === "simplify" && simplificationMetrics

@@ -408,6 +408,7 @@ type MapViewProps = {
   placeSearchMarkerLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   elevationProfileMarkerLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   geometryBufferPreviewLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
+  geometryOperationInputLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   geometryOperationPreviewLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   geometrySplitPreviewLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
   geometrySplitCutsLayer: VectorLayer<VectorSource<Feature<Geometry>>>;
@@ -476,6 +477,7 @@ export default function MapView({
   placeSearchMarkerLayer,
   elevationProfileMarkerLayer,
   geometryBufferPreviewLayer,
+  geometryOperationInputLayer,
   geometryOperationPreviewLayer,
   geometrySplitPreviewLayer,
   geometrySplitCutsLayer,
@@ -820,6 +822,7 @@ export default function MapView({
         placeSearchMarkerLayer,
         elevationProfileMarkerLayer,
         geometryBufferPreviewLayer,
+        geometryOperationInputLayer,
         geometryOperationPreviewLayer,
         geometrySplitPreviewLayer,
         geometrySplitCutsLayer,
@@ -1441,7 +1444,7 @@ export default function MapView({
       updateExplorationRef.current = null;
       scheduleElevationScaleRef.current = null;
     };
-  }, [baseLayersRef, drawingsLayer, mapRef, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, geometrySplitPreviewLayer, geometrySplitCutsLayer, publishedAlternativesLayer, onCenterChange, onMapReady, onOverlayAvailabilityChange, onQgisStatusChange, onStatusChange]);
+  }, [baseLayersRef, drawingsLayer, mapRef, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationInputLayer, geometryOperationPreviewLayer, geometrySplitPreviewLayer, geometrySplitCutsLayer, publishedAlternativesLayer, onCenterChange, onMapReady, onOverlayAvailabilityChange, onQgisStatusChange, onStatusChange]);
 
   useEffect(() => {
     drawingsLayer.setVisible(!issueView);
@@ -1449,13 +1452,14 @@ export default function MapView({
     placeSearchMarkerLayer.setVisible(!issueView);
     elevationProfileMarkerLayer.setVisible(!issueView);
     geometryBufferPreviewLayer.setVisible(!issueView);
+    geometryOperationInputLayer.setVisible(!issueView);
     geometryOperationPreviewLayer.setVisible(!issueView);
     if (issueView) {
       geometrySplitPreviewLayer.setVisible(false);
       geometrySplitCutsLayer.setVisible(false);
     }
     publishedAlternativesLayer.setVisible(issueView);
-  }, [drawingsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, geometrySplitPreviewLayer, geometrySplitCutsLayer, publishedAlternativesLayer, issueView]);
+  }, [drawingsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationInputLayer, geometryOperationPreviewLayer, geometrySplitPreviewLayer, geometrySplitCutsLayer, publishedAlternativesLayer, issueView]);
 
   useEffect(() => {
     const layer = baseLayersRef.current?.nasaObservation;
@@ -1742,8 +1746,8 @@ export default function MapView({
     if (compositeFirstId) layers.geographicOverlayComposite.setZIndex(order(`geographic:${compositeFirstId}`));
     if (layers.topography) (Object.keys(layers.topography) as TopographicLayerId[]).forEach((id) => layers.topography?.[id].setZIndex(order(`topography:${id}`)));
     // Drawings and interaction overlays always stay above cartographic layers.
-    [drawingsLayer, geometrySplitPreviewLayer, geometrySplitCutsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, measurementsLayer].forEach((layer, index) => layer.setZIndex(100 + index));
-  }, [baseLayersRef, cartographicLayerOrder, drawingsLayer, geometrySplitPreviewLayer, geometrySplitCutsLayer, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationPreviewLayer, publishedAlternativesLayer]);
+    [drawingsLayer, geometrySplitPreviewLayer, geometrySplitCutsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationInputLayer, geometryOperationPreviewLayer, publishedAlternativesLayer, measurementsLayer].forEach((layer, index) => layer.setZIndex(100 + index));
+  }, [baseLayersRef, cartographicLayerOrder, drawingsLayer, geometrySplitPreviewLayer, geometrySplitCutsLayer, measurementsLayer, pointInspectorLayer, placeSearchMarkerLayer, elevationProfileMarkerLayer, geometryBufferPreviewLayer, geometryOperationInputLayer, geometryOperationPreviewLayer, publishedAlternativesLayer]);
 
   useEffect(() => {
     solarRefreshRef.current?.();

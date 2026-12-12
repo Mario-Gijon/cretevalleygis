@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { fromLonLat, toLonLat, transformExtent } from "ol/proj.js";
+import { createEmpty as createEmptyExtent, extend as extendExtent, isEmpty as isEmptyExtent } from "ol/extent.js";
 import type OlMap from "ol/Map.js";
 import { unByKey } from "ol/Observable.js";
 import MapView, { type BaseMapLayers, type MapStatus, type QgisStatus } from "@/components/MapView";
@@ -1976,6 +1977,19 @@ export default function App() {
     setGeometryOperationsOpen(true);
   };
 
+  const centerGeometryOperationPreview = useCallback(() => {
+    const view = mapRef.current?.getView();
+    if (!view) return;
+    const extent = createEmptyExtent();
+    for (const layer of [geometryOperations.inputPreviewLayer, geometryOperations.previewLayer]) {
+      const source = layer.getSource();
+      const sourceExtent = source && !source.isEmpty() ? source.getExtent() : null;
+      if (sourceExtent) extendExtent(extent, sourceExtent);
+    }
+    if (isEmptyExtent(extent)) return;
+    view.fit(extent, { padding: [72, 72, 72, 72], duration: 260, maxZoom: 17 });
+  }, [geometryOperations.inputPreviewLayer, geometryOperations.previewLayer]);
+
   const openGeometrySplit = () => {
     if (viewMode !== "2d" || dssIssueId || projectLoadBusyRef.current || projectSwitchSavingRef.current
       || projectSwitchRequestRef.current || isolatedTerrainTarget || dssIssueTerrainTarget) return;
@@ -2911,6 +2925,7 @@ export default function App() {
                 contextKey={geometryOperationContextKey}
                 preview={geometryOperations.preview}
                 onGeneratePreview={generateGeometryOperationPreview}
+                onCenterResult={centerGeometryOperationPreview}
                 onConfirm={confirmGeometryOperation}
                 onClearPreview={geometryOperations.clearPreview}
                 onOpenSplit={openGeometrySplit}
@@ -3121,6 +3136,7 @@ export default function App() {
             placeSearchMarkerLayer={placeSearchMarker.layer}
             elevationProfileMarkerLayer={elevationProfiles.markerLayer}
             geometryBufferPreviewLayer={geometryBuffer.previewLayer}
+            geometryOperationInputLayer={geometryOperations.inputPreviewLayer}
             geometryOperationPreviewLayer={geometryOperations.previewLayer}
             geometrySplitPreviewLayer={geometrySplit.previewLayer}
             geometrySplitCutsLayer={geometrySplit.layer}

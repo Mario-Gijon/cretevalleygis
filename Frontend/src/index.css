@@ -7794,12 +7794,6 @@ button {
 }
 
 /* DEMO.02.UX.AREAS: compact selection actions and guided geometry-operation dialog. */
-.drawn-elements-action-selection {
-  gap: 7px;
-  margin-bottom: 5px;
-  padding: 8px;
-}
-.drawn-elements-action-list { max-height: 176px; }
 .drawn-elements-action-footer {
   gap: 5px;
   margin: 0 0 7px;
@@ -7827,6 +7821,17 @@ dialog.geometry-operations-dialog {
   box-shadow: 0 22px 70px rgb(3 23 43 / 28%);
 }
 dialog.geometry-operations-dialog::backdrop { background: rgb(5 26 44 / 58%); backdrop-filter: blur(2px); }
+dialog.geometry-operations-dialog.is-result-step::backdrop { background: rgb(5 26 44 / 20%); backdrop-filter: none; }
+@media (min-width: 901px) {
+  dialog.geometry-operations-dialog.is-result-step {
+    inset: 14px auto 14px 14px;
+    width: min(420px, calc(100vw - 28px));
+    height: calc(100dvh - 28px);
+    max-height: none;
+    transform: none;
+  }
+  .geometry-operations-dialog.is-result-step .geometry-operations-panel { height: 100%; max-height: 100%; }
+}
 .geometry-operations-dialog .geometry-operations-panel {
   gap: 0;
   max-height: calc(100dvh - 28px);
@@ -7924,6 +7929,34 @@ dialog.geometry-operations-dialog::backdrop { background: rgb(5 26 44 / 58%); ba
 .geometry-operations-result-details > summary { cursor: pointer; font-weight: 620; }
 .geometry-operations-result-detail-list { display: grid; gap: 4px; padding-top: 8px; }
 .geometry-operations-technical-note { display: block; padding-top: 7px; color: var(--muted); font-size: 9px; }
+.drawn-element-select-checkbox {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  margin: 0 2px 0 5px;
+  accent-color: var(--cv-blue);
+  cursor: pointer;
+}
+.drawn-element-select-checkbox:focus-visible { outline: 2px solid var(--cv-teal); outline-offset: 2px; }
+.drawn-element-card > .geometry-persistence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 1px 5px 3px 39px;
+  padding: 2px 3px;
+  border: 0;
+  background: transparent;
+}
+.drawn-element-card > .geometry-persistence > .geometry-persistence-status { min-width: 0; flex: 1 1 auto; font-size: 9px; font-weight: 540; }
+.drawn-element-card > .geometry-persistence > .geometry-persistence-status > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawn-element-card > .geometry-persistence > .button { min-height: 26px; padding-inline: 7px; font-size: 9px; }
+.drawn-element-card > .geometry-persistence > .geometry-persistence-message,
+.drawn-element-card > .geometry-persistence > .geometry-persistence-actions { flex: 1 0 100%; }
+.drawn-element-card > .geometry-persistence .geometry-persistence-actions .button { min-height: 28px; padding-inline: 7px; font-size: 9px; }
+.geometry-operations-selection-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+.geometry-operations-selection-summary small { color: var(--muted); font-size: 9px; }
+.geometry-operations-center-result { justify-self: start; min-height: 30px !important; padding-inline: 9px !important; font-size: 10px !important; }
 
 @media (max-width: 720px) {
   dialog.geometry-operations-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); border-radius: 13px; }

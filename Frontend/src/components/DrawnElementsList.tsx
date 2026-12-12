@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Ellipsis, GitCompareArrows, ListChecks, MapPin, Pencil, Pentagon, Route, Scale, Search, Trash2, X } from "lucide-react";
+import { Check, Ellipsis, GitCompareArrows, MapPin, Pencil, Pentagon, Route, Scale, Trash2, X } from "lucide-react";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { formatArea, formatCoordinate, formatDistance } from "@/lib/geometry-metrics";
 import { isSurfaceGeometryType } from "@/lib/geometry-types";
@@ -41,31 +41,19 @@ const geometryLabels = {
 export function DrawnElementsList({ elements, selectedIds, previewsAvailable = true, onFocus, onRename, onDelete, onCompare, onGeometryOperations, activeProjectId = null, persistenceFor, onSave, onReconcile, onUseRemote, onKeepLocal, onSaveAsNew, onRetryUncertain, onRetryDelete, onConfirmRemoteDelete, onAssociateCandidate, onRemoveLocal }: DrawnElementsListProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
-  const [actionSelectionOpen, setActionSelectionOpen] = useState(false);
-  const [actionSelectionQuery, setActionSelectionQuery] = useState("");
   const [actionSelectedIds, setActionSelectedIds] = useState<string[]>([]);
   const selectedActionAreas = useMemo(() => elements.filter((element) => actionSelectedIds.includes(element.id)
     && isSurfaceGeometryType(element.geometryType)), [actionSelectedIds, elements]);
   const actionSelectionSummary = selectedActionAreas.length === actionSelectedIds.length
     ? `${selectedActionAreas.length} ${selectedActionAreas.length === 1 ? "área seleccionada" : "áreas seleccionadas"}`
     : `${actionSelectedIds.length} ${actionSelectedIds.length === 1 ? "elemento" : "elementos"} · ${selectedActionAreas.length} ${selectedActionAreas.length === 1 ? "área" : "áreas"}`;
-  const selectionSearch = actionSelectionQuery.trim().toLocaleLowerCase("es");
-  const actionSelectionElements = elements.filter((element) => !selectionSearch
-    || `${element.name} ${geometryLabels[element.geometryType]}`.toLocaleLowerCase("es").includes(selectionSearch));
-
   useEffect(() => {
     const availableIds = new Set(elements.map((element) => element.id));
     setActionSelectedIds((current) => current.filter((id) => availableIds.has(id)));
-    if (elements.length === 0) {
-      setActionSelectionOpen(false);
-      setActionSelectionQuery("");
-    }
   }, [elements]);
 
   useEffect(() => {
-    setActionSelectionOpen(false);
     setActionSelectedIds([]);
-    setActionSelectionQuery("");
   }, [activeProjectId]);
 
   return (
@@ -76,46 +64,17 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
         </div>
         {elements.length > 0 && (
           <div className="drawn-elements-heading-actions">
-            <button type="button" className={`drawn-elements-select${actionSelectionOpen ? " is-active" : ""}`} aria-pressed={actionSelectionOpen}
-              onClick={() => setActionSelectionOpen((current) => !current)}>
-              <ListChecks size={14} aria-hidden="true" /> {actionSelectionOpen ? "Ocultar selección" : "Seleccionar elementos"}
-            </button>
             <span className="drawn-elements-count" aria-label={`${elements.length} elementos`}>{elements.length}</span>
           </div>
         )}
       </div>
-      {actionSelectionOpen && elements.length > 0 && (
-        <div className="drawn-elements-action-selection" aria-label="Selección para comparar u operar">
-          <label className="drawn-elements-search">
-            <Search size={14} aria-hidden="true" />
-            <span className="sr-only">Buscar elementos</span>
-            <input value={actionSelectionQuery} onChange={(event) => setActionSelectionQuery(event.currentTarget.value)} placeholder="Buscar elementos…" />
-          </label>
-          <div className="drawn-elements-action-list">
-            {actionSelectionElements.map((element) => {
-              const Icon = element.geometryType === "Point" ? MapPin : element.geometryType === "LineString" ? Route : Pentagon;
-              const measure = element.geometryInfo?.kind === "Area" ? formatArea(element.geometryInfo.area)
-                : element.geometryInfo?.kind === "LineString" ? formatDistance(element.geometryInfo.length) : null;
-              return <label className="drawn-elements-action-option" key={element.id}>
-                <input type="checkbox" checked={actionSelectedIds.includes(element.id)} onChange={(event) => {
-                  const checked = event.currentTarget.checked;
-                  setActionSelectedIds((current) => checked ? [...current, element.id] : current.filter((id) => id !== element.id));
-                }} />
-                <span className="drawn-element-icon" aria-hidden="true"><Icon size={15} /></span>
-                <span><strong>{element.name}</strong><small>{geometryLabels[element.geometryType]}{measure ? ` · ${measure}` : ""}</small></span>
-              </label>;
-            })}
-            {actionSelectionElements.length === 0 && <span className="drawn-elements-action-empty">No hay coincidencias.</span>}
-          </div>
-        </div>
-      )}
-      {(actionSelectionOpen || actionSelectedIds.length > 0) && elements.length > 0 && (
+      {actionSelectedIds.length > 0 && elements.length > 0 && (
         <div className="drawn-elements-action-footer" aria-label="Acciones para la selección">
           <span>{actionSelectionSummary}</span>
-          <Button type="button" variant="outline" size="small" disabled={selectedActionAreas.length < 2}
+          {selectedActionAreas.length >= 2 && <Button type="button" variant="outline" size="small"
             onClick={() => onCompare(selectedActionAreas.map((element) => element.id))}>
             <Scale size={13} aria-hidden="true" /> Comparar
-          </Button>
+          </Button>}
           <Button type="button" variant="outline" size="small" disabled={!previewsAvailable || elements.length === 0}
             title={!previewsAvailable ? "Vuelve a 2D para previsualizar operaciones geométricas." : undefined}
             onClick={() => onGeometryOperations(actionSelectedIds)}>
@@ -158,6 +117,16 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
                   </form>
                 ) : (
                   <div className="drawn-element-row">
+                    <input
+                      className="drawn-element-select-checkbox"
+                      type="checkbox"
+                      checked={actionSelectedIds.includes(element.id)}
+                      aria-label={`Seleccionar ${geometryLabels[element.geometryType].toLocaleLowerCase("es")} ${element.name}`}
+                      onChange={(event) => {
+                        const checked = event.currentTarget.checked;
+                        setActionSelectedIds((current) => checked ? [...current, element.id] : current.filter((id) => id !== element.id));
+                      }}
+                    />
                     <button
                       type="button"
                       className="drawn-element-button"

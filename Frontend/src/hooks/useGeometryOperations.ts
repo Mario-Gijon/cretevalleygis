@@ -7,6 +7,7 @@ import Polygon from "ol/geom/Polygon.js";
 import GeoJSON from "ol/format/GeoJSON.js";
 import VectorLayer from "ol/layer/Vector.js";
 import VectorSource from "ol/source/Vector.js";
+import CircleStyle from "ol/style/Circle.js";
 import { Fill, Stroke, Style } from "ol/style.js";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { getGeometryInfo, type GeometryInfo } from "@/lib/geometry-metrics";
@@ -65,6 +66,15 @@ type GeometryOperationInputRef = {
 };
 
 const geoJsonFormat = new GeoJSON();
+const operationInputPreviewStyle = new Style({
+  fill: new Fill({ color: "rgba(19, 129, 166, 0.13)" }),
+  stroke: new Stroke({ color: "#087da6", width: 3 }),
+  image: new CircleStyle({
+    radius: 5,
+    fill: new Fill({ color: "#1381a6" }),
+    stroke: new Stroke({ color: "#ffffff", width: 1.5 }),
+  }),
+});
 const operationPreviewStyle = new Style({
   fill: new Fill({ color: "rgba(194, 232, 18, 0.22)" }),
   stroke: new Stroke({ color: "#05294C", width: 3, lineDash: [9, 6] }),
@@ -138,6 +148,8 @@ function selectionIsCurrent(
 }
 
 export function useGeometryOperations() {
+  const [inputPreviewSource] = useState(() => new VectorSource<Feature<Geometry>>({ wrapX: false }));
+  const [inputPreviewLayer] = useState(() => new VectorLayer({ source: inputPreviewSource, style: operationInputPreviewStyle, zIndex: 20 }));
   const [previewSource] = useState(() => new VectorSource<Feature<Geometry>>({ wrapX: false }));
   const [previewLayer] = useState(() => new VectorLayer({ source: previewSource, style: operationPreviewStyle, zIndex: 21 }));
   const [preview, setPreview] = useState<GeometryOperationPreview | null>(null);
@@ -155,9 +167,10 @@ export function useGeometryOperations() {
 
   const clearPreview = useCallback(() => {
     invalidateGeometryOperationRequest(requestTokenRef, activeControllerRef);
+    inputPreviewSource.clear(true);
     previewSource.clear(true);
     publish(null);
-  }, [previewSource, publish]);
+  }, [inputPreviewSource, previewSource, publish]);
 
   const syncAreas = useCallback((elements: DrawnElement[], contextKey: string) => {
     if (currentContextRef.current !== contextKey) {
@@ -185,7 +198,7 @@ export function useGeometryOperations() {
         ? "Cambió el espacio de trabajo. Genera una vista previa nueva."
         : "Un elemento original cambió o se eliminó. Genera una vista previa nueva.",
     });
-  }, [clearPreview, previewSource, publish]);
+  }, [clearPreview, inputPreviewSource, previewSource, publish]);
 
   const generatePreview = useCallback(async (
     operation: GeometryOverlayOperation,
@@ -204,6 +217,7 @@ export function useGeometryOperations() {
       || (operation === "simplify" && (!Number.isFinite(toleranceM) || (toleranceM ?? 0) <= 0 || (toleranceM ?? Infinity) > 50_000))
     ) {
       invalidateGeometryOperationRequest(requestTokenRef, activeControllerRef);
+      inputPreviewSource.clear(true);
       previewSource.clear(true);
       const currentInputs = areaIds.map((id) => currentAreasRef.current.get(id));
       publish({
@@ -236,12 +250,14 @@ export function useGeometryOperations() {
     };
     if (!selectionIsCurrent(identity, currentContextRef.current, currentAreasRef.current)) {
       invalidateGeometryOperationRequest(requestTokenRef, activeControllerRef);
+      inputPreviewSource.clear(true);
       previewSource.clear(true);
       publish({ status: "error", ...identity, warnings: [], message: "Uno de los elementos cambió. Selecciónalo de nuevo antes de calcular." });
       return;
     }
 
     activeControllerRef.current?.abort();
+    inputPreviewSource.clear(true);
     previewSource.clear(true);
     const controller = new AbortController();
     activeControllerRef.current = controller;
@@ -302,6 +318,7 @@ export function useGeometryOperations() {
       }
       const resultState = geometryOperationResultState(result.result_status, result.geometry, result.result_geometry_type);
       if (resultState === "empty") {
+        inputPreviewSource.clear(true);
         previewSource.clear(true);
         publish({
           status: "empty",
@@ -400,6 +417,18 @@ export function useGeometryOperations() {
       }
 
       if (!requestIsCurrent()) return;
+      const inputFeatures = validAreas.flatMap((area) => {
+        const geometry = geoJsonFormat.readGeometry(area.geometry!, {
+          dataProjection: "EPSG:4326",
+          featureProjection: "EPSG:3857",
+        });
+        return geometry ? [new Feature<Geometry>({ geometry })] : [];
+      });
+      if (inputFeatures.length !== validAreas.length) {
+        publish({ status: "error", ...identity, processingCrs: result.processing_crs, warnings, message: "No se pudieron representar todas las áreas de entrada." });
+        return;
+      }
+      inputPreviewSource.addFeatures(inputFeatures);
       previewSource.addFeature(new Feature<Geometry>({ geometry: projectedGeometry }));
       publish({
         status: "preview",
@@ -426,7 +455,7 @@ export function useGeometryOperations() {
     } finally {
       if (requestTokenRef.current === token) activeControllerRef.current = null;
     }
-  }, [previewSource, publish]);
+  }, [inputPreviewSource, previewSource, publish]);
 
   const getConfirmableResult = useCallback((
     operation: GeometryOverlayOperation,
@@ -459,5 +488,5 @@ export function useGeometryOperations() {
     return current.geometry;
   }, []);
 
-  return { previewLayer, preview, syncAreas, generatePreview, getConfirmableResult, clearPreview };
+  return { inputPreviewLayer, previewLayer, preview, syncAreas, generatePreview, getConfirmableResult, clearPreview };
 }
