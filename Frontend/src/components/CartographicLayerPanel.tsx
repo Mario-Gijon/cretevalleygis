@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import {
-  ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GripVertical, Info, RefreshCw,
+  ChevronDown, ChevronLeft, ChevronRight, ChevronUp, GripVertical, Info, LoaderCircle, RefreshCw,
   MapPinned, ScanLine, Waves, Droplets, Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -41,6 +41,7 @@ const BASE_OPTIONS: Array<{ id: BaseMapId; title: string; description: string }>
 
 type GlobalProps = {
   mode?: "2d" | "3d";
+  loadingLayerIds: CartographicLayerId[];
   baseMap: BaseMapId;
   openFreeMapStatus: Record<OpenFreeMapId, OpenFreeMapStatus>;
   qgisUnavailable: boolean;
@@ -125,6 +126,7 @@ type GlobalProps = {
 type IsolatedProps = {
   mode: "isolated";
   isolated: {
+    loadingLayerIds: CartographicLayerId[];
     imageryVisible: boolean;
     imageryMode: HighResolutionImageryMode;
     imagerySource: HighResolutionImagerySourceId | null;
@@ -495,7 +497,7 @@ function nasaStatusLabel(status: NasaPanelStatus, dateLoading: boolean, dateErro
   if (dateError || status === "error") return "Error de conexión";
   if (catalogEmpty) return "Sin fechas publicadas";
   if (!dateAvailable) return "Sin observaciones";
-  if (status === "loading") return "Buscando observaciones…";
+  if (status === "loading") return "";
   if (status === "available") return "Imagen disponible";
   if (status === "partial") return "Cobertura parcial";
   if (status === "no-coverage" || status === "unavailable") return "Sin cobertura";
@@ -632,6 +634,7 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
   const activeSelection = useActiveLayerSelection(ACTIVE_LAYER_SELECTION_PREFERENCE, visibleLayerIds);
   const activeLayers = props.layerOrder.filter((id) => activeSelection.selectedLayerIds.has(id) && supportedInMode(id));
   const layerReorder = useActiveLayerReordering(activeLayers, props.onReorderLayer);
+  const isLayerLoading = (id: CartographicLayerId) => isVisible(id) && props.loadingLayerIds.includes(id);
   const latestAvailableIndex = props.nasaDates.length - 1;
   const currentDateIndex = props.effectiveNasaDate ? props.nasaDates.indexOf(props.effectiveNasaDate) : -1;
   const elevationGradientAbsolute = elevationGradient(ABSOLUTE_ELEVATION_STOPS, 0, ABSOLUTE_ELEVATION_MAX_M);
@@ -642,7 +645,7 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
   const sourceName = visibleSource ? HIGH_RESOLUTION_IMAGERY[visibleSource].title : "Sin cobertura a esta escala";
   const sourceResolution = visibleSource ? highResolutionImageryResolution(visibleSource, props.zoom) : "—";
   const sourceAttribution = visibleSource ? HIGH_RESOLUTION_IMAGERY[visibleSource].attribution.replace(/<[^>]+>/g, "") : "";
-  const statusLabel = (status: ExplorationTerrainStatus) => status === "active" ? "Disponible" : status === "partial" ? "Cobertura parcial" : status === "loading" ? "Cargando…" : status === "no-coverage" ? "Sin cobertura" : status === "overzoom" ? "Resolución limitada" : status === "unavailable" ? "WebGL no disponible" : "Desactivado";
+  const statusLabel = (status: ExplorationTerrainStatus) => status === "active" ? "Disponible" : status === "partial" ? "Cobertura parcial" : status === "loading" ? "" : status === "no-coverage" ? "Sin cobertura" : status === "overzoom" ? "Resolución limitada" : status === "unavailable" ? "WebGL no disponible" : "Desactivado";
 
   const setLayerVisibility = (id: CartographicLayerId, visible: boolean) => {
     if (visible) activeSelection.includeLayer(id);
@@ -672,7 +675,7 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
               : props.solarWmsStatus === "error" ? "No se pudo cargar el servicio cartográfico"
                 : props.solarWmsStatus === "publication-unavailable" ? "Publicación cartográfica no disponible"
                   : "Desactivada";
-      const solarStatusLabel = props.solarWmsStatus === "loading" ? "Cargando…"
+      const solarStatusLabel = props.solarWmsStatus === "loading" ? ""
         : props.solarWmsStatus === "image-received" ? "Cobertura no verificada"
           : props.solarWmsStatus === "within-extent" ? "Disponible"
             : props.solarWmsStatus === "outside-extent" ? "Fuera de cobertura"
@@ -736,7 +739,7 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
         </select>
       </label>
       <span className={"topography-state topography-state--" + props.highResolutionStatus} role="status">
-        {props.highResolutionStatus === "loading" ? "Cargando imagen…" : props.highResolutionStatus === "available" ? "Disponible" : props.highResolutionStatus === "partial" ? "Cobertura parcial" : props.highResolutionStatus === "no-coverage" ? "Sin cobertura" : props.highResolutionStatus === "error" ? "Error de conexión" : "Desactivada"}
+        {props.highResolutionStatus === "loading" ? "" : props.highResolutionStatus === "available" ? "Disponible" : props.highResolutionStatus === "partial" ? "Cobertura parcial" : props.highResolutionStatus === "no-coverage" ? "Sin cobertura" : props.highResolutionStatus === "error" ? "Error de conexión" : "Desactivada"}
       </span>
       <InfoTip label="Información de imágenes satelitales">
         {visibleSource
@@ -767,7 +770,7 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
         <Button variant="ghost" size="small" disabled={props.nasaDateLoading || props.nasaDates.length === 0} onClick={() => props.onNasaDateChange("latest")}>Última disponible</Button>
       </div>
       <div className="nasa-status-line" data-state={hasError ? "error" : props.nasaStatus}>
-        <span className="topography-state" role={hasError ? "alert" : "status"}>{nasaStatusLabel(props.nasaStatus, props.nasaDateLoading, props.nasaDateError, props.nasaDateCatalogEmpty, props.nasaDateIsAvailable)}</span>
+        <span className="topography-state" role={hasError ? "alert" : "status"}>{isLayerLoading(id) && props.nasaStatus === "loading" && !props.nasaDateLoading ? "" : nasaStatusLabel(props.nasaStatus, props.nasaDateLoading, props.nasaDateError, props.nasaDateCatalogEmpty, props.nasaDateIsAvailable)}</span>
         <NasaCoverageInfo status={props.nasaStatus} latestDate={latestDate} effectiveDate={props.effectiveNasaDate} notice={props.nasaDateNotice} errorMessage={props.nasaDateErrorMessage} />
       </div>
       {hasError && <Button variant="outline" size="small" onClick={props.onNasaRetry}><RefreshCw size={13} />Reintentar</Button>}
@@ -810,7 +813,7 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
           <option value="20">20 m</option><option value="50">50 m</option><option value="100">100 m</option><option value="200">200 m</option>
         </select>
       </label>
-      <span className="topography-state" role="status">{props.contourStatus === "loading" ? "Calculando en la vista actual…"
+      <span className="topography-state" role="status">{props.contourStatus === "loading" ? isLayerLoading(id) ? "" : "Calculando en la vista actual…"
         : props.contourStatus === "available" ? "Disponible" : props.contourStatus === "partial" ? "Cobertura parcial"
           : props.contourStatus === "no-data" ? "Sin elevación válida en esta zona" : props.contourStatus === "error" ? "No se pudieron calcular"
             : "Desactivadas"}</span>
@@ -920,9 +923,9 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
     <section className="layer-section active-layer-order" aria-labelledby="active-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
       {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <>
-        <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-visible={isVisible(id) ? "true" : "false"} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
+        <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-visible={isVisible(id) ? "true" : "false"} data-loading={isLayerLoading(id) ? "true" : undefined} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
           <details className="active-layer-accordion">
-            <summary><ActiveLayerDragHandle label={activeLabel(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{activeLabel(id)}</span></summary>
+            <summary><ActiveLayerDragHandle label={activeLabel(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{activeLabel(id)}</span>{isLayerLoading(id) && <LoaderCircle className="active-layer-loading-spinner" size={13} aria-hidden="true" />}</summary>
             {renderSettings(id)}
           </details>
           <div className="active-layer-actions">
@@ -968,6 +971,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
   );
   const activeLayers = layers.layerOrder.filter((id) => activeSelection.selectedLayerIds.has(id));
   const layerReorder = useActiveLayerReordering(activeLayers, layers.onReorderLayer);
+  const isLayerLoading = (id: CartographicLayerId) => visible(id) && layers.loadingLayerIds.includes(id);
   const setLayerVisibility = (id: CartographicLayerId, value: boolean) => {
     if (value) activeSelection.includeLayer(id);
     setVisible(id, value);
@@ -983,7 +987,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
       <input id={id} type="range" min="0" max="100" step="5" value={value} onChange={(event) => onChange(Number(event.currentTarget.value))} />
     </label>
   );
-  const statusLabel = (status: IsolatedProps["isolated"]["nasaStatus"] | HighResolutionImageryStatus) => status === "loading" ? "Cargando…"
+  const statusLabel = (status: IsolatedProps["isolated"]["nasaStatus"] | HighResolutionImageryStatus) => status === "loading" ? ""
     : status === "available" ? "Disponible" : status === "partial" ? "Cobertura parcial"
       : status === "unavailable" ? "Sin cobertura" : status === "no-observations" ? "Sin observaciones" : status === "unverified" ? "Cobertura no verificable" : status === "error" ? "Error de conexión" : "Desactivada";
   const renderSettings = (id: CartographicLayerId) => {
@@ -1044,7 +1048,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
       <NasaDateContext latestDate={latestDate} effectiveDate={layers.effectiveNasaDate} notice={layers.nasaDateNotice} />
       <div className="nasa-date-controls"><Button variant="ghost" size="small" disabled={layers.nasaDateLoading || layers.nasaDates.length === 0} onClick={() => layers.onNasaDateChange("latest")}>Última disponible</Button></div>
       <div className="nasa-status-line" data-state={hasError ? "error" : layers.nasaStatus}>
-        <span className="topography-state" role={hasError ? "alert" : "status"}>{nasaStatusLabel(layers.nasaStatus, layers.nasaDateLoading, layers.nasaDateError, layers.nasaDateCatalogEmpty, layers.nasaDateIsAvailable)}</span>
+        <span className="topography-state" role={hasError ? "alert" : "status"}>{isLayerLoading(id) && layers.nasaStatus === "loading" && !layers.nasaDateLoading ? "" : nasaStatusLabel(layers.nasaStatus, layers.nasaDateLoading, layers.nasaDateError, layers.nasaDateCatalogEmpty, layers.nasaDateIsAvailable)}</span>
         <NasaCoverageInfo status={layers.nasaStatus} latestDate={latestDate} effectiveDate={layers.effectiveNasaDate} notice={layers.nasaDateNotice} errorMessage={layers.nasaDateErrorMessage} />
       </div>
       {hasError && <Button variant="outline" size="small" onClick={layers.onNasaRetry}><RefreshCw size={13} />Reintentar</Button>}
@@ -1058,7 +1062,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
           <option value="20">20 m</option><option value="50">50 m</option><option value="100">100 m</option><option value="200">200 m</option>
         </select>
       </label>
-      {layers.contourStatus && <span className="topography-state" role="status">{layers.contourStatus}</span>}
+      {layers.contourStatus && <span className="topography-state" role="status">{isLayerLoading(id) && layers.contourStatus.startsWith("Calculando") ? "" : layers.contourStatus}</span>}
       <div className="layer-switch-setting"><span>Curvas maestras</span><Switch checked={layers.contourMajorLines} onCheckedChange={layers.onContourMajorLinesChange} aria-label="Resaltar curvas maestras" /></div>
       {renderOpacity("Opacidad", "isolated-contour-opacity", layers.contourOpacity, layers.onContourOpacityChange)}
       <InfoTip label="Información de curvas de nivel">{GLOBAL_CONTOUR_LAYER.description} · {GLOBAL_CONTOUR_LAYER.source}. Las curvas se calculan sobre la cuadrícula de elevación del modelo; son una ayuda visual, no cartografía topográfica de precisión.</InfoTip>
@@ -1130,8 +1134,8 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
     </section>
     <section className="layer-section active-layer-order" aria-labelledby="isolated-active-layers-title">
       <div className="layer-section-heading"><h2 className="eyebrow" id="isolated-active-layers-title">CAPAS ACTIVAS</h2><span className="active-layer-count">{activeLayers.length}</span></div>
-      {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-visible={visible(id) ? "true" : "false"} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
-        <details className="active-layer-accordion"><summary><ActiveLayerDragHandle label={title(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{title(id)}</span></summary>{renderSettings(id)}</details>
+      {activeLayers.length === 0 ? <p className="panel-description">Activa una capa para ajustar su visualización.</p> : <div className="active-layer-list" ref={layerReorder.listRef}>{layerReorder.orderedLayers.map((id, index) => <div key={id} className="active-layer-card" data-layer-id={id} data-visible={visible(id) ? "true" : "false"} data-loading={isLayerLoading(id) ? "true" : undefined} data-dragging={layerReorder.dragging === id ? "true" : undefined} data-drop-target={layerReorder.dropTarget === id ? "true" : undefined} onDragOver={(event) => layerReorder.dragOver(id, event)} onDrop={(event) => layerReorder.dropOn(id, event)}>
+        <details className="active-layer-accordion"><summary><ActiveLayerDragHandle label={title(id)} isDragging={layerReorder.dragging === id} onDragStart={() => layerReorder.startDragging(id)} onDragEnd={layerReorder.endDragging} /><span>{title(id)}</span>{isLayerLoading(id) && <LoaderCircle className="active-layer-loading-spinner" size={13} aria-hidden="true" />}</summary>{renderSettings(id)}</details>
         <div className="active-layer-actions"><Switch checked={visible(id)} disabled={id === "topography:elevation" && layers.topographicElevationRequired} onCheckedChange={(value) => setVisible(id, value)} aria-label={(visible(id) ? "Desactivar " : "Activar ") + title(id)} />
           <Button variant="ghost" size="icon" className="active-layer-remove" aria-label={"Retirar " + title(id) + " de Capas activas"} title="Retirar de Capas activas" disabled={id === "topography:elevation" && layers.topographicElevationRequired} onClick={() => removeActiveLayer(id)}><Trash2 size={14} /></Button>
           <Button variant="ghost" size="icon" aria-label={"Bajar " + title(id)} disabled={index === layerReorder.orderedLayers.length - 1} onClick={() => { const neighbor = layerReorder.orderedLayers[index + 1]; if (neighbor) layers.onReorderLayer(id, neighbor); }}><ChevronDown size={14} /></Button>

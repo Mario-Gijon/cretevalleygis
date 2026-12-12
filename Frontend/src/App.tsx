@@ -22,6 +22,7 @@ import { fromLonLat, toLonLat, transformExtent } from "ol/proj.js";
 import type OlMap from "ol/Map.js";
 import { unByKey } from "ol/Observable.js";
 import MapView, { type BaseMapLayers, type MapStatus, type QgisStatus } from "@/components/MapView";
+import { CartographicLoadingIndicator } from "@/components/CartographicLoadingIndicator";
 import { CartographicLayerPanel } from "@/components/CartographicLayerPanel";
 import type { Terrain3DCamera } from "@/components/Terrain3DView";
 import {
@@ -87,6 +88,7 @@ import {
   type SatelliteImageryStatus,
 } from "@/lib/cartographic-layers";
 import type { GlobalContourInterval } from "@/lib/global-terrain-contours";
+import { cartographicLoadLabel, type CartographicLoadId } from "@/lib/cartographic-loading";
 import { booleanPreferenceOrDefault, choicePreferenceOrDefault, colorPreferenceOrDefault, isBoundedPreferenceNumber, numberPreferenceOrDefault, readStoredBooleanPreference } from "@/lib/display-preferences";
 import { useNasaGibsDates } from "@/hooks/useNasaGibsDates";
 import { useSolarProducts } from "@/hooks/useSolarProducts";
@@ -664,6 +666,8 @@ export default function App() {
     loading: true,
     error: false,
   });
+  const [mapCartographicLoadIds, setMapCartographicLoadIds] = useState<CartographicLoadId[]>([]);
+  const [terrain3DCartographicLoadIds, setTerrain3DCartographicLoadIds] = useState<CartographicLoadId[]>([]);
   const highResolutionImagerySource = highResolutionImageryVisible
     ? resolveHighResolutionImagery(highResolutionImageryMode, mapCenter[0], mapCenter[1], mapZoom, highResolutionSourceMemoryRef.current)
     : null;
@@ -724,6 +728,14 @@ export default function App() {
 
   const handleMapStatus = useCallback((status: MapStatus) => {
     setMapStatus(status);
+  }, []);
+  const handleTrackedMapLoads = useCallback((layerIds: CartographicLoadId[]) => {
+    setMapCartographicLoadIds((current) => current.length === layerIds.length
+      && current.every((id, index) => id === layerIds[index]) ? current : layerIds);
+  }, []);
+  const handleTrackedTerrain3DLoads = useCallback((layerIds: CartographicLoadId[]) => {
+    setTerrain3DCartographicLoadIds((current) => current.length === layerIds.length
+      && current.every((id, index) => id === layerIds[index]) ? current : layerIds);
   }, []);
   const issueFitKeyRef = useRef<string | null>(null);
   useEffect(() => {
@@ -1178,6 +1190,55 @@ export default function App() {
 
   const selectedVectorBaseMap: OpenFreeMapId | null = baseMap === "osm" || baseMap === "qgis" || baseMap === "none" ? null : baseMap;
   const selectedVectorStatus = selectedVectorBaseMap ? openFreeMapStatus[selectedVectorBaseMap] : "idle";
+  const cartographicLoadingItems = useMemo(() => {
+    const ids = new Set<CartographicLoadId>();
+    const add = (id: CartographicLoadId, condition: boolean) => { if (condition) ids.add(id); };
+    const isLayerVisible = (id: CartographicLoadId) => {
+      if (id === "base-map") return true;
+      if (id === "nasa-observation") return satelliteImageryVisible
+        && !["error", "no-coverage", "no-observations"].includes(effectiveSatelliteImageryStatus);
+      if (id === "solar-irradiation") return solarPreferences.visible
+        && !["error", "outside-extent", "publication-unavailable", "disabled"].includes(solarWmsStatus);
+      if (id === "high-resolution-imagery") return highResolutionImageryVisible
+        && !["error", "no-coverage", "disabled"].includes(highResolutionImageryStatus);
+      if (id === "geographic:contours") return contoursVisible;
+      if (id.startsWith("topography:")) return topographicVisibility[id.slice(11) as TopographicLayerId];
+      if (id.startsWith("geographic:")) return overlayVisibility[id.slice(11) as GeographicOverlayId];
+      return false;
+    };
+    if (viewMode === "2d") {
+      mapCartographicLoadIds.forEach((id) => { if (isLayerVisible(id)) ids.add(id); });
+      add("base-map", baseMap === "osm" && mapStatus.loading);
+      add("base-map", baseMap === "qgis" && qgisStatus === "loading");
+      add("base-map", Boolean(selectedVectorBaseMap && selectedVectorStatus === "loading"));
+      add("nasa-observation", satelliteImageryVisible && effectiveSatelliteImageryStatus === "loading");
+      add("solar-irradiation", solarPreferences.visible && solarWmsStatus === "loading");
+      add("high-resolution-imagery", highResolutionImageryVisible && highResolutionImageryStatus === "loading");
+      add("geographic:contours", contoursVisible && contourStatus === "loading");
+      if (explorationTerrainStatus === "loading") {
+        (Object.keys(topographicVisibility) as TopographicLayerId[]).forEach((id) => {
+          add(`topography:${id}`, topographicVisibility[id]);
+        });
+      }
+    } else {
+      terrain3DCartographicLoadIds.forEach((id) => { if (isLayerVisible(id)) ids.add(id); });
+      add("nasa-observation", satelliteImageryVisible && effectiveSatelliteImageryStatus === "loading");
+      add("solar-irradiation", solarPreferences.visible && solarWmsStatus === "loading");
+      add("high-resolution-imagery", highResolutionImageryVisible && highResolutionImageryStatus === "loading");
+      add("geographic:contours", contoursVisible && contourStatus === "loading");
+    }
+    return [...ids].map((id) => ({ id, label: cartographicLoadLabel(id) }));
+  }, [
+    baseMap, contourStatus, contoursVisible, effectiveSatelliteImageryStatus,
+    explorationTerrainStatus, highResolutionImageryStatus, highResolutionImageryVisible,
+    mapCartographicLoadIds, mapStatus.loading, openFreeMapStatus, qgisStatus,
+    selectedVectorBaseMap, selectedVectorStatus, satelliteImageryVisible,
+    solarPreferences.visible, solarWmsStatus,
+    terrain3DCartographicLoadIds, topographicVisibility, overlayVisibility, viewMode,
+  ]);
+  const loadingLayerIds = cartographicLoadingItems
+    .map(({ id }) => id)
+    .filter((id): id is CartographicLayerId => id !== "base-map");
 
   const changeViewMode = (nextMode: ViewMode) => {
     if (nextMode === viewMode) return;
@@ -2691,6 +2752,7 @@ export default function App() {
             </div>}
           <CartographicLayerPanel
             mode={viewMode}
+            loadingLayerIds={loadingLayerIds}
             baseMap={baseMap}
             openFreeMapStatus={openFreeMapStatus}
             qgisUnavailable={qgisStatus === "error"}
@@ -3094,6 +3156,7 @@ export default function App() {
             onQgisStatusChange={handleQgisStatusChange}
             onOpenFreeMapStatusChange={handleOpenFreeMapStatusChange}
             onOverlayAvailabilityChange={handleOverlayAvailabilityChange}
+            onCartographicLoadsChange={handleTrackedMapLoads}
             onSatelliteImageryStatusChange={handleSatelliteImageryStatusChange}
             onHighResolutionImageryStatusChange={handleHighResolutionImageryStatusChange}
             onHighResolutionImageryDisplayedSourceChange={handleHighResolutionImageryDisplayedSourceChange}
@@ -3102,6 +3165,7 @@ export default function App() {
             onMapReady={handleMapReady}
             onCenterChange={handleMapCenterChange}
           />
+          <CartographicLoadingIndicator key={`map-${viewMode}`} loads={cartographicLoadingItems} />
           {projectLoadBusy && <div className="project-load-shield" role="status" aria-live="polite">
             <LoaderCircle size={16} className="spinner" aria-hidden="true" />
             <span>Abriendo proyecto. El mapa está protegido mientras se recuperan sus geometrías…</span>
@@ -3142,6 +3206,7 @@ export default function App() {
                 solarOpacity={solarPreferences.opacity}
                 solarRetryRevision={solarWmsRetryRevision}
                 onSolarWmsStatusChange={setSolarWmsStatus}
+                onCartographicLoadsChange={handleTrackedTerrain3DLoads}
                 highResolutionImageryVisible={highResolutionImageryVisible}
                 highResolutionImageryOpacity={highResolutionImageryOpacity}
                 highResolutionImagerySource={highResolutionImagerySource}
@@ -3282,21 +3347,9 @@ export default function App() {
             </Button>
           )}
 
-          {viewMode === "2d" && mapStatus.loading && !mapStatus.ready && (
-            <div className="map-status map-status--loading" role="status">
-              <LoaderCircle size={15} className="spinner" aria-hidden="true" />
-              <span>Cargando el mapa…</span>
-            </div>
-          )}
           {viewMode === "2d" && mapStatus.error && (
             <div className="map-status map-status--error" role="alert">
               No se pudieron cargar algunas teselas. Comprueba tu conexión.
-            </div>
-          )}
-          {viewMode === "2d" && selectedVectorBaseMap && selectedVectorStatus === "loading" && (
-            <div className="map-status map-status--loading" role="status">
-              <LoaderCircle size={15} className="spinner" aria-hidden="true" />
-              <span>Cargando el mapa {OPEN_FREE_MAP_STYLES[selectedVectorBaseMap].title.toLowerCase()}…</span>
             </div>
           )}
           {viewMode === "2d" && baseMapNotice && (

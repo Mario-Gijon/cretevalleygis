@@ -42,6 +42,8 @@ import {
   type TerrainTextureRequest,
 } from "@/lib/terrain-map-textures";
 import { CartographicLayerPanel, InfoTip } from "@/components/CartographicLayerPanel";
+import { CartographicLoadingIndicator } from "@/components/CartographicLoadingIndicator";
+import { cartographicLoadLabel } from "@/lib/cartographic-loading";
 import { GEOGRAPHIC_OVERLAYS, GLOBAL_CONTOUR_LAYER, HIGH_RESOLUTION_IMAGERY, SATELLITE_IMAGERY_SOURCES, SOLAR_CARTOGRAPHIC_LAYER_ID, type CartographicLayerId, type GeographicOverlayId, type HighResolutionImageryMode } from "@/lib/cartographic-layers";
 import { findPreviousNasaObservation, isNasaGibsProductId, nasaOpacityRatio, nasaProductHasNoDataMask, NASA_AUTOMATIC_LOOKBACK_DAYS, preserveGibsDateForProductChange, resolveGibsDateSelection, type NasaGibsDateSelection, type NasaGibsProductId } from "@/lib/nasa-gibs";
 import type { SolarProduct } from "@/lib/solar-products";
@@ -546,6 +548,9 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
   const nasaDatesRef = useRef(nasaDateAvailability.dates);
   nasaDatesRef.current = nasaDateAvailability.dates;
   const [textureStatus, setTextureStatus] = useState<Record<TerrainTextureLayer, TextureLayerStatus>>(idleTextureStatuses);
+  useEffect(() => {
+    if (loadState.status === "loading") setTextureStatus(idleTextureStatuses());
+  }, [loadState.status]);
   const [contourSummary, setContourSummary] = useState<TerrainContourBuildResult | null>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const canvasHostRef = useRef<HTMLDivElement>(null);
@@ -1720,6 +1725,20 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
     scheduleSceneRender(rendererRef.current, sceneRef.current, cameraRef.current, frameRequestRef);
   }, [showContours, contourSummary, contourOpacity, emphasizeMajorContours, theme, rendererVersion]);
 
+  const isolatedLoadingLayerIds: CartographicLayerId[] = loadState.status !== "ready" ? [] : [
+    ...(textureState.imageryVisible && textureStatus.imagery === "loading" ? ["high-resolution-imagery" as const] : []),
+    ...(textureState.nasaVisible && textureStatus.nasa === "loading" ? ["nasa-observation" as const] : []),
+    ...(textureState.solarVisible && textureStatus.solar === "loading" ? [SOLAR_CARTOGRAPHIC_LAYER_ID] : []),
+    ...((Object.keys(TOPOGRAPHIC_LAYERS) as TopographicLayerId[])
+      .filter((id) => textureState.topographicVisibility[id] && textureStatus[`topography:${id}`] === "loading")
+      .map((id) => `topography:${id}` as CartographicLayerId)),
+    ...((Object.keys(GEOGRAPHIC_OVERLAYS) as GeographicOverlayId[])
+      .filter((id) => textureState.geographicVisibility[id] && textureStatus[`geographic:${id}`] === "loading")
+      .map((id) => `geographic:${id}` as CartographicLayerId)),
+    ...(showContours && !contourSummary ? [GLOBAL_CONTOUR_LAYER.id] : []),
+  ];
+  const isolatedLoadingItems = isolatedLoadingLayerIds.map((id) => ({ id, label: cartographicLoadLabel(id) }));
+
   return (
     <div
       className="isolated-terrain-backdrop"
@@ -1770,6 +1789,10 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
             {model && hasRenderableMesh && (
               <div ref={canvasHostRef} className="isolated-terrain-canvas-host" />
             )}
+            {model && hasRenderableMesh && <CartographicLoadingIndicator
+              loads={isolatedLoadingItems}
+              className="cartographic-loading-indicator--isolated"
+            />}
             {loadState.status === "loading" && (
               <div className="isolated-terrain-state" role="status">
                 <LoaderCircle size={20} className="spinner" aria-hidden="true" />
@@ -1876,6 +1899,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
 
             <section className="isolated-terrain-map-textures" aria-label="Capas cartográficas del terreno">
               <CartographicLayerPanel mode="isolated" isolated={{
+                loadingLayerIds: isolatedLoadingLayerIds,
                 imageryVisible: textureState.imageryVisible,
                 imageryMode: textureState.imageryMode,
                 imagerySource: imageryAttributionSource,

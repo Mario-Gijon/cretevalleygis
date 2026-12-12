@@ -7084,6 +7084,50 @@ button {
 .base-map-preview--nasa::before, .base-map-preview--nasa::after,
 .base-map-preview--solar::before, .base-map-preview--solar::after { display: none; }
 
+.cartographic-loading-indicator {
+  position: absolute;
+  z-index: 3;
+  top: 62px;
+  left: 50%;
+  display: inline-flex;
+  max-width: min(420px, calc(100% - 24px));
+  min-height: 31px;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  transform: translateX(-50%);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-raised) 96%, transparent);
+  color: var(--text);
+  box-shadow: 0 3px 13px rgb(5 41 76 / 14%);
+  font-size: 10px;
+  line-height: 1.25;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.cartographic-loading-indicator > span { overflow: hidden; text-overflow: ellipsis; }
+.cartographic-loading-indicator__spinner,
+.active-layer-loading-spinner { flex: 0 0 auto; color: var(--cv-blue); animation: cartographic-loading-spin 1s linear infinite; }
+.app-shell[data-theme="dark"] .cartographic-loading-indicator__spinner,
+.app-shell[data-theme="dark"] .active-layer-loading-spinner { color: #83d7d3; }
+.cartographic-loading-indicator--isolated { top: 14px; }
+.active-layer-loading-spinner { margin-left: auto; }
+.cartographic-layer-panel .topography-state:empty { display: none; }
+
+@keyframes cartographic-loading-spin { to { transform: rotate(360deg); } }
+
+@media (max-width: 640px) {
+  .cartographic-loading-indicator:not(.cartographic-loading-indicator--isolated) { top: 220px; max-width: calc(100% - 24px); }
+  .cartographic-loading-indicator--isolated { top: 12px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cartographic-loading-indicator__spinner,
+  .active-layer-loading-spinner { animation: none; }
+}
+
 .solar-layer-settings { width: 100%; min-width: 0; gap: 8px; }
 .solar-catalog-status { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--muted); font-size: 10px; line-height: 1.4; }
 .solar-catalog-status > span { min-width: 0; }

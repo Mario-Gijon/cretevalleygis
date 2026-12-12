@@ -31,6 +31,7 @@ import type { Feature, FeatureCollection, Geometry } from "geojson";
 import { loadGlobalContourCollections } from "@/lib/global-terrain-contour-source";
 import { lonLatBoundsToWebMercatorExtent, resolveGlobalContourInterval, visibleDemTiles, type GlobalContourInterval } from "@/lib/global-terrain-contours";
 import { buildSolarWmsTileTemplate, isOutsideSolarExtent, shouldRequestSolarWms, type SolarCatalogState, type SolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
+import { CARTOGRAPHIC_LOADING_TIMING, CartographicLoadRegistry, type CartographicLoadId } from "@/lib/cartographic-loading";
 
 export type Terrain3DCamera = {
   center: [number, number];
@@ -67,6 +68,7 @@ type Terrain3DViewProps = {
   solarOpacity: number;
   solarRetryRevision: number;
   onSolarWmsStatusChange: (status: SolarWmsStatus) => void;
+  onCartographicLoadsChange: (layerIds: CartographicLoadId[]) => void;
   highResolutionImageryVisible: boolean;
   highResolutionImageryOpacity: number;
   highResolutionImagerySource: HighResolutionImagerySourceId | null;
@@ -240,6 +242,7 @@ export default function Terrain3DView({
   solarOpacity,
   solarRetryRevision,
   onSolarWmsStatusChange,
+  onCartographicLoadsChange,
   highResolutionImageryVisible,
   highResolutionImageryOpacity,
   highResolutionImagerySource,
@@ -260,6 +263,8 @@ export default function Terrain3DView({
 }: Terrain3DViewProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  const cartographicLoadsCallbackRef = useRef(onCartographicLoadsChange);
+  const cartographicLoadsRegistryRef = useRef<CartographicLoadRegistry | null>(null);
   const exaggerationRef = useRef(exaggeration);
   const themeRef = useRef(theme);
   const currentStyleRef = useRef(styleId);
@@ -318,6 +323,7 @@ export default function Terrain3DView({
   highResolutionStatusRef.current = onHighResolutionImageryStatusChange;
   solarSettingsRef.current = { catalogStatus: solarCatalogStatus, product: solarSelectedProduct, visible: solarVisible, opacity: solarOpacity, retryRevision: solarRetryRevision };
   solarStatusRef.current = onSolarWmsStatusChange;
+  cartographicLoadsCallbackRef.current = onCartographicLoadsChange;
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -325,6 +331,10 @@ export default function Terrain3DView({
 
     setLoadError(null);
     setTerrainTiles({ available: 0, missing: 0 });
+    const cartographicLoads = new CartographicLoadRegistry((layerIds) => cartographicLoadsCallbackRef.current(layerIds));
+    cartographicLoadsRegistryRef.current = cartographicLoads;
+    const initialStyleToken = {};
+    cartographicLoads.begin("base-map", initialStyleToken);
     let map: MapLibreMap;
     try {
       map = new MapLibreMap({
@@ -343,9 +353,72 @@ export default function Terrain3DView({
     } catch (error) {
       const message = error instanceof Error ? error.message : "Este navegador no dispone de WebGL compatible.";
       setLoadError(message);
+      cartographicLoads.finish("base-map", initialStyleToken);
+      cartographicLoadsCallbackRef.current([]);
+      if (cartographicLoadsRegistryRef.current === cartographicLoads) cartographicLoadsRegistryRef.current = null;
       return;
     }
     mapRef.current = map;
+    let styleSourceRevision = 0;
+    let satelliteSourceGeneration = 0;
+    let satelliteSourceId = `${SATELLITE_SOURCE_ID}-${styleSourceRevision}-0`;
+    let satelliteSourceKey = "";
+    let solarSourceGeneration = 0;
+    let solarSourceId = `${SOLAR_SOURCE_ID}-${styleSourceRevision}-0`;
+    let solarSourceKey = "";
+    let highResolutionSourceGeneration = 0;
+    let highResolutionSourceId = `${HIGH_RES_SOURCE_ID}-${styleSourceRevision}-0`;
+    let highResolutionSourceKey = "";
+    let styleWatchdog: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      styleWatchdog = null;
+      cartographicLoads.finish("base-map", initialStyleToken);
+    }, CARTOGRAPHIC_LOADING_TIMING.requestWatchdogMs);
+    const finishInitialStyleLoad = () => {
+      cartographicLoads.finish("base-map", initialStyleToken);
+      if (styleWatchdog) clearTimeout(styleWatchdog);
+      styleWatchdog = null;
+    };
+    const sourceRequests = new Map<string, { token: object; layerIds: CartographicLoadId[]; watchdog: ReturnType<typeof setTimeout> }>();
+    const finishTrackedSource = (sourceId: string) => {
+      const request = sourceRequests.get(sourceId);
+      if (!request) return;
+      clearTimeout(request.watchdog);
+      sourceRequests.delete(sourceId);
+      request.layerIds.forEach((id) => cartographicLoads.finish(id, request.token));
+    };
+    const clearTrackedSources = () => [...sourceRequests.keys()].forEach(finishTrackedSource);
+    const sourceLayerIds = (sourceId: string): CartographicLoadId[] => {
+      if (sourceId === satelliteSourceId) return map.getLayer(SATELLITE_LAYER_ID)
+        && map.getLayoutProperty(SATELLITE_LAYER_ID, "visibility") === "visible" ? ["nasa-observation"] : [];
+      if (sourceId === solarSourceId) return map.getLayer(SOLAR_LAYER_ID)
+        && map.getLayoutProperty(SOLAR_LAYER_ID, "visibility") === "visible" ? [SOLAR_CARTOGRAPHIC_LAYER_ID] : [];
+      if (sourceId === highResolutionSourceId) return map.getLayer(HIGH_RES_LAYER_ID)
+        && map.getLayoutProperty(HIGH_RES_LAYER_ID, "visibility") === "visible" ? ["high-resolution-imagery"] : [];
+      if (sourceId === TERRAIN_SOURCE_ID) return ["topography:elevation"];
+      const customSourceIds = new Set([GEOMETRIES_SOURCE_ID, CONTOUR_SOURCE_ID]);
+      return !customSourceIds.has(sourceId) && Object.hasOwn(map.getStyle()?.sources ?? {}, sourceId) ? ["base-map"] : [];
+    };
+    const handleSourceLoading = (event: { sourceId?: string; isSourceLoaded?: boolean }) => {
+      if (!event.sourceId || event.isSourceLoaded || sourceRequests.has(event.sourceId)) return;
+      const layerIds = [...new Set(sourceLayerIds(event.sourceId))];
+      if (!layerIds.length) return;
+      const token = {};
+      const watchdog = setTimeout(() => finishTrackedSource(event.sourceId!), CARTOGRAPHIC_LOADING_TIMING.requestWatchdogMs);
+      sourceRequests.set(event.sourceId, { token, layerIds, watchdog });
+      layerIds.forEach((id) => cartographicLoads.begin(id, token));
+    };
+    const handleSourceData = (event: { sourceId?: string; isSourceLoaded?: boolean }) => {
+      if (event.sourceId && event.isSourceLoaded) finishTrackedSource(event.sourceId);
+    };
+    const handleIdle = () => {
+      sourceRequests.forEach((_request, sourceId) => {
+        if (map.getSource(sourceId) && map.isSourceLoaded(sourceId)) finishTrackedSource(sourceId);
+      });
+    };
+    map.on("sourcedataloading", handleSourceLoading);
+    map.on("sourcedata", handleSourceData);
+    map.on("idle", handleIdle);
+    map.once("load", finishInitialStyleLoad);
     const navigation = new NavigationControl({ showCompass: true, showZoom: true, visualizePitch: true });
     const scale = new ScaleControl({ unit: "metric" });
     map.addControl(navigation, "top-right");
@@ -467,15 +540,10 @@ export default function Terrain3DView({
     let satelliteProbeKey = "";
     let satelliteProbeController: AbortController | null = null;
     let satelliteProbeMoveTimer: ReturnType<typeof setTimeout> | null = null;
-    let satelliteSourceKey = "";
-    let solarSourceKey = "";
-    let solarSourceId = `${SOLAR_SOURCE_ID}-0`;
-    let solarSourceGeneration = 0;
     let solarLoadedOnce = false;
     let solarHadError = false;
     let highResolutionLoadedOnce = false;
     let highResolutionHadError = false;
-    let highResolutionSourceKey = "";
     const applyImageryOrder = () => {
       const anchor = map.getLayer(GEOMETRY_FILL_LAYER_ID)?.id
         ?? map.getStyle().layers.find((layer) => layer.type === "symbol")?.id;
@@ -528,11 +596,12 @@ export default function Terrain3DView({
         return;
       }
 
-      const nextSourceKey = `${product.id}:${product.cartographic.wms_service_url}:${product.cartographic.wms_layer_name}:${settings.retryRevision}`;
+      const nextSourceKey = `${styleSourceRevision}:${product.id}:${product.cartographic.wms_service_url}:${product.cartographic.wms_layer_name}:${settings.retryRevision}`;
       if (solarSourceKey !== nextSourceKey) {
+        finishTrackedSource(solarSourceId);
         if (map.getLayer(SOLAR_LAYER_ID)) map.removeLayer(SOLAR_LAYER_ID);
         if (map.getSource(solarSourceId)) map.removeSource(solarSourceId);
-        solarSourceId = `${SOLAR_SOURCE_ID}-${++solarSourceGeneration}`;
+        solarSourceId = `${SOLAR_SOURCE_ID}-${styleSourceRevision}-${++solarSourceGeneration}`;
         solarSourceKey = nextSourceKey;
         solarLoadedOnce = false;
         solarHadError = false;
@@ -575,18 +644,20 @@ export default function Terrain3DView({
       }
       const productId = satelliteImagerySourceRef.current;
       const date = satelliteObservationDateRef.current;
-      const nextSatelliteKey = `${productId}:${date ?? "unavailable"}:${satelliteImageryRetryRevisionRef.current}`;
+      const nextSatelliteKey = `${styleSourceRevision}:${productId}:${date ?? "unavailable"}:${satelliteImageryRetryRevisionRef.current}`;
       if (satelliteSourceKey !== nextSatelliteKey) {
+        finishTrackedSource(satelliteSourceId);
         satelliteProbeController?.abort();
         satelliteProbeController = null;
         satelliteProbeKey = "";
         satelliteProbeStatus = null;
         if (map.getLayer(SATELLITE_LAYER_ID)) map.removeLayer(SATELLITE_LAYER_ID);
-        if (map.getSource(SATELLITE_SOURCE_ID)) map.removeSource(SATELLITE_SOURCE_ID);
+        if (map.getSource(satelliteSourceId)) map.removeSource(satelliteSourceId);
+        satelliteSourceId = `${SATELLITE_SOURCE_ID}-${styleSourceRevision}-${++satelliteSourceGeneration}`;
         satelliteSourceKey = nextSatelliteKey;
       }
-      if (!map.getSource(SATELLITE_SOURCE_ID)) {
-        map.addSource(SATELLITE_SOURCE_ID, {
+      if (!map.getSource(satelliteSourceId)) {
+        map.addSource(satelliteSourceId, {
           type: "raster",
           tiles: [nasaGibsMaskedTileTemplate(productId, date ?? "2000-01-01")],
           tileSize: 256,
@@ -603,7 +674,7 @@ export default function Terrain3DView({
         map.addLayer({
           id: SATELLITE_LAYER_ID,
           type: "raster",
-          source: SATELLITE_SOURCE_ID,
+          source: satelliteSourceId,
           minzoom: 0,
           // Keep the layer visible to the map zoom cap; the source itself
           // supplies and overzooms its last native raster tiles.
@@ -649,10 +720,12 @@ export default function Terrain3DView({
       applyImageryOrder();
 
       const highResolutionId = highResolutionSourceRef.current;
-      const nextHighResolutionKey = `${highResolutionId ?? "none"}:${highResolutionVisibleRef.current}`;
+      const nextHighResolutionKey = `${styleSourceRevision}:${highResolutionId ?? "none"}:${highResolutionVisibleRef.current}`;
       if (highResolutionSourceKey !== nextHighResolutionKey) {
+        finishTrackedSource(highResolutionSourceId);
         if (map.getLayer(HIGH_RES_LAYER_ID)) map.removeLayer(HIGH_RES_LAYER_ID);
-        if (map.getSource(HIGH_RES_SOURCE_ID)) map.removeSource(HIGH_RES_SOURCE_ID);
+        if (map.getSource(highResolutionSourceId)) map.removeSource(highResolutionSourceId);
+        highResolutionSourceId = `${HIGH_RES_SOURCE_ID}-${styleSourceRevision}-${++highResolutionSourceGeneration}`;
         highResolutionSourceKey = nextHighResolutionKey;
         highResolutionLoadedOnce = false;
         highResolutionHadError = false;
@@ -663,17 +736,17 @@ export default function Terrain3DView({
         highResolutionStatusRef.current(!highResolutionVisibleRef.current ? "disabled" : "no-coverage");
         return;
       }
-      if (!map.getSource(HIGH_RES_SOURCE_ID)) {
+      if (!map.getSource(highResolutionSourceId)) {
         const tiles = highResolutionId === "pnoa"
           ? [`${HIGH_RESOLUTION_IMAGERY.pnoa.url}?SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1&LAYERS=${HIGH_RESOLUTION_IMAGERY.pnoa.layer}&STYLES=&FORMAT=image/jpeg&TRANSPARENT=false&SRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX={bbox-epsg-3857}`]
           : [HIGH_RESOLUTION_IMAGERY.sentinel2024.urlTemplate];
         const image = HIGH_RESOLUTION_IMAGERY[highResolutionId];
-        map.addSource(HIGH_RES_SOURCE_ID, { type: "raster", tiles, tileSize: 256, minzoom: 0, maxzoom: image.maxZoom, attribution: image.attribution });
+        map.addSource(highResolutionSourceId, { type: "raster", tiles, tileSize: 256, minzoom: 0, maxzoom: image.maxZoom, attribution: image.attribution });
       }
       if (!map.getLayer(HIGH_RES_LAYER_ID)) {
         const firstSymbolLayer = map.getStyle().layers.find((layer) => layer.type === "symbol");
         const beforeId = map.getLayer(HILLSHADE_LAYER_ID)?.id ?? firstSymbolLayer?.id;
-        map.addLayer({ id: HIGH_RES_LAYER_ID, type: "raster", source: HIGH_RES_SOURCE_ID, minzoom: 0, maxzoom: MAX_MAP_ZOOM, paint: { "raster-opacity": highResolutionOpacityRef.current / 100 } }, beforeId);
+        map.addLayer({ id: HIGH_RES_LAYER_ID, type: "raster", source: highResolutionSourceId, minzoom: 0, maxzoom: MAX_MAP_ZOOM, paint: { "raster-opacity": highResolutionOpacityRef.current / 100 } }, beforeId);
       }
       map.setLayoutProperty(HIGH_RES_LAYER_ID, "visibility", "visible");
       map.setPaintProperty(HIGH_RES_LAYER_ID, "raster-opacity", highResolutionOpacityRef.current / 100);
@@ -897,17 +970,18 @@ export default function Terrain3DView({
       // MapLibre aborts requests that are no longer visible after a pan, zoom, or style change.
       // Those cancellations are expected and should not be shown as terrain failures.
       if ((event.error as Error & { name?: string }).name === "AbortError" || /signal is aborted|aborterror/i.test(message)) return;
+      if (sourceId && map.getSource(sourceId) && map.isSourceLoaded(sourceId)) finishTrackedSource(sourceId);
       if (sourceId === solarSourceId) {
         solarHadError = true;
         if (solarSettingsRef.current.visible) solarStatusRef.current("error");
         return;
       }
-      if (sourceId === SATELLITE_SOURCE_ID) {
+      if (sourceId === satelliteSourceId) {
         if (satelliteProbeStatus === "available") satelliteImageryStatusRef.current("partial");
         else if (satelliteProbeStatus !== "no-coverage") satelliteImageryStatusRef.current("error");
         return;
       }
-      if (sourceId === HIGH_RES_SOURCE_ID) {
+      if (sourceId === highResolutionSourceId) {
         highResolutionHadError = true;
         highResolutionStatusRef.current(highResolutionImageryLoadStatus(highResolutionLoadedOnce, highResolutionHadError));
         return;
@@ -923,7 +997,7 @@ export default function Terrain3DView({
         solarLoadedOnce = true;
         solarStatusRef.current(solarHadError ? "error" : "image-received");
       }
-      if (event.sourceId === HIGH_RES_SOURCE_ID && highResolutionVisibleRef.current) {
+      if (event.sourceId === highResolutionSourceId && highResolutionVisibleRef.current) {
         highResolutionLoadedOnce = true;
         highResolutionDisplayedSourceRef.current(highResolutionSourceRef.current);
         highResolutionStatusRef.current(highResolutionImageryLoadStatus(highResolutionLoadedOnce, highResolutionHadError));
@@ -936,7 +1010,17 @@ export default function Terrain3DView({
     };
     const resizeObserver = new ResizeObserver(() => map.resize());
     resizeObserver.observe(containerRef.current);
-    map.on("style.load", applyTerrain);
+    const handleStyleLoad = () => {
+      clearTrackedSources();
+      styleSourceRevision += 1;
+      satelliteSourceKey = "";
+      solarSourceKey = "";
+      highResolutionSourceKey = "";
+      applyTerrain();
+      updateSolarImagery();
+      updateSatelliteImagery();
+    };
+    map.on("style.load", handleStyleLoad);
     map.on("click", handleGeometryClick);
     map.on("moveend", handleMoveEnd);
     map.on("moveend", refreshGlobalContours);
@@ -948,12 +1032,21 @@ export default function Terrain3DView({
     return () => {
       resizeObserver.disconnect();
       unsubscribeTerrainTiles();
-      map.off("style.load", applyTerrain);
+      map.off("style.load", handleStyleLoad);
       map.off("click", handleGeometryClick);
       map.off("moveend", handleMoveEnd);
       map.off("moveend", refreshGlobalContours);
       map.off("error", handleError);
+      map.off("sourcedataloading", handleSourceLoading);
+      map.off("sourcedata", handleSourceData);
+      map.off("idle", handleIdle);
       map.off("sourcedata", handleSatelliteSourceData);
+      map.off("load", finishInitialStyleLoad);
+      if (styleWatchdog) clearTimeout(styleWatchdog);
+      clearTrackedSources();
+      cartographicLoads.clearAll();
+      cartographicLoadsCallbackRef.current([]);
+      if (cartographicLoadsRegistryRef.current === cartographicLoads) cartographicLoadsRegistryRef.current = null;
       map.getCanvas().removeEventListener("webglcontextlost", handleContextLost);
       satelliteProbeController?.abort();
       if (satelliteProbeMoveTimer) clearTimeout(satelliteProbeMoveTimer);
@@ -1017,7 +1110,26 @@ export default function Terrain3DView({
     const map = mapRef.current;
     if (!map || currentStyleRef.current === styleId) return;
     currentStyleRef.current = styleId;
+    const registry = cartographicLoadsRegistryRef.current;
+    const styleToken = {};
+    registry?.begin("base-map", styleToken);
+    let styleWatchdog: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+      styleWatchdog = null;
+      registry?.finish("base-map", styleToken);
+    }, CARTOGRAPHIC_LOADING_TIMING.requestWatchdogMs);
+    const finishStyleLoad = () => {
+      registry?.finish("base-map", styleToken);
+      if (styleWatchdog) clearTimeout(styleWatchdog);
+      styleWatchdog = null;
+      map.off("style.load", finishStyleLoad);
+    };
+    map.on("style.load", finishStyleLoad);
     map.setStyle(terrainStyleUrl(styleId));
+    return () => {
+      if (styleWatchdog) clearTimeout(styleWatchdog);
+      registry?.finish("base-map", styleToken);
+      map.off("style.load", finishStyleLoad);
+    };
   }, [styleId]);
 
   useEffect(() => {

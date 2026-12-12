@@ -77,6 +77,7 @@ import { getSharedTerrariumDataTileSource, TERRARIUM_DATA_GUTTER } from "@/lib/t
 import { loadGlobalContourCollections } from "@/lib/global-terrain-contour-source";
 import { resolveGlobalContourInterval, visibleDemTiles, type GlobalContourInterval } from "@/lib/global-terrain-contours";
 import { isOutsideSolarExtent, shouldRequestSolarWms, type SolarCatalogState, type SolarProduct, type SolarWmsStatus } from "@/lib/solar-products";
+import { CartographicLoadRegistry, trackCartographicSourceLoads, type CartographicLoadId, type CartographicSourceLoadBinding } from "@/lib/cartographic-loading";
 
 export type MapStatus = {
   ready: boolean;
@@ -85,6 +86,17 @@ export type MapStatus = {
 };
 
 type MutableRef<T> = { current: T };
+type CartographicLoadLayer = {
+  getSource: () => object | null;
+  getVisible: () => boolean;
+  on: (eventType: string, listener: () => void) => unknown;
+  un: (eventType: string, listener: () => void) => void;
+};
+type CartographicSourceLoadBinder = (
+  source: object | null,
+  kind: "tile" | "image",
+  getLayerIds: () => CartographicLoadId[],
+) => CartographicSourceLoadBinding;
 const nasaTileAborters = new WeakMap<XYZ, () => void>();
 
 function createNasaObservationSource(productId: NasaGibsProductId, date: string): XYZ {
@@ -435,6 +447,7 @@ type MapViewProps = {
   onQgisStatusChange: (status: QgisStatus) => void;
   onOpenFreeMapStatusChange: (id: OpenFreeMapId, status: OpenFreeMapStatus) => void;
   onOverlayAvailabilityChange: (id: GeographicOverlayId, available: boolean) => void;
+  onCartographicLoadsChange: (layerIds: CartographicLoadId[]) => void;
   onSatelliteImageryStatusChange: (status: SatelliteImageryStatus, coordinates?: NasaGibsTileCoordinate[]) => void;
   onSolarWmsStatusChange: (status: SolarWmsStatus) => void;
   onHighResolutionImageryStatusChange: (status: HighResolutionImageryStatus) => void;
@@ -502,6 +515,7 @@ export default function MapView({
   onQgisStatusChange,
   onOpenFreeMapStatusChange,
   onOverlayAvailabilityChange,
+  onCartographicLoadsChange,
   onSatelliteImageryStatusChange,
   onSolarWmsStatusChange,
   onHighResolutionImageryStatusChange,
@@ -532,6 +546,10 @@ export default function MapView({
   const disposedRef = useRef(false);
   const suspendedRef = useRef(false);
   const activeRef = useRef(active);
+  const cartographicLoadsCallbackRef = useRef(onCartographicLoadsChange);
+  const cartographicLoadsRegistryRef = useRef<CartographicLoadRegistry | null>(null);
+  const externalSourceLoadBinderRef = useRef<CartographicSourceLoadBinder | null>(null);
+  const trackedBaseMapRef = useRef(baseMap);
   const contourSettingsRef = useRef({ visible: contoursVisible, interval: contourInterval, opacity: contourOpacity,
     majorLines: contourMajorLines, labels: contourLabels, width: contourLineWidth, color: contourLineColor });
   const contourRefreshRef = useRef<(() => void) | null>(null);
@@ -545,6 +563,7 @@ export default function MapView({
   solarSettingsRef.current = { active, catalogStatus: solarCatalogStatus, selectedProduct: solarSelectedProduct, visible: solarVisible, opacity: solarOpacity, retryRevision: solarRetryRevision };
   solarStatusCallbackRef.current = onSolarWmsStatusChange;
   activeRef.current = active;
+  cartographicLoadsCallbackRef.current = onCartographicLoadsChange;
   const centerRef = useRef(center);
   const zoomRef = useRef(zoom);
   centerRef.current = center;
@@ -558,8 +577,62 @@ export default function MapView({
   explorationElevationScaleRef.current = explorationElevationScale;
 
   useEffect(() => {
+    if (!active) cartographicLoadsRegistryRef.current?.clearAll();
+  }, [active]);
+
+  useEffect(() => {
+    if (trackedBaseMapRef.current !== baseMap) {
+      cartographicLoadsRegistryRef.current?.clear("base-map");
+      trackedBaseMapRef.current = baseMap;
+    }
+  }, [baseMap]);
+
+  useEffect(() => {
     if (!targetRef.current) return;
     disposedRef.current = false;
+
+    const cartographicLoads = new CartographicLoadRegistry((layerIds) => cartographicLoadsCallbackRef.current(layerIds));
+    cartographicLoadsRegistryRef.current = cartographicLoads;
+    const sourceLoadCleanups = new Set<() => void>();
+    const registerSourceLoads = (
+      source: object | null,
+      kind: "tile" | "image",
+      getLayerIds: () => CartographicLoadId[],
+    ): CartographicSourceLoadBinding => {
+      const binding = trackCartographicSourceLoads(source, kind, cartographicLoads, getLayerIds);
+      if (!source) return binding;
+      let disposed = false;
+      const cleanup = () => {
+        if (disposed) return;
+        disposed = true;
+        binding.cleanup();
+        sourceLoadCleanups.delete(cleanup);
+      };
+      sourceLoadCleanups.add(cleanup);
+      return { cleanup, clearPending: binding.clearPending };
+    };
+    const registerLayerLoads = (
+      layer: CartographicLoadLayer,
+      kind: "tile" | "image",
+      getLayerIds: () => CartographicLoadId[],
+    ) => {
+      let source = layer.getSource();
+      let sourceBinding = registerSourceLoads(source, kind, getLayerIds);
+      const replaceSource = () => {
+        const nextSource = layer.getSource();
+        if (nextSource === source) return;
+        sourceBinding.cleanup();
+        source = nextSource;
+        sourceBinding = registerSourceLoads(source, kind, getLayerIds);
+      };
+      layer.on("change:source", replaceSource);
+      return () => {
+        layer.un("change:source", replaceSource);
+        sourceBinding.cleanup();
+      };
+    };
+    const externalSourceLoadBinder: CartographicSourceLoadBinder = (source, kind, getLayerIds) => registerSourceLoads(source, kind, getLayerIds);
+    externalSourceLoadBinderRef.current = externalSourceLoadBinder;
 
     let pendingTiles = 0;
     let mapReady = false;
@@ -700,6 +773,29 @@ export default function MapView({
       : null;
     topographyLayersRef.current = topographyLayers;
     if (!topographyLayers) explorationStatusRef.current("unavailable");
+    const layerLoadBindingCleanups = [
+      registerLayerLoads(osmLayer as unknown as CartographicLoadLayer, "tile",
+        () => osmLayer.getVisible() && activeRef.current ? ["base-map"] : []),
+      registerLayerLoads(qgisLayer as unknown as CartographicLoadLayer, "image",
+        () => qgisLayer.getVisible() && activeRef.current ? ["base-map"] : []),
+      registerLayerLoads(nasaObservationLayer as unknown as CartographicLoadLayer, "tile",
+        () => nasaObservationLayer.getVisible() && activeRef.current ? ["nasa-observation"] : []),
+      registerLayerLoads(solarLayer as unknown as CartographicLoadLayer, "image",
+        () => solarLayer.getVisible() && activeRef.current ? [SOLAR_CARTOGRAPHIC_LAYER_ID] : []),
+      registerLayerLoads(highResolutionLayer as unknown as CartographicLoadLayer, "tile",
+        () => highResolutionLayer.getVisible() && activeRef.current ? ["high-resolution-imagery"] : []),
+      registerLayerLoads(highResolutionPendingLayer as unknown as CartographicLoadLayer, "tile",
+        () => highResolutionPendingLayer.getVisible() && activeRef.current ? ["high-resolution-imagery"] : []),
+      ...Object.entries(overlayLayers).map(([id, layer]) => registerLayerLoads(layer as unknown as CartographicLoadLayer, "image",
+        () => layer.getVisible() && activeRef.current ? [`geographic:${id as GeographicOverlayId}` as CartographicLoadId] : [])),
+      registerLayerLoads(geographicOverlayCompositeLayer as unknown as CartographicLoadLayer, "image",
+        () => geographicOverlayCompositeLayer.getVisible() && activeRef.current
+          ? overlayCompositeIdsRef.current.map((id) => `geographic:${id}` as CartographicLoadId) : []),
+    ];
+      registerSourceLoads(explorationSource as object | null, "tile", () => activeRef.current
+      ? (Object.entries(topographyLayers ?? {}) as Array<[TopographicLayerId, WebGLTileLayer]>)
+        .filter(([, layer]) => layer.getVisible()).map(([id]) => `topography:${id}` as CartographicLoadId)
+      : []);
     const map = new OlMap({
       target: targetRef.current,
       pixelRatio: window.devicePixelRatio || 1,
@@ -1323,6 +1419,12 @@ export default function MapView({
       map.un("rendercomplete", firstRender);
       map.un("moveend", updateCenter);
       map.un("change:size", updateCenter);
+      layerLoadBindingCleanups.forEach((cleanup) => cleanup());
+      Array.from(sourceLoadCleanups).forEach((cleanup) => cleanup());
+      cartographicLoads.clearAll();
+      if (externalSourceLoadBinderRef.current === externalSourceLoadBinder) externalSourceLoadBinderRef.current = null;
+      if (cartographicLoadsRegistryRef.current === cartographicLoads) cartographicLoadsRegistryRef.current = null;
+      cartographicLoadsCallbackRef.current([]);
       map.un("moveend", refreshGlobalContours);
       map.un("change:size", refreshGlobalContours);
       solarLayer.setVisible(false);
@@ -1751,6 +1853,9 @@ export default function MapView({
           };
           source.on("tileloadend", onLoad);
           source.on("tileloaderror", onError);
+          const sourceBinding = externalSourceLoadBinderRef.current?.(source as object, "tile",
+            () => activeBaseMapRef.current === styleId && activeRef.current ? ["base-map"] : []);
+          if (sourceBinding) cleanups.push(sourceBinding.cleanup);
           cleanups.push(() => {
             if (errorTimer) clearTimeout(errorTimer);
             source.un("tileloadend", onLoad);
