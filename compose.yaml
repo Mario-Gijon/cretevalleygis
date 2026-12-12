@@ -54,7 +54,7 @@ services:
     depends_on:
       qgis-world-data:
         condition: service_completed_successfully
-    cpus: "1.0"
+    cpus: "2.0"
     mem_limit: 1g
     restart: unless-stopped
 

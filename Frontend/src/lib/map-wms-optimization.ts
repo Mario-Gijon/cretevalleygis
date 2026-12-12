@@ -32,5 +32,19 @@ export function compositableGeographicOverlayRun(
 }
 
 export function geographicOverlayWmsLayers(ids: readonly GeographicOverlayId[]): string {
-  return ids.flatMap((id) => GEOGRAPHIC_OVERLAYS[id].layers).join(",");
+  // OpenLayers gives the first user layer the highest z-index, while QGIS WMS
+  // paints LAYERS from first (bottom) to last (top). Reverse the group order,
+  // retaining the scale-variant order inside each group.
+  return [...ids].reverse().flatMap((id) => GEOGRAPHIC_OVERLAYS[id].layers).join(",");
+}
+
+export function isCurrentGeographicOverlayRequest(
+  requestedOverlayIds: readonly GeographicOverlayId[] | undefined,
+  requestViewRevision: number | undefined,
+  currentOverlayIds: readonly GeographicOverlayId[],
+  currentViewRevision: number,
+): boolean {
+  return requestViewRevision === currentViewRevision
+    && requestedOverlayIds?.length === currentOverlayIds.length
+    && requestedOverlayIds.every((id, index) => id === currentOverlayIds[index]);
 }

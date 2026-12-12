@@ -51,7 +51,7 @@ import {
   type SatelliteImageryStatus,
   type GeographicOverlayId,
 } from "@/lib/cartographic-layers";
-import { compositableGeographicOverlayRun, geographicOverlayWmsLayers } from "@/lib/map-wms-optimization";
+import { compositableGeographicOverlayRun, geographicOverlayWmsLayers, isCurrentGeographicOverlayRequest } from "@/lib/map-wms-optimization";
 import { buildGibsTileUrls, gibsViewportTileCoordinates, inspectNasaGibsViewport, loadNasaGibsTileBlob, nasaCoordinateFromOpenLayersTile, NASA_GIBS_PRODUCTS, nasaOpacityRatio, type NasaGibsProductId, type NasaGibsTileCoordinate } from "@/lib/nasa-gibs";
 import { TOPOGRAPHIC_LAYERS, type TopographicLayerId, type TopographicOpacity, type TopographicVisibility } from "@/lib/topographic-layers";
 import { CRETE_CENTER } from "@/lib/map-config";
@@ -1206,13 +1206,17 @@ export default function MapView({
       layer.on("change:visible", onVisibilityChange);
       return { id: overlayId, source, layer, onTileLoad, onTileError, onVisibilityChange };
     });
-    const compositeRequestGroups = new WeakMap<ImageSourceImage, GeographicOverlayId[]>();
+    const compositeRequestGroups = new WeakMap<ImageSourceImage, { overlayIds: GeographicOverlayId[]; viewRevision: number }>();
     const currentCompositeRequestMatches = (event: ImageSourceEvent) => {
-      const requestGroup = compositeRequestGroups.get(event.image);
-      return requestGroup?.join(",") === overlayCompositeIdsRef.current.join(",");
+      const request = compositeRequestGroups.get(event.image);
+      return isCurrentGeographicOverlayRequest(request?.overlayIds, request?.viewRevision,
+        overlayCompositeIdsRef.current, map.getView().getRevision());
     };
     const compositeImageStarted = (event: ImageSourceEvent) => {
-      compositeRequestGroups.set(event.image, [...overlayCompositeIdsRef.current]);
+      compositeRequestGroups.set(event.image, {
+        overlayIds: [...overlayCompositeIdsRef.current],
+        viewRevision: map.getView().getRevision(),
+      });
     };
     const compositeImageLoaded = (event: ImageSourceEvent) => {
       if (!geographicOverlayCompositeLayer.getVisible() || !currentCompositeRequestMatches(event)) return;
@@ -1221,7 +1225,7 @@ export default function MapView({
     const compositeImageFailed = (event: ImageSourceEvent) => {
       if (!geographicOverlayCompositeLayer.getVisible() || overlayCompositeIdsRef.current.length === 0
         || !currentCompositeRequestMatches(event)) return;
-      const failedIds = [...(compositeRequestGroups.get(event.image) ?? [])];
+      const failedIds = [...(compositeRequestGroups.get(event.image)?.overlayIds ?? [])];
       overlayCompositeIdsRef.current = [];
       geographicOverlayCompositeLayer.setVisible(false);
       failedIds.forEach((id) => {
