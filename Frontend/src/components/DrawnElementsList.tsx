@@ -44,9 +44,11 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
   const [actionSelectionOpen, setActionSelectionOpen] = useState(false);
   const [actionSelectionQuery, setActionSelectionQuery] = useState("");
   const [actionSelectedIds, setActionSelectedIds] = useState<string[]>([]);
-  const polygonCount = elements.filter((element) => isSurfaceGeometryType(element.geometryType)).length;
   const selectedActionAreas = useMemo(() => elements.filter((element) => actionSelectedIds.includes(element.id)
     && isSurfaceGeometryType(element.geometryType)), [actionSelectedIds, elements]);
+  const actionSelectionSummary = selectedActionAreas.length === actionSelectedIds.length
+    ? `${selectedActionAreas.length} ${selectedActionAreas.length === 1 ? "área seleccionada" : "áreas seleccionadas"}`
+    : `${actionSelectedIds.length} ${actionSelectedIds.length === 1 ? "elemento" : "elementos"} · ${selectedActionAreas.length} ${selectedActionAreas.length === 1 ? "área" : "áreas"}`;
   const selectionSearch = actionSelectionQuery.trim().toLocaleLowerCase("es");
   const actionSelectionElements = elements.filter((element) => !selectionSearch
     || `${element.name} ${geometryLabels[element.geometryType]}`.toLocaleLowerCase("es").includes(selectionSearch));
@@ -74,14 +76,9 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
         </div>
         {elements.length > 0 && (
           <div className="drawn-elements-heading-actions">
-            {polygonCount >= 2 && (
-              <button type="button" className="drawn-elements-compare" onClick={() => onCompare()}>
-                <Scale size={14} aria-hidden="true" /> Comparar áreas
-              </button>
-            )}
             <button type="button" className={`drawn-elements-select${actionSelectionOpen ? " is-active" : ""}`} aria-pressed={actionSelectionOpen}
               onClick={() => setActionSelectionOpen((current) => !current)}>
-              <ListChecks size={14} aria-hidden="true" /> {actionSelectionOpen ? "Cerrar selección" : "Seleccionar"}
+              <ListChecks size={14} aria-hidden="true" /> {actionSelectionOpen ? "Ocultar selección" : "Seleccionar elementos"}
             </button>
             <span className="drawn-elements-count" aria-label={`${elements.length} elementos`}>{elements.length}</span>
           </div>
@@ -89,7 +86,6 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
       </div>
       {actionSelectionOpen && elements.length > 0 && (
         <div className="drawn-elements-action-selection" aria-label="Selección para comparar u operar">
-          <p>Selecciona elementos para comparar u operar. Esta selección no cambia el elemento enfocado en el mapa.</p>
           <label className="drawn-elements-search">
             <Search size={14} aria-hidden="true" />
             <span className="sr-only">Buscar elementos</span>
@@ -111,30 +107,22 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
             })}
             {actionSelectionElements.length === 0 && <span className="drawn-elements-action-empty">No hay coincidencias.</span>}
           </div>
-          <div className="drawn-elements-action-footer">
-            <span>{actionSelectedIds.length} seleccionados{selectedActionAreas.length !== actionSelectedIds.length ? ` · ${selectedActionAreas.length} áreas` : ""}</span>
-            <Button type="button" variant="outline" size="small" disabled={selectedActionAreas.length < 2}
-              onClick={() => onCompare(selectedActionAreas.map((element) => element.id))}>
-              <Scale size={13} aria-hidden="true" /> Comparar áreas
-            </Button>
-            <Button type="button" variant="primary" size="small" disabled={!previewsAvailable || actionSelectedIds.length === 0}
-              title={!previewsAvailable ? "Vuelve a 2D para previsualizar operaciones geométricas." : undefined}
-              onClick={() => onGeometryOperations(actionSelectedIds)}>
-              <GitCompareArrows size={13} aria-hidden="true" /> Operar elementos
-            </Button>
-            {actionSelectedIds.length > 0 && <button type="button" className="drawn-elements-clear-selection" onClick={() => setActionSelectedIds([])}>Limpiar</button>}
-          </div>
         </div>
       )}
-      {elements.length >= 1 && previewsAvailable && (
-        <button
-          type="button"
-          className="drawn-elements-operations"
-          aria-label="Operaciones geométricas"
-          onClick={() => onGeometryOperations()}
-        >
-          <GitCompareArrows size={14} aria-hidden="true" /> Operaciones geométricas
-        </button>
+      {(actionSelectionOpen || actionSelectedIds.length > 0) && elements.length > 0 && (
+        <div className="drawn-elements-action-footer" aria-label="Acciones para la selección">
+          <span>{actionSelectionSummary}</span>
+          <Button type="button" variant="outline" size="small" disabled={selectedActionAreas.length < 2}
+            onClick={() => onCompare(selectedActionAreas.map((element) => element.id))}>
+            <Scale size={13} aria-hidden="true" /> Comparar
+          </Button>
+          <Button type="button" variant="outline" size="small" disabled={!previewsAvailable || elements.length === 0}
+            title={!previewsAvailable ? "Vuelve a 2D para previsualizar operaciones geométricas." : undefined}
+            onClick={() => onGeometryOperations(actionSelectedIds)}>
+            <GitCompareArrows size={13} aria-hidden="true" /> Operaciones
+          </Button>
+          {actionSelectedIds.length > 0 && <button type="button" className="drawn-elements-clear-selection" onClick={() => setActionSelectedIds([])}>Limpiar</button>}
+        </div>
       )}
       {elements.length >= 1 && !previewsAvailable && (
         <p className="geometry-preview-availability">Vuelve a 2D para previsualizar operaciones geométricas.</p>

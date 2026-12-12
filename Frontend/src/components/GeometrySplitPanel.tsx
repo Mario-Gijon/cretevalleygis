@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { Scissors, LocateFixed, Trash2, Undo2, X, Check, LoaderCircle, Eye, EyeOff, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
@@ -19,11 +20,18 @@ function elementHasSurfaceGeoJSON(element: DrawnElement): boolean {
 }
 
 export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: GeometrySplitPanelProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
   const surfaces = elements.filter(elementHasSurfaceGeoJSON);
   const selected = split.selectedSource;
   const usedVertices = split.budget.vertexCount + (split.isDrawing ? split.drawingVertexCount : 0);
 
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+
   return (
+    <dialog ref={dialogRef} className="geometry-operations-dialog" aria-labelledby="geometry-split-title" onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>
     <section className="geometry-operations-panel geometry-split-panel" aria-labelledby="geometry-split-title">
       <div className="geometry-operations-heading">
         <div>
@@ -245,5 +253,6 @@ export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: Geom
             : "Selecciona una superficie y completa al menos un corte."}
       </p>
     </section>
+    </dialog>
   );
 }

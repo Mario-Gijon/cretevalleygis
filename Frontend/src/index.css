@@ -7793,6 +7793,158 @@ button {
   .issue-selector .project-manager-dialog__footer > .issue-footer-primary { min-width: 0; }
 }
 
+/* DEMO.02.UX.AREAS: compact selection actions and guided geometry-operation dialog. */
+.drawn-elements-action-selection {
+  gap: 7px;
+  margin-bottom: 5px;
+  padding: 8px;
+}
+.drawn-elements-action-list { max-height: 176px; }
+.drawn-elements-action-footer {
+  gap: 5px;
+  margin: 0 0 7px;
+  padding: 6px 2px 0;
+}
+.drawn-elements-action-footer > span { font-size: 10px; }
+.drawn-elements-action-footer .button { min-height: 28px; padding-inline: 8px; font-size: 10px; }
+.drawn-elements-clear-selection { padding: 5px; }
+.geometry-persistence--pending .geometry-persistence-status { font-weight: 560; }
+
+dialog.geometry-operations-dialog {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  width: min(900px, calc(100vw - 28px));
+  max-width: none;
+  max-height: calc(100dvh - 28px);
+  margin: 0;
+  transform: translate(-50%, -50%);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 22px 70px rgb(3 23 43 / 28%);
+}
+dialog.geometry-operations-dialog::backdrop { background: rgb(5 26 44 / 58%); backdrop-filter: blur(2px); }
+.geometry-operations-dialog .geometry-operations-panel {
+  gap: 0;
+  max-height: calc(100dvh - 28px);
+  margin: 0;
+  padding: 20px 22px 18px;
+  overflow: auto;
+  border: 0;
+  border-radius: 0;
+  background: var(--surface);
+  box-shadow: none;
+}
+.geometry-operations-dialog .geometry-split-panel { max-height: none; overflow: visible; }
+.geometry-operations-dialog .geometry-operations-heading {
+  margin: 0 0 15px;
+  padding: 0 0 13px;
+  border-bottom: 1px solid var(--border);
+}
+.geometry-operations-dialog .geometry-operations-heading h3 { font-size: 17px; }
+.geometry-operations-dialog .geometry-operations-heading p { margin: 4px 0 0; color: var(--muted); font-size: 11px; }
+.geometry-operations-steps {
+  display: flex;
+  justify-content: center;
+  gap: clamp(16px, 5vw, 48px);
+  margin: 0 0 16px;
+  padding: 0;
+  list-style: none;
+}
+.geometry-operations-steps li { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; }
+.geometry-operations-steps li > span { display: grid; width: 23px; height: 23px; place-items: center; border: 1px solid var(--border-strong); border-radius: 50%; font-size: 10px; font-weight: 650; }
+.geometry-operations-steps li.is-current { color: var(--text); font-weight: 680; }
+.geometry-operations-steps li.is-current > span { border-color: var(--cv-blue); background: var(--accent-soft); color: var(--cv-blue); }
+.geometry-operations-steps li.is-complete > span { border-color: var(--cv-teal); background: var(--cv-teal); color: #fff; }
+.geometry-operations-stage { display: grid; gap: 14px; }
+.geometry-operations-stage-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.geometry-operations-stage-heading h4 { margin: 0; color: var(--text); font-size: 15px; font-weight: 680; }
+.geometry-operations-stage-heading p { margin: 4px 0 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+.geometry-operations-change { display: inline-flex; align-items: center; gap: 4px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface-soft); color: var(--muted); font: inherit; font-size: 10px; cursor: pointer; }
+.geometry-operation-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.geometry-operation-card {
+  display: grid;
+  min-width: 0;
+  min-height: 91px;
+  grid-template-columns: 58px minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-soft);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 140ms ease, background-color 140ms ease, box-shadow 140ms ease;
+}
+.geometry-operation-card:hover { border-color: var(--border-strong); background: var(--surface); }
+.geometry-operation-card.is-selected { border-color: var(--cv-blue); background: var(--accent-soft); box-shadow: 0 0 0 1px color-mix(in srgb, var(--cv-blue) 30%, transparent); }
+.geometry-operation-card:focus-visible { outline: 2px solid var(--cv-teal); outline-offset: 2px; }
+.geometry-operation-card > svg { width: 58px; height: 48px; }
+.geometry-operation-card__copy { display: grid; min-width: 0; gap: 4px; }
+.geometry-operation-card__copy strong { color: var(--text); font-size: 11px; font-weight: 680; }
+.geometry-operation-card__copy small { color: var(--muted); font-size: 10px; line-height: 1.35; }
+.geometry-operation-card__illustration { display: grid; width: 54px; height: 44px; place-items: center; border-radius: 8px; background: var(--accent-soft); color: var(--cv-blue); }
+.geometry-operation-card__illustration svg { width: 50px; height: 42px; }
+.geometry-operation-card--split { grid-template-columns: 54px minmax(0, 1fr) 16px; }
+.geometry-operation-card--split > svg:last-child { width: 15px; height: 15px; }
+.geometry-operation-illustration__split-area { fill: color-mix(in srgb, var(--cv-teal) 18%, transparent); stroke: #327f86; stroke-width: 1.8; }
+.geometry-operation-illustration__split-line { fill: none; stroke: #c84954; stroke-width: 2.4; stroke-linecap: round; stroke-dasharray: 3 2; }
+.geometry-operation-illustration__shape { fill: color-mix(in srgb, var(--cv-teal) 65%, #fff); stroke: #327f86; stroke-width: 1.5; }
+.geometry-operation-illustration__shape--second { fill: color-mix(in srgb, var(--cv-blue) 55%, #fff); stroke: #2f6790; }
+.geometry-operation-illustration__outline { fill: color-mix(in srgb, var(--cv-blue) 10%, transparent); stroke: #4586a7; stroke-width: 1.6; }
+.geometry-operation-illustration__intersection { fill: #b2d85b; stroke: #718e2b; stroke-width: 1.3; }
+.geometry-operation-illustration__gap { fill: var(--surface-soft); }
+.geometry-operation-illustration__hull { fill: color-mix(in srgb, var(--cv-teal) 20%, transparent); stroke: #39808a; stroke-width: 1.7; stroke-dasharray: 3 2; }
+.geometry-operation-illustration__points circle { fill: var(--cv-blue); stroke: var(--surface); stroke-width: 1; }
+.geometry-operation-illustration__before { fill: none; stroke: #92a4b2; stroke-width: 2; stroke-dasharray: 3 2; }
+.geometry-operation-illustration__after { fill: color-mix(in srgb, var(--cv-teal) 16%, transparent); stroke: #327f86; stroke-width: 2; }
+.geometry-operations-step-content { display: grid; gap: 11px; }
+.geometry-operations-step-content .geometry-operations-area-picker { max-height: 280px; }
+.geometry-operations-step-content .geometry-operations-area-list { max-height: 228px; }
+.geometry-operations-step-content .geometry-operations-field { max-width: 420px; }
+.geometry-operations-selection-summary { min-height: 30px; padding: 7px 9px; border-radius: 7px; background: var(--surface-soft); }
+.geometry-operations-stage-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 7px; padding-top: 11px; border-top: 1px solid var(--border); }
+.geometry-operations-stage-actions > :first-child { margin-right: auto; }
+.geometry-operations-stage-actions .button { min-height: 34px; }
+.geometry-operations-loading { display: flex; align-items: center; gap: 9px; padding: 16px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-soft); color: var(--muted); font-size: 12px; }
+.geometry-operations-loading .button { margin-left: auto; }
+.geometry-operations-result-legend { display: flex; flex-wrap: wrap; gap: 8px 18px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-soft); color: var(--muted); font-size: 10px; }
+.geometry-operations-result-legend > span { display: inline-flex; align-items: center; gap: 7px; }
+.geometry-operations-result-legend i { width: 20px; height: 12px; border-radius: 3px; }
+.geometry-operations-result-legend__input { border: 1px solid #34799d; background: color-mix(in srgb, var(--cv-blue) 14%, transparent); }
+.geometry-operations-result-legend__result { border: 2px dashed #05294c; background: rgb(194 232 18 / 32%); }
+.geometry-operations-dialog .geometry-operations-result { gap: 4px; padding: 13px; font-size: 12px; }
+.geometry-operations-dialog .geometry-operations-result strong { color: var(--text); font-size: 16px; }
+.geometry-operations-result-details { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; color: var(--muted); font-size: 10px; }
+.geometry-operations-result-details > summary { cursor: pointer; font-weight: 620; }
+.geometry-operations-result-detail-list { display: grid; gap: 4px; padding-top: 8px; }
+.geometry-operations-technical-note { display: block; padding-top: 7px; color: var(--muted); font-size: 9px; }
+
+@media (max-width: 720px) {
+  dialog.geometry-operations-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 16px); border-radius: 13px; }
+  .geometry-operations-dialog .geometry-operations-panel { max-height: calc(100dvh - 16px); padding: 14px; }
+  .geometry-operation-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .geometry-operation-card { min-height: 88px; grid-template-columns: 44px minmax(0, 1fr); gap: 6px; padding: 7px; }
+  .geometry-operation-card > svg { width: 44px; }
+  .geometry-operation-card__copy strong { font-size: 10px; }
+  .geometry-operation-card__copy small { font-size: 9px; }
+  .geometry-operation-card__illustration { width: 42px; }
+}
+@media (max-width: 440px) {
+  .geometry-operation-cards { grid-template-columns: minmax(0, 1fr); }
+  .geometry-operation-card { min-height: 68px; grid-template-columns: 50px minmax(0, 1fr); }
+  .geometry-operation-card > svg { width: 50px; height: 44px; }
+  .geometry-operations-steps { justify-content: space-between; gap: 5px; }
+  .geometry-operations-steps li { gap: 4px; font-size: 9px; }
+  .geometry-operations-stage-actions { justify-content: stretch; }
+  .geometry-operations-stage-actions .button { flex: 1 1 auto; }
+}
+
 /* DEMO.02.UX.COMPARISON.2: one scroll area for the independent GIS selector. */
 .objective-comparison-controls--single-scroll {
   max-height: none;
