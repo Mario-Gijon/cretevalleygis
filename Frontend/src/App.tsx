@@ -66,7 +66,7 @@ import { isSurfaceGeometryType } from "@/lib/geometry-types";
 import { getProject, isGeometryRepresentableInWebMercator, loadProject, PersistenceApiError, type GISProject } from "@/lib/projects-api";
 import { savePendingSequentially } from "@/lib/project-switch-saves";
 import { OBJECTIVE_CRITERIA } from "@/lib/objective-criteria";
-import { evaluateSolarObjectiveCell, isCurrentSolarSnapshotForIdentity, SOLAR_OBJECTIVE_CRITERIA } from "@/lib/solar-objective-criteria";
+import { defaultComparisonCriterionIds, evaluateSolarObjectiveCell, isCurrentSolarSnapshotForIdentity, SOLAR_OBJECTIVE_CRITERIA } from "@/lib/solar-objective-criteria";
 import { CRETE_CENTER } from "@/lib/map-config";
 import type { SearchSelection } from "@/lib/place-search";
 import { buildDssIssueReturnUrl, buildDssReturnUrl } from "@/lib/dss-integration";
@@ -413,7 +413,10 @@ export default function App() {
     setProjectSwitchRequest(next);
   }, []);
   const [comparisonAreaIds, setComparisonAreaIds] = useState<string[] | null>(null);
-  const [comparisonCriterionIds, setComparisonCriterionIds] = useState(() => OBJECTIVE_CRITERIA.map((criterion) => criterion.id));
+  const [comparisonCriterionIds, setComparisonCriterionIds] = useState(() => defaultComparisonCriterionIds(
+    OBJECTIVE_CRITERIA.map((criterion) => criterion.id),
+    !dssIntegrationState,
+  ));
   const comparisonHasUnsavedRef = useRef(false);
   const comparisonWriteBusyRef = useRef(false);
   const comparisonSaveActionRef = useRef<(() => Promise<boolean>) | null>(null);
@@ -2271,13 +2274,16 @@ export default function App() {
     setGeometryOperationsOpen(false);
     setComparisonOpen(false);
     setComparisonAreaIds(null);
-    setComparisonCriterionIds(OBJECTIVE_CRITERIA.map((criterion) => criterion.id));
+    setComparisonCriterionIds(defaultComparisonCriterionIds(
+      OBJECTIVE_CRITERIA.map((criterion) => criterion.id),
+      !dssIntegrationState,
+    ));
     setComparisonUnsavedState(false);
     setAreaPanelView("list");
     setPanelTab("areas");
     setIsolatedTerrainTarget(null);
     elevationProfiles.closePanel();
-  }, [elevationProfiles.closePanel, geometryBuffer.clearPreview, geometryOperations.clearPreview, geometrySplit.close, setComparisonUnsavedState, terrainAnalysis.resetWorkspace]);
+  }, [dssIntegrationState, elevationProfiles.closePanel, geometryBuffer.clearPreview, geometryOperations.clearPreview, geometrySplit.close, setComparisonUnsavedState, terrainAnalysis.resetWorkspace]);
 
   const performProjectSelection = useCallback(async (
     targetId: string | null,

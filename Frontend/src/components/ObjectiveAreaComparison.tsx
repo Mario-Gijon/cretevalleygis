@@ -10,6 +10,7 @@ import type { SolarCatalogState, SolarProduct } from "@/lib/solar-products";
 import {
   evaluateSolarObjectiveCell,
   haveCompatibleSolarAlgorithmVersions,
+  isCurrentSolarComparisonRun,
   isCurrentSolarSnapshotForIdentity,
   SINGLE_CELL_SOLAR_COMPARISON_HELP,
   SOLAR_OBJECTIVE_CATEGORY,
@@ -526,7 +527,7 @@ export function ObjectiveAreaComparison({
           continue;
         }
         if (geometryIsPending) {
-          cells.set(key, { status: "invalidated", value: null, coveragePercent: null, validCellCount: null, algorithmVersion: null, singleCell: false, message: "Guarda la geometría para consultar resultados de su revisión." });
+          cells.set(key, { status: "invalidated", value: null, coveragePercent: null, validCellCount: null, algorithmVersion: null, singleCell: false, message: "El resultado disponible corresponde a la revisión anterior." });
           continue;
         }
         cells.set(key, evaluateSolarObjectiveCell(criterion, product, undefined));
@@ -540,7 +541,7 @@ export function ObjectiveAreaComparison({
           const key = `${area.id}:${criterion.id}`;
           const cell = cells.get(key);
           if (cell && (cell.status === "available" || cell.status === "partial_data") && cell.value !== null) {
-            cells.set(key, { ...cell, status: "incompatible", value: null, message: "Las áreas usan versiones científicas distintas." });
+            cells.set(key, { ...cell, status: "incompatible", value: null, message: "Los análisis se hicieron con métodos distintos." });
           }
         }
       }
@@ -657,23 +658,27 @@ export function ObjectiveAreaComparison({
     solarRunControllerRef.current?.abort();
     const controller = new AbortController();
     solarRunControllerRef.current = controller;
+    const isCurrentRun = () => isCurrentSolarComparisonRun(controller, solarRunControllerRef.current);
     const total = solarCalculationTargets.length;
     const errors: string[] = [];
     setSolarRun({ running: true, completed: 0, total, current: "", error: null });
     try {
       for (let index = 0; index < solarCalculationTargets.length; index += 1) {
-        if (controller.signal.aborted) break;
+        if (!isCurrentRun()) break;
         const target = solarCalculationTargets[index];
         setSolarRun({ running: true, completed: index, total, current: `${target.area.name} · ${target.product.source} · ${target.product.plane === "horizontal" ? "Horizontal" : "Inclinación óptima"}`, error: null });
         try {
           await onAnalyzeSolar(target.area, target.product, controller.signal, target.force);
         } catch (error) {
-          if (controller.signal.aborted) break;
+          if (!isCurrentRun()) break;
           errors.push(`${target.area.name} · ${target.product.source} ${target.product.plane === "horizontal" ? "horizontal" : "inclinación óptima"}: ${error instanceof Error ? error.message : "No se pudo completar el análisis solar."}`);
         }
-        setSolarRun((current) => ({ ...current, completed: index + 1 }));
+        if (!isCurrentRun()) break;
+        setSolarRun((current) => isCurrentRun() ? { ...current, completed: index + 1 } : current);
       }
-      setSolarRun({ running: false, completed: controller.signal.aborted ? 0 : total, total, current: "", error: errors.length > 0 ? errors.join(" · ") : controller.signal.aborted ? "Análisis solar detenido." : null });
+      if (isCurrentRun()) {
+        setSolarRun({ running: false, completed: total, total, current: "", error: errors.length > 0 ? errors.join(" · ") : null });
+      }
     } finally {
       if (solarRunControllerRef.current === controller) solarRunControllerRef.current = null;
     }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { evaluateSolarObjectiveCell, haveCompatibleSolarAlgorithmVersions, isCurrentSolarSnapshotForIdentity, SINGLE_CELL_SOLAR_COMPARISON_HELP, SOLAR_OBJECTIVE_CRITERIA } from "../src/lib/solar-objective-criteria.ts";
+import { defaultComparisonCriterionIds, evaluateSolarObjectiveCell, haveCompatibleSolarAlgorithmVersions, isCurrentSolarComparisonRun, isCurrentSolarSnapshotForIdentity, SINGLE_CELL_SOLAR_COMPARISON_HELP, SOLAR_OBJECTIVE_CRITERIA } from "../src/lib/solar-objective-criteria.ts";
 import { OBJECTIVE_CRITERIA, OBJECTIVE_CRITERION_CATEGORIES } from "../src/lib/objective-criteria.ts";
 
 const product = {
@@ -88,6 +88,8 @@ const savedDetail = {
 assert.equal(SOLAR_OBJECTIVE_CRITERIA.length, 4);
 assert.equal(OBJECTIVE_CRITERIA.length, 21);
 assert.equal(OBJECTIVE_CRITERIA.length + SOLAR_OBJECTIVE_CRITERIA.length, 25);
+assert.equal(defaultComparisonCriterionIds(OBJECTIVE_CRITERIA.map((item) => item.id), true).length, 25, "the independent GIS comparison defaults to all 25 criteria");
+assert.deepEqual(defaultComparisonCriterionIds(OBJECTIVE_CRITERIA.map((item) => item.id), false), OBJECTIVE_CRITERIA.map((item) => item.id), "the formal DSS criterion selection remains the original 21");
 assert.deepEqual([...OBJECTIVE_CRITERION_CATEGORIES.map((item) => item.id), "solar"], ["geometry", "elevation", "slope", "aspect", "solar"]);
 assert.deepEqual(SOLAR_OBJECTIVE_CRITERIA.map((item) => item.name), [
   "ERA5 · Horizontal", "ERA5 · Inclinación óptima", "SARAH3 · Horizontal", "SARAH3 · Inclinación óptima",
@@ -118,6 +120,12 @@ assert.equal(evaluateSolarObjectiveCell(criterion, product, { ...result, product
 assert.equal(evaluateSolarObjectiveCell(criterion, product, { ...result, algorithm_version: "" }).status, "incompatible");
 assert.equal(haveCompatibleSolarAlgorithmVersions([singleCell, { ...singleCell, algorithmVersion: "solar-zonal-3.0" }]), false, "areas from different scientific versions cannot share one criterion row");
 assert.equal(haveCompatibleSolarAlgorithmVersions([singleCell, { ...singleCell, algorithmVersion: "solar-zonal-2.0" }]), true);
+const firstRun = new AbortController();
+const secondRun = new AbortController();
+assert.equal(isCurrentSolarComparisonRun(firstRun, firstRun), true);
+assert.equal(isCurrentSolarComparisonRun(firstRun, secondRun), false, "an older calculation cannot update a newer run");
+firstRun.abort();
+assert.equal(isCurrentSolarComparisonRun(firstRun, firstRun), false, "a stopped calculation cannot update run state");
 assert.equal(evaluateSolarObjectiveCell(criterion, { ...product, availability: { state: "not_installed", installed: false, verified: false } }, result).status, "unavailable");
 
 console.log("Solar objective comparison product, version, coverage, no-data, and single-cell regressions passed.");

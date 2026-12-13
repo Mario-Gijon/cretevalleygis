@@ -57,6 +57,16 @@ export const SOLAR_OBJECTIVE_CATEGORY = { id: "solar", name: "Energía solar" } 
 
 export const SINGLE_CELL_SOLAR_COMPARISON_HELP = "La superficie con datos válidos está representada por una única celda solar. El resultado permite estimar la irradiación media de esa superficie, pero no distinguir pequeñas variaciones dentro del terreno.";
 
+export function defaultComparisonCriterionIds(terrainCriterionIds: readonly string[], includeSolar: boolean): string[] {
+  return includeSolar
+    ? [...terrainCriterionIds, ...SOLAR_OBJECTIVE_CRITERIA.map((criterion) => criterion.id)]
+    : [...terrainCriterionIds];
+}
+
+export function isCurrentSolarComparisonRun(run: AbortController, activeRun: AbortController | null): boolean {
+  return activeRun === run && !run.signal.aborted;
+}
+
 export function haveCompatibleSolarAlgorithmVersions(evaluations: readonly { status: string; value: number | null; algorithmVersion: string | null }[]): boolean {
   const versions = new Set(evaluations
     .filter((cell) => (cell.status === "available" || cell.status === "partial_data") && cell.value !== null)
