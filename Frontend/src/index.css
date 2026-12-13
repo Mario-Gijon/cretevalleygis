@@ -8275,6 +8275,23 @@ dialog.geometry-operations-dialog.is-spatial-review {
   font-size: 9px;
   text-align: left;
 }
+.objective-cell-tooltip {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 5px);
+  right: 0;
+  width: min(290px, 70vw);
+  padding: 9px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--surface);
+  box-shadow: 0 8px 26px rgb(5 41 76 / 18%);
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.45;
+  text-align: left;
+}
 .objective-matrix-cell-status { display: flex; align-items: center; justify-content: flex-end; gap: 3px; }
 .comparison-quality-details {
   flex: 0 0 auto;

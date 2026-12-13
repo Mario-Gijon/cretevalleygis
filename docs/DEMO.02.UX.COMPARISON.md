@@ -15,9 +15,9 @@
 
 No se eliminan tablas, endpoints, migraciones, comparaciones guardadas ni snapshots. La previsualización y el guardado siguen usando los endpoints existentes solo en el contexto GIS–DSS explícito. Antes de guardar se obtiene una matriz del servidor y se envía su fingerprint esperado. Los conflictos de versión y escrituras inciertas siguen usando sus controles actuales; no se reintenta una escritura incierta a ciegas. La publicación continúa requiriendo una comparación guardada confirmada y su ETag. No se modifican criterios, unidades, algoritmos, valores ni contratos backend.
 
-## Categorías y limitaciones
+## Categorías
 
-El catálogo del comparador GIS (`Backend/app/objective_criteria.py`) publica actualmente Geometría, Elevación, Pendientes y Orientación de laderas. La categoría Energía solar está disponible en la preparación de Issues para DSS, pero no forma parte del catálogo de comparación GIS de esta rama. Por tanto, el filtro muestra las categorías que devuelve el catálogo y no incorpora criterios solares a esta pantalla.
+La comparación independiente del GIS combina sus 21 criterios locales con los cuatro criterios solares que se describen a continuación. El flujo GIS–DSS continúa usando únicamente el catálogo formal del backend y no admite estos identificadores locales.
 
 ## Validación de este cambio
 
@@ -55,3 +55,24 @@ Validación del refinamiento:
 - Al expandir las cuatro categorías se comprobó el desplazamiento único de la configuración. La vista final quedó en la matriz con «Editar selección» plegado.
 
 Limitación: el comportamiento vertical en pantallas estrechas está definido por el breakpoint de 720 px, pero no se verificó en un viewport móvil real durante esta iteración.
+
+## DEMO.02.COMPARISON.SOLAR — Criterios de irradiación
+
+- La matriz independiente amplía de 21 a 25 criterios con ERA5 · Horizontal, ERA5 · Inclinación óptima, SARAH3 · Horizontal y SARAH3 · Inclinación óptima. Cada valor representa la media anual ponderada de irradiación para el producto exacto y el período 2014–2024, en kWh/m²/año.
+- Las celdas consultan los resultados solares en memoria de la revisión geométrica actual o recuperan snapshots persistidos que coinciden en proyecto, geometría, revisión, producto, fuente, plano, período, unidad, disponibilidad y versión científica. Los resultados obsoletos, no disponibles, sin datos, parciales, incompatibles y pendientes se distinguen; un valor ausente nunca se convierte en cero.
+- Cuando las áreas usan distintas versiones del algoritmo solar, las celdas de ese criterio se marcan incompatibles y no se comparan numéricamente. La cobertura parcial se conserva como incidencia sin bloquear las demás filas. Un resultado de una sola celda válida con cobertura completa sigue aportando la media; su explicación metodológica queda tras un icono de información accesible.
+- Los snapshots guardados se consultan al seleccionar criterios solares. Los análisis faltantes solo se ejecutan tras pulsar «Analizar pendientes», secuencialmente y mediante el controlador solar existente. El comparador no guarda resultados ni geometrías y no cambia la ejecución unificada de la ficha individual.
+- La categoría Energía solar aparece en la selección, en el filtro y en la matriz independiente. Los cuatro criterios solares locales no se incorporan al catálogo, al borrador ni a la publicación GIS–DSS.
+
+Validación focalizada de esta actualización:
+
+- `npm run typecheck`
+- `npm run test:objective-comparisons`
+- `npm run test:solar-analysis`
+- `npm run test:solar-persistence`
+- `npm run test:solar-objective-comparison`
+- `git diff --check`
+- En navegador, el proyecto sintético `04C.4B Validación solar 20261205` abrió el comparador con Área 4 y Área 5, ambas con resultados solares actuales. Las cuatro filas aparecen incompatibles porque sus snapshots usan versiones científicas distintas; se conservan los datos en sus fichas individuales y no se mezclan en la matriz. Área 5 muestra además cobertura parcial para SARAH3.
+- La selección confirmó cuatro criterios solares y el total de 25. Se comprobó el estado pendiente en otras áreas del proyecto, sin iniciar cálculos ni escribir datos.
+
+Limitación de validación: el proyecto sintético disponible contiene dos áreas con productos solares, pero sus versiones científicas no coinciden; por la regla de compatibilidad no es posible mostrar valores numéricos comparativos en ese par. La invalidación por cambios de geometría se cubre en la verificación de identidad/revisión y se mantiene visible en el estado de celda.

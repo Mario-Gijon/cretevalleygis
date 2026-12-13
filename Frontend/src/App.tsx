@@ -66,13 +66,14 @@ import { isSurfaceGeometryType } from "@/lib/geometry-types";
 import { getProject, isGeometryRepresentableInWebMercator, loadProject, PersistenceApiError, type GISProject } from "@/lib/projects-api";
 import { savePendingSequentially } from "@/lib/project-switch-saves";
 import { OBJECTIVE_CRITERIA } from "@/lib/objective-criteria";
+import { evaluateSolarObjectiveCell, isCurrentSolarSnapshotForIdentity, SOLAR_OBJECTIVE_CRITERIA } from "@/lib/solar-objective-criteria";
 import { CRETE_CENTER } from "@/lib/map-config";
 import type { SearchSelection } from "@/lib/place-search";
 import { buildDssIssueReturnUrl, buildDssReturnUrl } from "@/lib/dss-integration";
 import { useGISSession } from "@/auth/GISSessionContext";
 import { workspaceFitExtent } from "@/lib/workspace-extent";
 import { getPersistentAnalysis, getPersistentModelAvailability, listPersistentAnalyses } from "@/lib/persistent-analyses-api";
-import type { GeoJSONDrawingGeometry } from "@/lib/geometry-types";
+import type { GeoJSONDrawingGeometry, GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
 import type { AreaAnalysisState } from "@/lib/terrain-analysis";
 import {
   DEFAULT_OVERLAY_VISIBILITY,
@@ -1346,6 +1347,108 @@ export default function App() {
     return Boolean(live.eligible && !live.geometryChangesPending
       && geometryPersistence.isAnalysisIdentityCurrent(identity.surfaceId, persistent.projectId, live));
   }, [geometryOperationContextKey, geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, geometryPersistence.isWorkspaceCurrent]);
+  const hydrateSolarForComparison = useCallback(async (identity: SolarAnalysisIdentity) => {
+    if (!identity.persistentIdentity) return;
+    await solarPersistence.controller.waitForHydration(
+      identity,
+      (requireEligible = false) => isSolarIdentityCurrent(identity, requireEligible),
+    );
+  }, [isSolarIdentityCurrent, solarPersistence.controller]);
+  const analyzeSolarForComparison = useCallback(async (
+    area: DrawnElement,
+    product: SolarProduct,
+    signal: AbortSignal,
+    force: boolean,
+  ) => {
+    const identity = solarAnalysisIdentities.find((item) => item.surfaceId === area.id);
+    if (!identity || identity.geometryRevision !== area.geometryRevision) {
+      throw new Error("La geometría del área cambió. Actualiza la comparación antes de analizarla.");
+    }
+    const abortError = () => new DOMException("Se detuvo el análisis solar.", "AbortError");
+    const onAbort = () => {
+      const active = solarAnalysis.getActiveRequest();
+      if (active?.identityKey === identity.key && active.productId === product.id) solarAnalysis.cancel();
+    };
+    if (signal.aborted) throw abortError();
+    signal.addEventListener("abort", onAbort, { once: true });
+    const waitFor = async (targetIdentity: SolarAnalysisIdentity, productId: string) => {
+      const wait = solarAnalysis.waitForCompletion(targetIdentity, productId);
+      let abortListener: (() => void) | null = null;
+      const aborted = new Promise<never>((_, reject) => {
+        if (signal.aborted) reject(abortError());
+        else {
+          abortListener = () => reject(abortError());
+          signal.addEventListener("abort", abortListener, { once: true });
+        }
+      });
+      try { return await Promise.race([wait, aborted]); }
+      finally { if (abortListener) signal.removeEventListener("abort", abortListener); }
+    };
+    try {
+      const currentBinding = geometryPersistence.analysisIdentityFor(area.id, projectCatalog.activeProjectId);
+      const canUsePersistedGeometry = Boolean(identity.persistentIdentity && currentBinding?.eligible
+        && !currentBinding.geometryChangesPending
+        && currentBinding.geometryRevision === identity.persistentIdentity.geometryRevision);
+      if (canUsePersistedGeometry) {
+        await solarPersistence.controller.waitForHydration(
+          identity,
+          (requireEligible = false) => isSolarIdentityCurrent(identity, requireEligible),
+        );
+        if (signal.aborted) throw abortError();
+        const detail = solarPersistence.controller.currentProductsFor(identity).find((item) => isCurrentSolarSnapshotForIdentity(identity, currentBinding, item, product));
+        const criterion = SOLAR_OBJECTIVE_CRITERIA.find((item) => item.productId === product.id);
+        if (!force && detail && criterion) {
+          const evaluation = evaluateSolarObjectiveCell(criterion, product, detail.result);
+          if (evaluation.status === "available" || evaluation.status === "partial_data" || evaluation.status === "no_data") return;
+        }
+      }
+      while (true) {
+        if (signal.aborted) throw abortError();
+        const active = solarAnalysis.getActiveRequest();
+        if (active) {
+          const activeIdentity = solarAnalysisIdentities.find((item) => item.key === active.identityKey);
+          if (!activeIdentity) throw new Error("El motor solar está ocupado por una superficie que ya no está en el espacio de trabajo.");
+          await waitFor(activeIdentity, active.productId);
+          continue;
+        }
+        const existing = solarAnalysis.stateFor(identity, product.id);
+        if (existing.status === "completed" && !force) return;
+        if (!isSolarProductAnalyticallyAvailable(product)) {
+          throw new Error(product.availability.message || "El producto no está instalado y verificado para análisis.");
+        }
+        const currentArea = drawingTools.elements.find((item) => item.id === area.id);
+        if (!currentArea || currentArea.geometryRevision !== identity.geometryRevision || !isSurfaceGeometryType(currentArea.geometryType)) {
+          throw new Error("La geometría del área cambió antes de iniciar el análisis.");
+        }
+        const persistent = geometryPersistence.analysisIdentityFor(area.id, projectCatalog.activeProjectId);
+        const localGeometry = currentArea.geoJsonGeometry;
+        const geometry = solarRequestGeometry(
+          localGeometry?.type === "Polygon" || localGeometry?.type === "MultiPolygon" ? localGeometry as GeoJSONSurfaceGeometry : undefined,
+          persistent,
+        );
+        if (!geometry) throw new Error("No se pudo obtener la geometría del área para el análisis.");
+        const forceAnalysis = force || existing.status === "error" || existing.status === "cancelled";
+        const started = solarAnalysis.analyze(identity, geometry, product, forceAnalysis);
+        if (!started) {
+          const after = solarAnalysis.stateFor(identity, product.id);
+          if (after.status === "completed") return;
+          const pending = solarAnalysis.getActiveRequest();
+          if (pending) continue;
+          throw new Error("No se pudo iniciar el análisis solar para esta revisión.");
+        }
+        const completed = await waitFor(identity, product.id);
+        if (signal.aborted) throw abortError();
+        const currentIdentity = solarAnalysisIdentities.find((item) => item.surfaceId === area.id);
+        if (currentIdentity?.key !== identity.key) throw new Error("La geometría o el proyecto cambió durante el análisis.");
+        if (completed.status === "completed") return;
+        if (completed.status === "error") throw new Error(completed.message);
+        if (completed.status === "cancelled") throw new Error(completed.message);
+        throw new Error("El análisis solar terminó sin un resultado utilizable.");
+      }
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }, [drawingTools.elements, geometryPersistence.analysisIdentityFor, isSolarIdentityCurrent, projectCatalog.activeProjectId, solarAnalysis, solarAnalysisIdentities, solarPersistence.controller]);
   const selectedSolarGeometry = selectedElement?.geometry.kind === "Area"
     ? solarRequestGeometry(selectedElement.geoJsonGeometry, selectedPersistentIdentity)
     : undefined;
@@ -3526,6 +3629,12 @@ export default function App() {
         areas={areaElements}
         analyses={terrainAnalysis.analyses}
         batchState={terrainAnalysis.batchState}
+        solarCatalog={solarCatalog}
+        solarAnalysisIdentities={solarAnalysisIdentities}
+        solarStateFor={solarAnalysis.stateFor}
+        solarCurrentProductsFor={solarPersistence.currentProductsFor}
+        onHydrateSolar={hydrateSolarForComparison}
+        onAnalyzeSolar={analyzeSolarForComparison}
         selectedAreaIds={comparisonAreaIds ?? areaElements.slice(0, 2).map((element) => element.id)}
         onSelectedAreaIdsChange={setComparisonAreaIds}
         selectedCriterionIds={comparisonCriterionIds}
