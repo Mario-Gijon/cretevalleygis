@@ -1613,6 +1613,8 @@ button {
 
 .surface-analysis-current-results {
   display: flex;
+  width: 100%;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   margin: 0;
@@ -1620,6 +1622,17 @@ button {
   font-size: 10px;
   font-weight: 600;
 }
+.surface-analysis-current-results__message,
+.surface-analysis-saved-confirmation {
+  display: inline-flex;
+  min-height: 22px;
+  align-items: center;
+  gap: 5px;
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.3;
+}
+.surface-analysis-saved-confirmation { color: var(--muted); font-weight: 500; }
 
 .surface-analysis-progress {
   display: grid;
@@ -1667,6 +1680,8 @@ button {
   gap: 3px;
   margin: 0;
   padding: 0;
+  font-family: inherit;
+  font-size: 10px;
   list-style: none;
 }
 
@@ -1679,6 +1694,9 @@ button {
   padding: 3px 4px;
   border-radius: 5px;
   background: color-mix(in srgb, var(--surface-raised) 55%, transparent);
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 1.35;
 }
 
 .surface-analysis-progress__issues {
@@ -1739,11 +1757,16 @@ button {
 .surface-analysis-progress__task-name {
   overflow: hidden;
   text-overflow: ellipsis;
+  font-size: 10px;
+  font-weight: 560;
+  line-height: 1.3;
   white-space: nowrap;
 }
 
 .surface-analysis-progress__task-phase {
   color: var(--muted);
+  font-size: 9px;
+  line-height: 1.3;
   text-align: right;
 }
 
@@ -2301,8 +2324,12 @@ button {
 .surface-analysis-action__secondary > summary::marker { display: none; content: ""; }
 .surface-analysis-action__secondary > summary:hover,
 .surface-analysis-action__secondary > summary:focus-visible { background: var(--surface-soft); color: var(--text); }
-.surface-analysis-run-details { min-width: 0; border-top: 1px solid var(--border); }
-.surface-analysis-run-details > summary { display: flex; min-height: 30px; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 10px; cursor: pointer; list-style: none; }
+.surface-analysis-run-details { min-width: 0; flex: 0 0 auto; margin-left: auto; font-family: inherit; font-size: 10px; }
+.surface-analysis-run-details[open] { flex: 1 0 100%; margin-left: 0; }
+.surface-analysis-run-details > summary { display: inline-flex; min-height: 24px; align-items: center; gap: 5px; padding: 2px 6px; border-radius: 6px; color: var(--muted); font-family: inherit; font-size: 10px; line-height: 1.3; cursor: pointer; list-style: none; }
+.surface-analysis-run-details > summary:hover,
+.surface-analysis-run-details > summary:focus-visible { background: var(--surface-soft); color: var(--text); }
+.surface-analysis-run-details > ul { width: 100%; margin-top: 4px; }
 .surface-analysis-run-details > summary::-webkit-details-marker,
 .surface-analysis-run-details > summary::marker { display: none; content: ""; }
 .surface-analysis-run-issue { align-items: center; }
@@ -8072,6 +8099,8 @@ dialog.geometry-operations-dialog.is-spatial-review {
 .surface-analysis-action--compact { display: contents; }
 .surface-analysis-action--compact .surface-analysis-action__controls { display: contents; }
 .surface-analysis-action--compact .surface-analysis-action__primary {
+  order: 0;
+  flex: 0 0 auto;
   width: auto;
   min-width: 106px;
   min-height: 34px;
@@ -8083,10 +8112,9 @@ dialog.geometry-operations-dialog.is-spatial-review {
 .surface-analysis-action--compact .surface-analysis-action__secondary { order: 2; flex: 0 0 auto; margin-left: 0; text-align: center; }
 .surface-analysis-action--compact .surface-analysis-action__elsewhere,
 .surface-analysis-action--compact .surface-analysis-current-results,
+.surface-analysis-action--compact .surface-analysis-run-issue,
 .surface-analysis-action--compact .surface-analysis-progress { order: 3; flex: 1 0 100%; }
-.surface-analysis-action--compact .surface-analysis-current-results { order: 3; flex: 1 0 100%; }
-.surface-analysis-action--compact .surface-analysis-action__elsewhere { order: 3; flex: 1 0 100%; }
-.surface-detail-toolbar-button { order: 1; }
+.surface-detail-toolbar-button { order: 1; flex: 0 0 auto; }
 .surface-detail-toolbar-button { min-height: 34px; padding-inline: 9px; font-size: 10px; white-space: nowrap; }
 .surface-detail-model-message { margin: -2px 0 0; color: var(--muted); font-size: 10px; line-height: 1.4; }
 .geometry-persistence--pending .geometry-persistence-status { font-weight: 560; }

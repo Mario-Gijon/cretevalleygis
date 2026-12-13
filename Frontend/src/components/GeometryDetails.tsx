@@ -213,7 +213,7 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
               {value.geometryType === "MultiPolygon" && <div><dt>Polígonos</dt><dd>{value.polygonCount.toLocaleString("es-ES")}</dd></div>}
             </dl>
           </details>
-          <div className="surface-detail-actions">
+          <div className="surface-detail-actions" role="group" aria-label="Acciones de análisis de la superficie">
             <SurfaceAnalysisAction
               surfaceId={element.id}
               identityKey={solarIdentity?.key ?? ""}
