@@ -104,8 +104,14 @@ SUPPORTED_ANALYSIS_SCHEMA_VERSIONS = {
     LEGACY_ANALYSIS_SCHEMA_VERSION: LEGACY_TERRAIN_PREPARATION_VERSION,
     PREVIOUS_ANALYSIS_SCHEMA_VERSION: PREVIOUS_TERRAIN_PREPARATION_VERSION,
     ANALYSIS_SCHEMA_VERSION: TERRAIN_PREPARATION_VERSION,
-    # Keep immutable zonal-1.1 analyses readable after the coverage contract
-    # moves to 1.2. These entries are read compatibility only.
+    # Keep immutable results from earlier zonal contracts readable. These
+    # entries are read compatibility only; new analyses use the current schema.
+    f"terrain-zonal-1.3-{LEGACY_DERIVATIVE_STYLE_VERSION}": LEGACY_TERRAIN_PREPARATION_VERSION,
+    f"terrain-zonal-1.3-{PREVIOUS_DERIVATIVE_STYLE_VERSION}-{PREVIOUS_TERRAIN_PREPARATION_VERSION}": PREVIOUS_TERRAIN_PREPARATION_VERSION,
+    f"terrain-zonal-1.3-{DERIVATIVE_STYLE_VERSION}-{TERRAIN_PREPARATION_VERSION}": TERRAIN_PREPARATION_VERSION,
+    f"terrain-zonal-1.2-{LEGACY_DERIVATIVE_STYLE_VERSION}": LEGACY_TERRAIN_PREPARATION_VERSION,
+    f"terrain-zonal-1.2-{PREVIOUS_DERIVATIVE_STYLE_VERSION}-{PREVIOUS_TERRAIN_PREPARATION_VERSION}": PREVIOUS_TERRAIN_PREPARATION_VERSION,
+    f"terrain-zonal-1.2-{DERIVATIVE_STYLE_VERSION}-{TERRAIN_PREPARATION_VERSION}": TERRAIN_PREPARATION_VERSION,
     f"terrain-zonal-1.1-{LEGACY_DERIVATIVE_STYLE_VERSION}": LEGACY_TERRAIN_PREPARATION_VERSION,
     f"terrain-zonal-1.1-{PREVIOUS_DERIVATIVE_STYLE_VERSION}-{PREVIOUS_TERRAIN_PREPARATION_VERSION}": PREVIOUS_TERRAIN_PREPARATION_VERSION,
     f"terrain-zonal-1.1-{DERIVATIVE_STYLE_VERSION}-{TERRAIN_PREPARATION_VERSION}": TERRAIN_PREPARATION_VERSION,
@@ -1611,17 +1617,24 @@ def analysis_execution_fingerprint(job: TerrainAnalysisJob) -> str:
 def analysis_data_status(result: dict[str, Any] | None) -> str | None:
     if not isinstance(result, dict):
         return None
-    states = [
-        result.get(variable, {}).get("status")
-        for variable in ("elevation", "slope", "aspect")
-        if isinstance(result.get(variable), dict)
-    ]
+    states: list[str | None] = []
+    for variable in ("elevation", "slope", "aspect"):
+        value = result.get(variable)
+        if not isinstance(value, dict):
+            continue
+        quality = value.get("quality")
+        state = value.get("status")
+        if state != "no_data" and isinstance(quality, dict) and quality.get("coverage_state") == "unverified":
+            state = "coverage_unverified"
+        states.append(state)
     if not states:
         return None
     if all(state == "no_data" for state in states):
         return "no_valid_data"
     if any(state in {"no_data", "partial_data"} for state in states):
         return "partial_data"
+    if any(state == "coverage_unverified" for state in states):
+        return "coverage_unverified"
     return "available"
 
 

@@ -55,6 +55,9 @@ export type ObjectiveComparisonCell = {
   value: number | null;
   unit: string;
   status: "available" | "partial_data" | "pending" | "incompatible" | "insufficient_data" | "invalidated" | "running" | "error";
+  data_status?: "available" | "partial_data" | "coverage_unverified" | "pending" | "incompatible" | "insufficient_data" | "not_applicable" | null;
+  evaluation_eligible?: boolean;
+  evaluation_reason?: string | null;
   quality: Record<string, unknown> | null;
   provenance: Record<string, unknown>;
 };
@@ -226,11 +229,16 @@ function parseQuality(value: unknown): Record<string, unknown> | null {
 }
 
 const CELL_STATUSES = new Set(["available", "partial_data", "pending", "incompatible", "insufficient_data", "invalidated", "running", "error"]);
+const DATA_STATUSES = new Set(["available", "partial_data", "coverage_unverified", "pending", "incompatible", "insufficient_data", "not_applicable"]);
 
 function parseCell(value: unknown, alternative: ObjectiveComparisonAlternative, criterion: string, catalog?: ObjectiveCriteriaCatalog): ObjectiveComparisonCell {
   if (!isRecord(value) || value.criterion_id !== criterion || typeof value.definition_version !== "string"
     || typeof value.unit !== "string" || !value.unit.trim() || !CELL_STATUSES.has(String(value.status))
     || !(value.value === null || (typeof value.value === "number" && Number.isFinite(value.value)))
+    || !(value.data_status === undefined || value.data_status === null || DATA_STATUSES.has(String(value.data_status)))
+    || !(value.evaluation_eligible === undefined || typeof value.evaluation_eligible === "boolean")
+    || !(value.evaluation_reason === undefined || value.evaluation_reason === null || typeof value.evaluation_reason === "string")
+    || (value.data_status === "coverage_unverified" && value.evaluation_eligible === true)
     || !isRecord(value.provenance)) fail("La matriz contiene una celda inválida o desordenada.");
   const definition = catalog?.criteria.find((item) => item.id === criterion);
   if (definition && (definition.definition_version !== value.definition_version || definition.unit !== value.unit)
@@ -248,6 +256,9 @@ function parseCell(value: unknown, alternative: ObjectiveComparisonAlternative, 
     value: value.value,
     unit: value.unit,
     status: value.status as ObjectiveComparisonCell["status"],
+    ...(typeof value.data_status === "string" ? { data_status: value.data_status as NonNullable<ObjectiveComparisonCell["data_status"]> } : {}),
+    ...(typeof value.evaluation_eligible === "boolean" ? { evaluation_eligible: value.evaluation_eligible } : {}),
+    ...(value.evaluation_reason === null || typeof value.evaluation_reason === "string" ? { evaluation_reason: value.evaluation_reason } : {}),
     quality: parseQuality(value.quality),
     provenance,
   };

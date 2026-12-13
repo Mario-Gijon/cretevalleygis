@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from fastapi import HTTPException
 from app.analysis_persistence import (
     ProvenanceUnavailable,
     _database_error,
+    _snapshot_summary,
     _job_snapshot,
     analysis_content_fingerprint,
     build_provenance,
@@ -80,6 +82,42 @@ class AnalysisPersistenceUnitTests(unittest.TestCase):
             }
         }
         self.assertEqual(self.fingerprint(provenance=provenance_a), self.fingerprint(provenance=provenance_b))
+
+    def test_history_summary_reclassifies_legacy_unknown_coverage_without_mutating_snapshot(self) -> None:
+        result_payload = {
+            name: {
+                "status": "partial_data",
+                "quality": {"coverage_state": "unverified", "valid_coverage_percent": None},
+            }
+            for name in ("elevation", "slope", "aspect")
+        }
+        row = {
+            "id": UUID("11111111-1111-4111-8111-111111111111"),
+            "project_id": UUID("22222222-2222-4222-8222-222222222222"),
+            "geometry_id": UUID("33333333-3333-4333-8333-333333333333"),
+            "geometry_revision": 1,
+            "current_geometry_revision": 1,
+            "analysis_type": "terrain_zonal",
+            "analysis_job_id": "a1b2c3d4e5f60708",
+            "area_name_snapshot": "Área histórica",
+            "analysis_schema_version": "terrain-zonal-1.2-style-v1",
+            "analysis_algorithm_version": "zonal:1.2;derivatives:style-v1;Horn",
+            "source": "Synthetic terrain fixture",
+            "resolution_m": 30,
+            "horizontal_crs": "EPSG:32635",
+            "data_status": "partial_data",
+            "result_payload": result_payload,
+            "result_fingerprint": "f" * 64,
+            "calculated_at": datetime.now().astimezone(),
+            "created_at": datetime.now().astimezone(),
+            "is_latest_for_revision_type": True,
+        }
+
+        summary = _snapshot_summary(row)
+
+        self.assertEqual(summary["data_status"], "coverage_unverified")
+        self.assertEqual(row["data_status"], "partial_data")
+        self.assertTrue(all(item["status"] == "partial_data" for item in result_payload.values()))
 
     def test_execution_fingerprint_detects_reused_job_id_content_changes(self) -> None:
         import app.main as main

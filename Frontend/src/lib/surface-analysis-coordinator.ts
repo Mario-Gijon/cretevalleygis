@@ -1,4 +1,4 @@
-export type SurfaceAnalysisOutcome = "saved" | "temporary" | "partial" | "no-data" | "unavailable" | "error" | "cancelled";
+export type SurfaceAnalysisOutcome = "saved" | "temporary" | "partial" | "coverage-unverified" | "no-data" | "unavailable" | "error" | "cancelled";
 export type SurfaceAnalysisTaskPhase = "pending" | "recovering" | "calculating" | "saving" | SurfaceAnalysisOutcome;
 export type SurfaceAnalysisRunPhase = "running" | "stopping" | "completed" | "completed-with-issues" | "cancelled";
 
@@ -25,7 +25,7 @@ export type SurfaceAnalysisProgress = {
 
 export type SurfaceAnalysisInspection =
   | { status: "missing" }
-  | { status: "reuse"; outcome: Extract<SurfaceAnalysisOutcome, "saved" | "temporary" | "partial" | "no-data">; message?: string }
+  | { status: "reuse"; outcome: Extract<SurfaceAnalysisOutcome, "saved" | "temporary" | "partial" | "coverage-unverified" | "no-data">; message?: string }
   | { status: "unavailable" | "error"; message: string };
 
 export type SurfaceAnalysisTask = {
@@ -86,7 +86,7 @@ function completedCount(tasks: readonly SurfaceAnalysisTaskState[]): number {
 }
 
 function finalPhase(tasks: readonly SurfaceAnalysisTaskState[]): "completed" | "completed-with-issues" {
-  return tasks.some((task) => task.phase === "partial" || task.phase === "no-data"
+  return tasks.some((task) => task.phase === "partial" || task.phase === "coverage-unverified" || task.phase === "no-data"
     || task.phase === "unavailable" || task.phase === "error")
     ? "completed-with-issues"
     : "completed";

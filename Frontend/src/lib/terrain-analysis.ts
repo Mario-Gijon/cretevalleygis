@@ -10,7 +10,8 @@ export type TerrainAnalysisJobStatus =
   | "completed"
   | "failed";
 
-export type TerrainAnalysisDataStatus = "available" | "partial_data" | "no_valid_data";
+export type TerrainAnalysisDataStatus = "available" | "partial_data" | "coverage_unverified" | "no_valid_data";
+export type TerrainVariableStatus = "available" | "partial_data" | "coverage_unverified" | "no_data";
 
 export type TerrainStatisticSummary = {
   minimum: number;
@@ -30,15 +31,20 @@ export type TerrainDistributionCategory = {
 };
 
 export type TerrainVariableAnalysis = {
-  status: "available" | "partial_data" | "no_data";
+  status: TerrainVariableStatus;
   unit: "m" | "%" | "degrees";
   statistics: TerrainStatisticSummary | null;
   quality: {
     included_pixel_count: number;
     valid_pixel_count: number;
-    valid_coverage_percent: number;
+    valid_coverage_percent: number | null;
+    effective_valid_coverage_percent?: number | null;
+    coverage_state?: "complete" | "partial" | "unverified" | "no_data";
+    coverage_method?: string;
     valid_pixel_fraction_of_included_percent: number;
-    valid_surface_area_m2: number;
+    valid_surface_area_m2: number | null;
+    raster_footprint_coverage_percent?: number | null;
+    direction_pixel_count?: number;
     resolution_m: { x: number; y: number };
     crs: string;
     source: string | null;
@@ -64,6 +70,9 @@ export type ZonalTerrainStatistics = {
     included_pixel_count: number;
     included_surface_area_m2: number;
     raster_coverage_percent: number;
+    window_width_pixels?: number;
+    window_height_pixels?: number;
+    window_cell_count?: number;
     distribution_denominator: string;
   };
   crs: {
@@ -77,6 +86,11 @@ export type ZonalTerrainStatistics = {
   aspect: TerrainVariableAnalysis;
   warnings: string[];
 };
+
+export function effectiveTerrainVariableStatus(variable: TerrainVariableAnalysis): TerrainVariableStatus {
+  if (variable.status !== "no_data" && variable.quality.coverage_state === "unverified") return "coverage_unverified";
+  return variable.status;
+}
 
 export type TerrainAnalysisStatusResponse = {
   analysis_id: string;

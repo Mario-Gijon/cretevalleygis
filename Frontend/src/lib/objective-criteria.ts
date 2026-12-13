@@ -7,13 +7,15 @@ import type {
 
 export type ObjectiveCriterionCategoryId = "geometry" | "elevation" | "slope" | "aspect";
 export type ObjectiveCriterionDependency = Exclude<ObjectiveCriterionCategoryId, "geometry">;
-export type ObjectiveCellStatus = "available" | "pending" | "running" | "invalidated" | "insufficient_data" | "error";
+export type ObjectiveCellStatus = "available" | "partial_data" | "coverage_unverified" | "not_applicable" | "pending" | "running" | "invalidated" | "insufficient_data" | "error";
 
 export type ObjectiveCriterionQuality = {
-  validCoveragePercent: number;
+  validCoveragePercent: number | null;
   validPixelCount: number;
   includedPixelCount: number;
-  validSurfaceAreaM2: number;
+  validSurfaceAreaM2: number | null;
+  coverageState?: TerrainVariableAnalysis["quality"]["coverage_state"];
+  directionPixelCount?: number;
   resolutionM: { x: number; y: number };
   crs: string;
   source: string | null;
@@ -152,6 +154,8 @@ export function objectiveCriterionQuality(
     validPixelCount: variable.quality.valid_pixel_count,
     includedPixelCount: variable.quality.included_pixel_count,
     validSurfaceAreaM2: variable.quality.valid_surface_area_m2,
+    ...(variable.quality.coverage_state ? { coverageState: variable.quality.coverage_state } : {}),
+    ...(typeof variable.quality.direction_pixel_count === "number" ? { directionPixelCount: variable.quality.direction_pixel_count } : {}),
     resolutionM: variable.quality.resolution_m,
     crs: variable.quality.crs,
     source: variable.quality.source,
@@ -164,6 +168,7 @@ function analysisStateForCell(
   area: DrawnElement,
   analysis: AreaAnalysisState | undefined,
   hasValue: boolean,
+  dependency?: ObjectiveCriterionDependency,
 ): ObjectiveCellStatus {
   if (!analysis) return hasValue ? "available" : "pending";
   if (analysis.geometryRevision !== area.geometryRevision) return "invalidated";
@@ -173,6 +178,10 @@ function analysisStateForCell(
   if (analysis.state === "idle") return hasValue ? "available" : "pending";
   if (analysis.state !== "completed" || !analysis.result || analysis.result.data_status === "no_valid_data") return "insufficient_data";
   if (analysis.persistence?.compatible === false || analysis.result.persistent?.compatible_with_current_analysis === false) return "insufficient_data";
+  const variable = dependency ? analysis.result.result[dependency] : null;
+  if (variable?.status === "no_data") return "insufficient_data";
+  if (variable && (variable.status === "coverage_unverified" || variable.quality.coverage_state === "unverified")) return "coverage_unverified";
+  if (variable?.status === "partial_data") return "partial_data";
   return hasValue ? "available" : "insufficient_data";
 }
 
@@ -197,15 +206,17 @@ export function buildObjectiveCriterionCell(
   if (isGeometryOnly) {
     status = value === null ? "insufficient_data" : "available";
   } else {
-    status = analysisStateForCell(area, analysis, value !== null);
+    status = analysisStateForCell(area, analysis, value !== null, dependency);
+    if (criterion.category === "aspect" && criterion.id !== "aspect-flat-percent"
+      && quality?.directionPixelCount === 0 && status === "available") status = "not_applicable";
   }
 
-  if (status === "available" && value === null) status = "insufficient_data";
+  if ((status === "available" || status === "partial_data" || status === "coverage_unverified") && value === null) status = "insufficient_data";
 
   return {
     areaId: area.id,
     criterionId: criterion.id,
-    value: status === "available" ? value : null,
+    value: status === "available" || status === "partial_data" || status === "coverage_unverified" ? value : null,
     unit: criterion.unit,
     status,
     quality,
@@ -240,5 +251,7 @@ export function analysisStatusLabel(area: DrawnElement, analysis: AreaAnalysisSt
   }
   return analysis.result.data_status === "partial_data"
     ? { label: "Cobertura parcial", status: "available" }
+    : analysis.result.data_status === "coverage_unverified"
+      ? { label: "Cobertura no verificada", status: "insufficient_data" }
     : { label: "Análisis completado", status: "available" };
 }

@@ -119,6 +119,17 @@ class ZonalStatisticsTests(unittest.TestCase):
         self.assertEqual(result["aspect"]["status"], "available")
         self.assertEqual(analysis_data_status(result), "partial_data")
 
+    def test_unverified_coverage_is_not_reported_as_confirmed_partial_data(self) -> None:
+        legacy_result = {
+            name: {
+                "status": "partial_data",
+                "quality": {"coverage_state": "unverified", "valid_coverage_percent": None},
+            }
+            for name in ("elevation", "slope", "aspect")
+        }
+
+        self.assertEqual(analysis_data_status(legacy_result), "coverage_unverified")
+
     def test_internal_raster_mask_excludes_cells_even_when_their_values_are_finite(self) -> None:
         geometry = self.geometry([[self.rectangle(ORIGIN_X + 30, ORIGIN_Y - 90, ORIGIN_X + 90, ORIGIN_Y - 30)]])
         paths = self.write_rasters()
@@ -149,6 +160,41 @@ class ZonalStatisticsTests(unittest.TestCase):
             self.assertIsNone(result[name]["statistics"])
             self.assertEqual(result[name]["quality"]["valid_pixel_count"], 0)
         self.assertEqual(analysis_data_status(result), "no_valid_data")
+
+    def test_large_window_above_previous_two_million_cell_cap_verifies_full_coverage(self) -> None:
+        size = 1_415
+        values = np.ones((size, size), dtype=np.float32)
+        geometry = self.geometry([[
+            self.rectangle(ORIGIN_X, ORIGIN_Y - size * 30, ORIGIN_X + size * 30, ORIGIN_Y)
+        ]])
+
+        result = self.calculate(geometry, size=size, elevation=values, slope=values, aspect=values)
+
+        self.assertGreater(result["pixel_inclusion"]["window_cell_count"], 2_000_000)
+        self.assertEqual(result["pixel_inclusion"]["window_width_pixels"], size)
+        self.assertEqual(result["pixel_inclusion"]["window_height_pixels"], size)
+        for variable in ("elevation", "slope", "aspect"):
+            with self.subTest(variable=variable):
+                self.assertEqual(result[variable]["status"], "available")
+                self.assertEqual(result[variable]["quality"]["coverage_state"], "complete")
+                self.assertEqual(result[variable]["quality"]["valid_pixel_count"], size * size)
+        self.assertEqual(analysis_data_status(result), "available")
+
+    def test_flat_terrain_has_valid_aspect_coverage_but_no_directional_samples(self) -> None:
+        geometry = self.geometry([[
+            self.rectangle(ORIGIN_X, ORIGIN_Y - 120, ORIGIN_X + 120, ORIGIN_Y)
+        ]])
+        slopes = np.zeros((4, 4), dtype=np.float32)
+        aspects = np.full((4, 4), NODATA, dtype=np.float32)
+
+        result = self.calculate(geometry, slope=slopes, aspect=aspects)
+        aspect = result["aspect"]
+
+        self.assertEqual(aspect["status"], "available")
+        self.assertEqual(aspect["quality"]["coverage_state"], "complete")
+        self.assertEqual(aspect["quality"]["valid_pixel_count"], 16)
+        self.assertEqual(aspect["quality"]["direction_pixel_count"], 0)
+        self.assertEqual(aspect["flat_pixel_count"], 16)
 
     def test_one_pixel_inside_its_full_footprint_is_available_but_limited(self) -> None:
         geometry = self.geometry([[self.rectangle(ORIGIN_X, ORIGIN_Y - 30, ORIGIN_X + 30, ORIGIN_Y)]])

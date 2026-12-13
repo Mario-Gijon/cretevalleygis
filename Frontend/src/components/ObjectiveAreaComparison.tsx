@@ -94,6 +94,8 @@ const cellStatusLabels: Record<ObjectiveCellStatus | ServerComparisonCell["statu
   running: "Análisis en curso",
   invalidated: "Resultado invalidado",
   insufficient_data: "Datos insuficientes",
+  coverage_unverified: "Cobertura no verificada",
+  not_applicable: "No aplicable",
   error: "Error de procesamiento",
 };
 
@@ -176,9 +178,11 @@ function SolarComparisonCell({
 
 function variableQualityNotes(areaName: string, label: string, variable: TerrainVariableAnalysis): string[] {
   if (variable.status === "no_data") return [`${areaName} · ${label}: no hay datos válidos.`];
-  if (variable.quality.valid_coverage_percent >= COVERAGE_WARNING_THRESHOLD) return [];
+  const coverage = variable.quality.valid_coverage_percent;
+  if (variable.quality.coverage_state === "unverified" || typeof coverage !== "number"
+    || coverage >= COVERAGE_WARNING_THRESHOLD) return [];
   return [
-    `${areaName} · ${label}: cobertura válida baja (${percentFormat.format(variable.quality.valid_coverage_percent)} %). Tenlo en cuenta al interpretar los valores.`,
+    `${areaName} · ${label}: cobertura válida baja (${percentFormat.format(coverage)} %). Tenlo en cuenta al interpretar los valores.`,
   ];
 }
 
@@ -277,13 +281,17 @@ function criterionTooltip(criterion: Pick<ObjectiveCriterion, "id" | "name">): s
 }
 
 function ComparisonCell({ cell }: { cell: ReturnType<typeof buildObjectiveCriterionCell> }) {
-  const showCoverage = Boolean(cell.quality && cell.quality.validCoveragePercent < COVERAGE_WARNING_THRESHOLD);
+  const hasValue = cell.value !== null && (cell.status === "available" || cell.status === "partial_data" || cell.status === "coverage_unverified");
+  const showCoverage = Boolean(cell.quality && typeof cell.quality.validCoveragePercent === "number"
+    && cell.quality.validCoveragePercent < COVERAGE_WARNING_THRESHOLD);
   return (
     <td className={`objective-matrix-cell objective-matrix-cell--${cell.status}`}>
       <span className="objective-matrix-value">
-        {cell.status === "available" ? cell.value === null ? "Sin datos" : formatCellValue(cell.value) : cellStatusLabels[cell.status]}
+        {hasValue ? formatCellValue(cell.value) : cellStatusLabels[cell.status]}
       </span>
-      {showCoverage && cell.quality && (
+      {cell.status === "partial_data" && hasValue && <span className="objective-matrix-cell-status">Cobertura parcial · valor informativo</span>}
+      {cell.status === "coverage_unverified" && hasValue && <span className="objective-matrix-cell-status">Cobertura no verificada · valor informativo</span>}
+      {showCoverage && cell.quality && typeof cell.quality.validCoveragePercent === "number" && (
         <span className={`objective-matrix-quality${cell.quality.validCoveragePercent < COVERAGE_WARNING_THRESHOLD ? " objective-matrix-quality--low" : ""}`}>
           {cell.quality.validCoveragePercent < COVERAGE_WARNING_THRESHOLD && <AlertCircle size={11} aria-hidden="true" />}
           Cobertura {percentFormat.format(cell.quality.validCoveragePercent)} %
@@ -293,7 +301,7 @@ function ComparisonCell({ cell }: { cell: ReturnType<typeof buildObjectiveCriter
         <details className="objective-cell-provenance">
           <summary aria-label="Detalles de calidad"><Info size={12} aria-hidden="true" /><span className="sr-only">Detalles de calidad</span></summary>
           <dl>
-            <dt>Cobertura válida</dt><dd>{percentFormat.format(cell.quality.validCoveragePercent)} %</dd>
+            <dt>Cobertura válida</dt><dd>{cell.quality.validCoveragePercent === null ? "No verificada" : `${percentFormat.format(cell.quality.validCoveragePercent)} %`}</dd>
             <dt>Píxeles válidos</dt><dd>{cell.quality.validPixelCount.toLocaleString("es-ES")} / {cell.quality.includedPixelCount.toLocaleString("es-ES")}</dd>
             <dt>Resolución</dt><dd>{cell.quality.resolutionM.x} × {cell.quality.resolutionM.y} m</dd>
             <dt>CRS</dt><dd>{cell.quality.crs}</dd>
@@ -308,10 +316,14 @@ function ComparisonCell({ cell }: { cell: ReturnType<typeof buildObjectiveCriter
 
 function ServerComparisonCell({ cell, freshness }: { cell: ServerComparisonCell; freshness: string }) {
   const stale = freshness === "invalidated" || freshness === "incompatible" || freshness === "unknown";
+  const coverageUnverified = cell.data_status === "coverage_unverified"
+    || cell.evaluation_reason === "coverage_unverified"
+    || cell.quality?.coverage_state === "unverified";
   const hasValue = typeof cell.value === "number" && Number.isFinite(cell.value);
   const valueIsCurrent = !stale && (cell.status === "available" || cell.status === "partial_data") && hasValue;
   const valueIsHistorical = stale && (cell.status === "available" || cell.status === "partial_data") && hasValue;
   const status = stale ? freshness === "invalidated" ? "Obsoleto" : freshness === "unknown" ? "Vigencia sin comprobar" : "Incompatible"
+    : coverageUnverified ? "Cobertura no verificada"
     : cell.status === "available" ? "Disponible"
       : cell.status === "partial_data" ? "Cobertura parcial"
       : cell.status === "insufficient_data" ? "Datos insuficientes"
@@ -329,6 +341,9 @@ function ServerComparisonCell({ cell, freshness }: { cell: ServerComparisonCell;
       {!stale && cell.status === "partial_data" && hasValue && (
         <span className="objective-matrix-cell-status">Cobertura parcial · valor informativo</span>
       )}
+      {!stale && coverageUnverified && hasValue && (
+        <span className="objective-matrix-cell-status">Cobertura no verificada · valor informativo</span>
+      )}
       {coverage !== null && (coverage < COVERAGE_WARNING_THRESHOLD || cell.status === "partial_data") && (
         <span className={`objective-matrix-quality${coverage < COVERAGE_WARNING_THRESHOLD ? " objective-matrix-quality--low" : ""}`}>
           Cobertura {percentFormat.format(coverage)} %
@@ -344,7 +359,8 @@ function ServerComparisonCell({ cell, freshness }: { cell: ServerComparisonCell;
           <dt>Criterio</dt><dd>{String(cell.provenance.criterion_definition_version)}</dd>
           <dt>Revisión</dt><dd>{String(cell.provenance.geometry_revision)}</dd>
           {typeof cell.provenance.analysis_uuid === "string" && <><dt>UUID de análisis</dt><dd>{cell.provenance.analysis_uuid}</dd></>}
-          {typeof quality?.valid_coverage_percent === "number" && <><dt>Cobertura</dt><dd>{percentFormat.format(quality.valid_coverage_percent)} %</dd></>}
+            {coverageUnverified && typeof quality?.valid_coverage_percent !== "number" && <><dt>Cobertura</dt><dd>No verificada</dd></>}
+            {typeof quality?.valid_coverage_percent === "number" && <><dt>Cobertura</dt><dd>{percentFormat.format(quality.valid_coverage_percent)} %</dd></>}
           {typeof quality?.valid_pixel_count === "number" && typeof quality.included_pixel_count === "number" && <><dt>Píxeles válidos</dt><dd>{quality.valid_pixel_count.toLocaleString("es-ES")} / {quality.included_pixel_count.toLocaleString("es-ES")}</dd></>}
           {warnings.length > 0 && <><dt>Avisos</dt><dd>{warnings.join(" · ")}</dd></>}
         </dl>

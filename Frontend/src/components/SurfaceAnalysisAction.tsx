@@ -1,4 +1,4 @@
-import { AlertCircle, Check, CheckCircle2, ChevronDown, Ellipsis, LoaderCircle, Play, RotateCw, Square } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, ChevronDown, CircleHelp, Ellipsis, LoaderCircle, Play, RotateCw, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { surfaceAnalysisRunLabel, type SurfaceAnalysisProgress, type SurfaceAnalysisTaskPhase } from "@/lib/surface-analysis-coordinator";
@@ -30,6 +30,7 @@ function phaseLabel(phase: SurfaceAnalysisTaskPhase): string {
     case "saved": return "Guardado";
     case "temporary": return "Temporal";
     case "partial": return "Cobertura parcial";
+    case "coverage-unverified": return "Cobertura no verificada";
     case "no-data": return "Sin datos";
     case "unavailable": return "No disponible";
     case "error": return "Error";
@@ -73,7 +74,7 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
   const currentState = currentRun ? state : null;
   const retryable = Boolean(currentState?.tasks.some((task) => task.phase === "error"));
   const issueTasks = currentState?.tasks.filter((task) => task.phase === "partial" || task.phase === "no-data"
-    || task.phase === "unavailable" || task.phase === "error") ?? [];
+    || task.phase === "coverage-unverified" || task.phase === "unavailable" || task.phase === "error") ?? [];
   const activeTask = currentState?.tasks.find((task) => task.id === currentState.currentTaskId);
   const completed = Boolean(currentState && (currentState.phase === "completed" || currentState.phase === "completed-with-issues"));
   const completedCleanly = currentState?.phase === "completed" && issueTasks.length === 0;
@@ -102,7 +103,7 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
           return (
             <li key={task.id} data-phase={task.phase}>
               <span className="surface-analysis-progress__task-icon" aria-hidden="true">
-                {task.phase === "saved" ? <Check size={13} /> : task.phase === "error" || task.phase === "unavailable" || task.phase === "partial" || task.phase === "no-data" ? <AlertCircle size={13} /> : null}
+                {task.phase === "saved" ? <Check size={13} /> : task.phase === "coverage-unverified" ? <CircleHelp size={13} /> : task.phase === "error" || task.phase === "unavailable" || task.phase === "partial" || task.phase === "no-data" ? <AlertCircle size={13} /> : null}
               </span>
               <span className="surface-analysis-progress__task-name">{label}</span>
               {task.phase !== "saved" && <span className="surface-analysis-progress__task-phase">{phaseLabel(task.phase)}</span>}
@@ -152,10 +153,12 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
       </div>}
 
       {completedWithIssues && <div className="analysis-notice analysis-notice--warning surface-analysis-run-issue" role="status">
-        <AlertCircle size={15} aria-hidden="true" />
-        <span>El análisis terminó con incidencias en {issueTasks.length} {issueTasks.length === 1 ? "resultado" : "resultados"}.</span>
-        {retryable && <Button variant="ghost" size="small" disabled={busy || disabled} onClick={onRetryFailed}><RotateCw size={13} aria-hidden="true" />Reintentar fallidos</Button>}
-        {completedRunDetails}
+        <div className="surface-analysis-run-issue__summary">
+          <AlertCircle size={15} aria-hidden="true" />
+          <span>El análisis terminó con incidencias en {issueTasks.length} {issueTasks.length === 1 ? "resultado" : "resultados"}.</span>
+          {retryable && <Button variant="ghost" size="small" disabled={busy || disabled} onClick={onRetryFailed}><RotateCw size={13} aria-hidden="true" />Reintentar fallidos</Button>}
+          {completedRunDetails}
+        </div>
       </div>}
 
       {currentState?.phase === "cancelled" && <p className="area-analysis-message" role="status">Análisis cancelado. Los resultados válidos se conservan.</p>}
@@ -181,7 +184,7 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
               {currentState.tasks.map((task) => (
                 <li key={task.id} data-phase={task.phase}>
                   <span className="surface-analysis-progress__task-icon" aria-hidden="true">
-                    {task.phase === "saved" ? <Check size={13} /> : task.phase === "error" || task.phase === "unavailable" ? <AlertCircle size={13} /> : task.phase === "calculating" || task.phase === "saving" || task.phase === "recovering" ? <LoaderCircle size={13} className="spinner" /> : null}
+                    {task.phase === "saved" ? <Check size={13} /> : task.phase === "coverage-unverified" ? <CircleHelp size={13} /> : task.phase === "error" || task.phase === "unavailable" ? <AlertCircle size={13} /> : task.phase === "calculating" || task.phase === "saving" || task.phase === "recovering" ? <LoaderCircle size={13} className="spinner" /> : null}
                   </span>
                   <span className="surface-analysis-progress__task-name">{completedTaskLabel(task)}</span>
                   {task.phase !== "saved" && <span className="surface-analysis-progress__task-phase">

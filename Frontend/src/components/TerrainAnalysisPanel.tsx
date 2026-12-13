@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { InfoTip } from "@/components/CartographicLayerPanel";
 import { ASPECT_CLASSES, ASPECT_FLAT_COLOR, SLOPE_CLASSES } from "@/lib/exploration-terrain";
 import type { AreaAnalysisHydration, AreaAnalysisState, TerrainAnalysisResultResponse, TerrainVariableAnalysis } from "@/lib/terrain-analysis";
+import { effectiveTerrainVariableStatus } from "@/lib/terrain-analysis";
 import { PERSISTED_TERRAIN_GEOMETRY_MISMATCH } from "@/lib/terrain-analysis-geometry";
 import {
   adaptPersistentAnalysis,
@@ -107,14 +108,16 @@ function slopeMetrics(variable: TerrainVariableAnalysis) {
 
 function VariableCoverage({ label, variable }: { label: string; variable: TerrainVariableAnalysis }) {
   const percent = variable.quality.valid_coverage_percent;
-  const noData = variable.status === "no_data";
+  const status = effectiveTerrainVariableStatus(variable);
+  const noData = status === "no_data";
+  const unverified = status === "coverage_unverified";
   return (
     <div className="analysis-coverage-row">
       <span>{label}</span>
       <div className="analysis-coverage-track" aria-hidden="true">
-        <i className={percent < 90 || noData ? "analysis-coverage-track__fill analysis-coverage-track__fill--low" : "analysis-coverage-track__fill"} style={{ width: `${Math.max(0, Math.min(100, percent))}%` }} />
+        {percent !== null && !unverified && <i className={percent < 90 || noData ? "analysis-coverage-track__fill analysis-coverage-track__fill--low" : "analysis-coverage-track__fill"} style={{ width: `${Math.max(0, Math.min(100, percent))}%` }} />}
       </div>
-      <strong>{noData ? "Sin datos" : formatPercent(percent)}</strong>
+      <strong>{unverified ? "No verificada" : noData ? "Sin datos" : formatPercent(percent)}</strong>
     </div>
   );
 }
@@ -125,7 +128,10 @@ export function Results({ result, historical = false }: { result: TerrainAnalysi
   const slopeMean = statistics.slope.statistics?.mean;
   const maximumRelief = statistics.elevation.statistics?.maximum_relief_m ?? statistics.elevation.statistics?.range;
   const gentleSlope = statistics.slope.distribution?.categories.find((category) => category.id === "slope-0-5");
-  const warnings = statistics.warnings.map(formatTerrainAnalysisWarning);
+  const warnings = statistics.warnings
+    .filter((warning) => !/Exact valid-pixel coverage could not be verified within the resource limit/i.test(warning)
+      && !/pixel inclusion uses pixel centers/i.test(warning))
+    .map(formatTerrainAnalysisWarning);
   const coverageWarnings = warnings.filter((warning) => /cobertura válida/i.test(warning));
 
   return (
@@ -139,7 +145,12 @@ export function Results({ result, historical = false }: { result: TerrainAnalysi
       ) : result.data_status === "partial_data" ? (
         <div className="analysis-notice analysis-notice--warning">
           <AlertCircle size={15} aria-hidden="true" />
-          <span>Hay variables sin cobertura válida. Los valores disponibles se muestran por separado.</span>
+          <span>Hay variables con cobertura parcial o sin datos. Los valores disponibles se muestran por separado.</span>
+        </div>
+      ) : result.data_status === "coverage_unverified" ? (
+        <div className="analysis-notice analysis-notice--muted">
+          <CircleHelp size={15} aria-hidden="true" />
+          <span>Los valores se conservan, pero la cobertura efectiva no pudo verificarse. No se consideran completos automáticamente para DSS.</span>
         </div>
       ) : null}
 
@@ -240,7 +251,7 @@ export function Results({ result, historical = false }: { result: TerrainAnalysi
           )}
         </dl>
       </details>
-      <InfoTip label="Método y alcance del análisis">Resultados orientativos calculados sobre el polígono original con píxeles de 30 m. La orientación se expresa por direcciones; no se calcula una media angular.</InfoTip>
+      <InfoTip label="Método y alcance del análisis">Resultados orientativos calculados sobre el polígono original con píxeles de 30 m. Las estadísticas incluyen los píxeles cuyo centro cae dentro del polígono; la cobertura se verifica mediante la huella de las celdas válidas. La orientación se expresa por direcciones; no se calcula una media angular.</InfoTip>
     </div>
   );
 }
@@ -303,7 +314,7 @@ function PersistentAnalysisHistory({ context }: { context: PersistentAnalysisCon
               <article className="persistent-analysis-history__record" key={item.id}>
                 <button type="button" className="persistent-analysis-history__item" onClick={() => void openDetail(item)}>
                   <span><strong>{new Intl.DateTimeFormat("es-ES", { dateStyle: "medium", timeStyle: "short" }).format(new Date(item.calculated_at))}</strong><small>Revisión {item.geometry_revision}{item.is_current ? (item.is_latest_current_for_type ? " · actual" : " · anterior de la revisión actual") : " · histórica"}{!item.compatible_with_current_analysis ? " · modelo analítico anterior" : ""}</small></span>
-                  <small>{item.source} · {item.resolution_m} m · {item.data_status === "no_valid_data" ? "Sin datos válidos" : item.data_status === "partial_data" ? "Cobertura parcial" : "Datos disponibles"}</small>
+                  <small>{item.source} · {item.resolution_m} m · {item.data_status === "no_valid_data" ? "Sin datos válidos" : item.data_status === "partial_data" ? "Cobertura parcial" : item.data_status === "coverage_unverified" ? "Cobertura no verificada" : "Datos disponibles"}</small>
                 </button>
                 <details className="persistent-analysis-history__technical"><summary>Datos técnicos</summary><small>Identificador: {item.id} · Algoritmo: {item.analysis_algorithm_version}</small></details>
               </article>

@@ -280,9 +280,22 @@ def _cell(
         if value is None:
             value = None
         quality = _quality(variable)
-    elif isinstance(variable, dict) and variable.get("status") == "partial_data":
+    elif isinstance(variable, dict) and variable.get("status") == "partial_data" and not (
+        isinstance(variable.get("quality"), dict)
+        and variable["quality"].get("coverage_state") == "unverified"
+    ):
         cell_status = "partial_data"
         data_status = "partial_data"
+        quality = _quality(variable)
+    elif isinstance(variable, dict) and (
+        variable.get("status") == "coverage_unverified"
+        or isinstance(variable.get("quality"), dict)
+        and variable["quality"].get("coverage_state") == "unverified"
+    ):
+        # Keep a measured value available for consultation, while explicitly
+        # preventing unknown coverage from becoming a complete/evaluable cell.
+        cell_status = "available"
+        data_status = "coverage_unverified"
         quality = _quality(variable)
     else:
         cell_status = "available"
@@ -712,6 +725,7 @@ def publication_document(
         "partial_value_count": partial_value_count,
         "evaluation_ineligible_count": sum(cell.get("evaluation_eligible") is not True for cell in cells),
         "incomplete_coverage_count": sum(cell.get("data_status") == "partial_data" for cell in cells),
+        "coverage_unverified_count": sum(cell.get("data_status") == "coverage_unverified" for cell in cells),
         "pending_data_count": sum(cell.get("data_status") == "pending" for cell in cells),
         "insufficient_data_count": sum(cell.get("data_status") == "insufficient_data" for cell in cells),
         "incomparable_count": sum((cell.get("comparability") or {}).get("state") == "incompatible" for cell in cells),

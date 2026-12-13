@@ -100,6 +100,21 @@ assert.equal(adapted.persistent.id, analysisUuid);
 assert.equal(adapted.calculated_at, timestamp);
 assert.equal("reused" in adapted, false, "persistent results do not invent reuse metadata");
 
+const legacyUnverified = structuredClone(saved.detail);
+legacyUnverified.data_status = "partial_data";
+for (const name of ["elevation", "slope", "aspect"]) {
+  legacyUnverified.result[name].status = "partial_data";
+  Object.assign(legacyUnverified.result[name].quality, {
+    coverage_state: "unverified", valid_coverage_percent: null,
+    effective_valid_coverage_percent: null, valid_surface_area_m2: null,
+  });
+}
+const recoveredLegacyUnverified = adaptPersistentAnalysis(parsePersistentAnalysisDetail(legacyUnverified, context));
+assert.equal(recoveredLegacyUnverified.data_status, "coverage_unverified",
+  "legacy resource-bound results recover as unknown coverage without rewriting their stored payload");
+assert.equal(recoveredLegacyUnverified.result.elevation.status, "partial_data",
+  "the immutable historic result remains byte-for-byte classified as it was stored");
+
 const partialDetail = {
   ...saved.detail,
   result: {
@@ -127,6 +142,12 @@ assert.deepEqual(objectiveModule.buildObjectiveCriterionCell(area, slopeMean, re
     distributionDenominatorPixelCount: 2, warnings: [],
   }, analysisId,
 });
+const unverifiedSlopeCell = objectiveModule.buildObjectiveCriterionCell(area, slopeMean, {
+  ...recoveredAnalysis, result: recoveredLegacyUnverified,
+});
+assert.equal(unverifiedSlopeCell.status, "coverage_unverified");
+assert.equal(unverifiedSlopeCell.value, 1.5, "a measured historical value remains available for information");
+assert.equal(unverifiedSlopeCell.quality.validCoveragePercent, null, "unknown coverage remains null");
 const incompatible = adaptPersistentAnalysis({ ...saved.detail, compatible_with_current_analysis: false });
 const incompatibleCell = objectiveModule.buildObjectiveCriterionCell(area, slopeMean, { ...recoveredAnalysis, result: incompatible, persistence: { state: "recovered", compatible: false } });
 assert.equal(incompatibleCell.value, null);

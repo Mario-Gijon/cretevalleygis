@@ -1738,6 +1738,7 @@ export default function App() {
       const dataStatus = analysis.result?.data_status;
       if (dataStatus === "no_valid_data") return { outcome: "no-data" as const, message: saved ? "Resultado guardado." : "Resultado temporal." };
       if (dataStatus === "partial_data") return { outcome: "partial" as const, message: saved ? "Resultado guardado." : "Resultado temporal." };
+      if (dataStatus === "coverage_unverified") return { outcome: "coverage-unverified" as const, message: saved ? "Cobertura no verificada · resultado guardado." : "Cobertura no verificada · resultado temporal." };
       return saved
         ? { outcome: "saved" as const, message: "Resultado guardado para esta revisión." }
         : { outcome: "temporary" as const, message: "Resultado temporal." };

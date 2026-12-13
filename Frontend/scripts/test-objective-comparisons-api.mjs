@@ -42,7 +42,7 @@ const provenance = (geometryId, revision, analysisId = null) => ({
   method: "fixture method",
   ...(analysisId ? { analysis_uuid: analysisId, analysis_result_fingerprint: hash, source: "Copernicus DEM GLO-30 Public", crs: "EPSG:32630", resolution_m: 30 } : {}),
 });
-const makeComparison = ({ order = [geometryB, geometryA], saved = false } = {}) => {
+const makeComparison = ({ order = [geometryB, geometryA], saved = false, unverified = false } = {}) => {
   const alternatives = order.map((geometryId) => {
     const index = geometryId === geometryB ? 0 : 1;
     const selected = selection.alternatives[index];
@@ -54,9 +54,13 @@ const makeComparison = ({ order = [geometryB, geometryA], saved = false } = {}) 
         definition_version: "1",
         value: isGeometry ? (geometryId === geometryB ? 0 : null) : (geometryId === geometryB ? 12.5 : null),
         unit: isGeometry ? "ha" : "m",
-        status: isGeometry ? "available" : !analysisId ? "pending" : geometryId === geometryB ? "partial_data" : "available",
+        status: isGeometry ? "available" : !analysisId ? "pending" : unverified && geometryId === geometryB ? "available" : geometryId === geometryB ? "partial_data" : "available",
+        data_status: isGeometry ? "available" : !analysisId ? "pending" : unverified && geometryId === geometryB ? "coverage_unverified" : "partial_data",
+        evaluation_eligible: isGeometry || geometryId !== geometryB,
+        evaluation_reason: unverified && geometryId === geometryB ? "coverage_unverified" : null,
         quality: isGeometry || !analysisId ? null : {
-          valid_coverage_percent: geometryId === geometryB ? 49.545 : 100,
+          valid_coverage_percent: unverified && geometryId === geometryB ? null : geometryId === geometryB ? 49.545 : 100,
+          coverage_state: unverified && geometryId === geometryB ? "unverified" : geometryId === geometryB ? "partial" : "complete",
           valid_pixel_count: 4,
           included_pixel_count: 4,
           valid_surface_area_m2: 3600,
@@ -156,6 +160,18 @@ assert.equal(preview.alternatives[1].cells[1].value, null);
 assert.equal(preview.alternatives[1].cells[0].status, "pending");
 assert.equal(preview.alternatives[0].cells[0].status, "partial_data", "partial coverage is a valid persisted matrix cell state");
 assert.equal(preview.alternatives[0].cells[0].quality.valid_coverage_percent, 49.545, "partial coverage quality is preserved");
+mockFetch(() => json(makeComparison({ unverified: true })));
+const unverifiedPreview = await previewObjectiveComparison(projectId, request, parsedCatalog);
+assert.equal(unverifiedPreview.alternatives[0].cells[0].status, "available", "the measured value remains visible while coverage confidence stays separate");
+assert.equal(unverifiedPreview.alternatives[0].cells[0].data_status, "coverage_unverified");
+assert.equal(unverifiedPreview.alternatives[0].cells[0].evaluation_eligible, false);
+assert.equal(unverifiedPreview.alternatives[0].cells[0].quality.valid_coverage_percent, null, "unknown coverage remains null, never zero");
+mockFetch(() => {
+  const comparison = makeComparison({ unverified: true });
+  comparison.alternatives[0].cells[0].evaluation_eligible = true;
+  return json(comparison);
+});
+await assert.rejects(previewObjectiveComparison(projectId, request, parsedCatalog), (error) => error instanceof ObjectiveComparisonApiError && error.code === "invalid_response");
 mockFetch(() => json(makeComparison({ order: [geometryA, geometryB] })));
 await assert.rejects(previewObjectiveComparison(projectId, request, parsedCatalog), (error) => error instanceof ObjectiveComparisonApiError && error.code === "invalid_response");
 await assert.rejects(previewObjectiveComparison(projectId, { ...request, alternatives: [{ ...request.alternatives[0], analysis_id: "a1b2c3d4e5f60708" }, request.alternatives[1]] }, parsedCatalog), (error) => error instanceof ObjectiveComparisonApiError && error.code === "invalid_response");

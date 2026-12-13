@@ -139,8 +139,17 @@ await saveErrorCoordinator.run(plan([task("solar:save-error", {
 })]));
 assert.equal(saveErrorCoordinator.getSnapshot().tasks[0].phase, "error");
 
+const unverifiedCoverageCoordinator = new SurfaceAnalysisCoordinator();
+await unverifiedCoverageCoordinator.run(plan([task("terrain", {
+  execute: async () => ({ outcome: "coverage-unverified", message: "Cobertura no verificada." }),
+})]));
+assert.equal(unverifiedCoverageCoordinator.getSnapshot().tasks[0].phase, "coverage-unverified");
+assert.equal(unverifiedCoverageCoordinator.getSnapshot().phase, "completed-with-issues",
+  "unknown coverage remains explicit and cannot be reported as a clean complete result");
+
 for (const coordinator of [sequenceCoordinator, reuseCoordinator, independentCoordinator, persistenceCoordinator,
-  revisionCoordinator, cancelCoordinator, duplicateCoordinator, retryCoordinator, saveErrorCoordinator]) {
+  revisionCoordinator, cancelCoordinator, duplicateCoordinator, retryCoordinator, saveErrorCoordinator,
+  unverifiedCoverageCoordinator]) {
   coordinator.dispose();
 }
 

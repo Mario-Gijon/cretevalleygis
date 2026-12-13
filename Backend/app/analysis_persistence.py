@@ -334,7 +334,7 @@ def _snapshot_summary(row: dict[str, Any]) -> dict[str, Any]:
         "source": row["source"],
         "resolution_m": row["resolution_m"],
         "horizontal_crs": row["horizontal_crs"],
-        "data_status": row["data_status"],
+        "data_status": main.analysis_data_status(row.get("result_payload")) or row["data_status"],
         "result_fingerprint": row["result_fingerprint"].strip(),
         "calculated_at": row["calculated_at"],
         "created_at": row["created_at"],
@@ -565,7 +565,7 @@ async def persist_geometry_analysis(
 
             fingerprint = geometry_sha256(bytes(row["geometry_ewkb"]))
             data_status = main.analysis_data_status(job.result)
-            if data_status not in {"available", "partial_data", "no_valid_data"}:
+            if data_status not in {"available", "partial_data", "coverage_unverified", "no_valid_data"}:
                 raise HTTPException(status_code=409, detail={"code": "analysis_result_invalid", "message": "The completed analysis has no valid data status."})
             resolution = float(job.resolution_m or 0)
             if not math.isfinite(resolution) or resolution <= 0 or not job.horizontal_crs:
@@ -674,7 +674,7 @@ async def list_geometry_analyses(
                 "SELECT a.id, p.id AS project_id, a.geometry_id, a.geometry_revision, "
                 "g.geometry_revision AS current_geometry_revision, a.analysis_type, a.analysis_job_id, "
                 "a.area_name_snapshot, a.analysis_schema_version, a.analysis_algorithm_version, a.source, "
-                "a.resolution_m, a.horizontal_crs, a.data_status, a.result_fingerprint, a.calculated_at, "
+                "a.resolution_m, a.horizontal_crs, a.data_status, a.result_payload, a.result_fingerprint, a.calculated_at, "
                 "a.created_at, row_number() OVER (PARTITION BY a.geometry_revision, a.analysis_type "
                 "ORDER BY a.calculated_at DESC, a.created_at DESC, a.id DESC) = 1 AS is_latest_for_revision_type "
                 "FROM gis.geometry_analyses AS a JOIN gis.geometries AS g ON g.id = a.geometry_id "

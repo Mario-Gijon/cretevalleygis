@@ -137,6 +137,50 @@ class ObjectiveCriteriaTests(unittest.TestCase):
         self.assertEqual(cell["quality"]["valid_pixel_count"], 3)
         self.assertEqual(cell["provenance"]["calculated_at"], "2026-12-01T00:00:00+00:00")
 
+    def test_unverified_coverage_keeps_informational_value_but_is_not_dss_eligible(self) -> None:
+        geometry = FIXTURE["geometries"]["polygon_with_hole"]
+        row = {"geometry_object": geometry, "geometry_fingerprint": "a" * 64}
+        result = json.loads(json.dumps(FIXTURE["analysis_result"]))
+        result["elevation"]["status"] = "coverage_unverified"
+        result["elevation"]["quality"].update({
+            "coverage_state": "unverified",
+            "valid_coverage_percent": None,
+            "effective_valid_coverage_percent": None,
+            "valid_surface_area_m2": None,
+        })
+        analysis = {
+            "id": UUID("11111111-1111-4111-8111-111111111111"),
+            "analysis_job_id": "unverified-coverage",
+            "analysis_schema_version": "terrain-zonal-1.3-style-v1",
+            "analysis_algorithm_version": "synthetic-zonal-v3",
+            "source": "Synthetic terrain fixture",
+            "resolution_m": 30,
+            "horizontal_crs": "EPSG:32635",
+            "data_status": "coverage_unverified",
+            "result_fingerprint": "b" * 64,
+            "calculated_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+            "result_payload": result,
+        }
+
+        cell = _cell(
+            ObjectiveAlternative(
+                geometry_id=UUID("22222222-2222-4222-8222-222222222222"),
+                geometry_revision=1,
+            ),
+            "elevation-mean-m",
+            row,
+            analysis,
+            False,
+        )
+
+        self.assertEqual(cell["status"], "available")
+        self.assertEqual(cell["data_status"], "coverage_unverified")
+        self.assertEqual(cell["evaluation_reason"], "coverage_unverified")
+        self.assertFalse(cell["evaluation_eligible"])
+        self.assertIsNone(cell["evaluation_value"])
+        self.assertIsNotNone(cell["value"])
+        self.assertIsNone(cell["quality"]["valid_coverage_percent"])
+
     def test_different_known_resolutions_require_manual_review(self) -> None:
         alternatives = [
             {"cells": [{
@@ -257,6 +301,7 @@ class ObjectiveCriteriaTests(unittest.TestCase):
                 "cells": [
                     {"criterion_id": "elevation-mean-m", "value": 0, "status": "partial_data"},
                     {"criterion_id": "elevation-maximum-m", "value": None, "status": "insufficient_data"},
+                    {"criterion_id": "slope-mean-percent", "value": 10.0, "status": "available", "data_status": "coverage_unverified"},
                 ],
             }],
             "selection": {"criteria": ["elevation-mean-m", "elevation-maximum-m"]},
@@ -266,7 +311,21 @@ class ObjectiveCriteriaTests(unittest.TestCase):
 
         self.assertEqual(result["completeness"]["partial_value_count"], 1)
         self.assertEqual(result["completeness"]["null_value_count"], 1)
+        self.assertEqual(result["completeness"]["coverage_unverified_count"], 1)
         self.assertTrue(result["completeness"]["partial"])
+
+        unverified_only = {
+            "alternatives": [{
+                "geometry_id": str(geometry_id),
+                "geometry_revision": 1,
+                "cells": [{"criterion_id": "slope-mean-percent", "value": 10.0,
+                           "status": "available", "data_status": "coverage_unverified"}],
+            }],
+            "selection": {"criteria": ["slope-mean-percent"]},
+        }
+        unknown_result = publication_document(unverified_only, {}, {geometry_id: {"geometry_revision": 1}}, [])
+        self.assertEqual(unknown_result["completeness"]["coverage_unverified_count"], 1)
+        self.assertFalse(unknown_result["completeness"]["partial"])
 
     def test_comparison_selection_rejects_duplicates_unknown_ids_and_client_values(self) -> None:
         geometry_id = "11111111-1111-4111-8111-111111111111"

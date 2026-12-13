@@ -121,7 +121,7 @@ function objectiveReason(reason: string): string {
     analysis_pending: "Completa y guarda el análisis topográfico desde la ficha de esta geometría.",
     insufficient_data: "La fuente no contiene muestras válidas para este criterio.",
     incomplete_coverage: "Los datos válidos no cubren toda la superficie.",
-    coverage_unverified: "No se pudo verificar la cobertura completa dentro del límite de cálculo.",
+    coverage_unverified: "La cobertura completa no se pudo verificar. El valor se conserva solo como referencia.",
     insufficient_representative_samples: "Hay datos, pero una sola muestra no permite representar este criterio.",
     physical_variable_undefined: "La orientación no está definida físicamente en una superficie completamente plana.",
     incomparable_scientific_sources: "Las alternativas usan fuentes o versiones científicas incompatibles.",

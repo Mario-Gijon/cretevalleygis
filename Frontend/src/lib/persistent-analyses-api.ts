@@ -1,5 +1,5 @@
 import { protectedFetch } from "../auth/protectedFetch.ts";
-import type { ZonalTerrainStatistics, TerrainAnalysisDataStatus } from "./terrain-analysis.js";
+import type { ZonalTerrainStatistics, TerrainAnalysisDataStatus, TerrainVariableAnalysis } from "./terrain-analysis.js";
 import { validateGeoJSONGeometry } from "./projects-api.ts";
 import type { TerrainAnalysisGeometry, TerrainAnalysisResultResponse, TerrainAnalysisStatusResponse } from "./terrain-analysis.js";
 
@@ -93,7 +93,17 @@ function timestamp(value: unknown): value is string {
 }
 
 function dataStatus(value: unknown): value is TerrainAnalysisDataStatus {
-  return value === "available" || value === "partial_data" || value === "no_valid_data";
+  return value === "available" || value === "partial_data" || value === "coverage_unverified" || value === "no_valid_data";
+}
+
+function effectiveDataStatus(result: ZonalTerrainStatistics, fallback: TerrainAnalysisDataStatus): TerrainAnalysisDataStatus {
+  const states = ([result.elevation, result.slope, result.aspect] as TerrainVariableAnalysis[]).map((variable) => (
+    variable.status !== "no_data" && variable.quality.coverage_state === "unverified" ? "coverage_unverified" : variable.status
+  ));
+  if (states.every((state) => state === "no_data")) return "no_valid_data";
+  if (states.some((state) => state === "no_data" || state === "partial_data")) return "partial_data";
+  if (states.includes("coverage_unverified")) return "coverage_unverified";
+  return states.length ? "available" : fallback;
 }
 
 function assertZonalResult(value: unknown): asserts value is ZonalTerrainStatistics {
@@ -108,7 +118,8 @@ function assertZonalResult(value: unknown): asserts value is ZonalTerrainStatist
   }
   for (const variableName of ["elevation", "slope", "aspect"] as const) {
     const variable = value[variableName];
-    if (!isRecord(variable) || (variable.status !== "available" && variable.status !== "partial_data" && variable.status !== "no_data")
+    if (!isRecord(variable) || (variable.status !== "available" && variable.status !== "partial_data"
+      && variable.status !== "coverage_unverified" && variable.status !== "no_data")
       || !isRecord(variable.quality) || !Array.isArray(variable.warnings)
       || !variable.warnings.every((item) => typeof item === "string")) {
       throw new PersistentAnalysisApiError(`La respuesta no contiene una capa ${variableName} válida.`, 502, false, "invalid_response");
@@ -216,7 +227,7 @@ export function adaptPersistentAnalysis(detail: PersistentAnalysisDetail): Terra
   return {
     analysis_id: detail.analysis_job_id,
     status: "completed",
-    data_status: detail.data_status,
+    data_status: effectiveDataStatus(detail.result, detail.data_status),
     area_name: detail.area_name_snapshot,
     geometry: detail.geometry_snapshot,
     bbox_wgs84: bbox,

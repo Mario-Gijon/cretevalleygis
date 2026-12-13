@@ -4,6 +4,7 @@ import type { useSolarAnalysis } from "@/hooks/useSolarAnalysis";
 import type { useSolarProducts } from "@/hooks/useSolarProducts";
 import type { useSolarAnalysisPersistence } from "@/hooks/useSolarAnalysisPersistence";
 import type { AreaAnalysisHydration, AreaAnalysisState } from "@/lib/terrain-analysis";
+import { effectiveTerrainVariableStatus } from "@/lib/terrain-analysis";
 import { isSolarProductAnalyticallyAvailable, type SolarAnalysisIdentity, type SolarZonalStatistics } from "@/lib/solar-zonal-analysis";
 import type { SolarPlane, SolarProduct, SolarSource } from "@/lib/solar-products";
 
@@ -181,9 +182,10 @@ type SurfaceAnalysisSummaryProps = SolarProductComparisonProps & {
 export function SurfaceAnalysisSummary({ terrain, terrainHydration, onOpenTerrainDetails, ...solarProps }: SurfaceAnalysisSummaryProps) {
   const result = terrain?.state === "completed" ? terrain.result : undefined;
   const terrainVariables = result ? [result.result.elevation, result.result.slope, result.result.aspect] : [];
-  const noTerrainData = terrainVariables.length > 0 && terrainVariables.every((variable) => variable.status === "no_data");
-  const partialTerrainData = terrainVariables.some((variable) => variable.status === "no_data"
-    || variable.quality.valid_coverage_percent < 100);
+  const terrainStates = terrainVariables.map(effectiveTerrainVariableStatus);
+  const noTerrainData = terrainStates.length > 0 && terrainStates.every((state) => state === "no_data");
+  const partialTerrainData = terrainStates.some((state) => state === "no_data" || state === "partial_data");
+  const unverifiedTerrainCoverage = terrainStates.includes("coverage_unverified");
   const persistenceLabel = terrain?.persistence?.state === "saving" ? "Guardando"
     : terrain?.persistence?.state === "pending" ? "Pendiente de guardar"
       : terrain?.persistence?.state === "error" ? "Error de guardado"
@@ -203,6 +205,7 @@ export function SurfaceAnalysisSummary({ terrain, terrainHydration, onOpenTerrai
           <div className="surface-summary-statuses" aria-label="Estado del análisis topográfico">
             {noTerrainData && <span className="surface-summary-status surface-summary-status--warning">Sin datos</span>}
             {!noTerrainData && partialTerrainData && <span className="surface-summary-status surface-summary-status--warning">Cobertura parcial</span>}
+            {unverifiedTerrainCoverage && <span className="surface-summary-status">Cobertura no verificada</span>}
             {persistenceLabel && <span className={`surface-summary-status${terrainPersistenceError ? " surface-summary-status--error" : ""}`}>{persistenceLabel}</span>}
             {!result && terrain?.state === "error" && <span className="surface-summary-status surface-summary-status--error">Error</span>}
           </div>

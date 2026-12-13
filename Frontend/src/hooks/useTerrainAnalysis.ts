@@ -196,6 +196,8 @@ export function useTerrainAnalysis() {
         ? "Resultado persistente recuperado · sin datos válidos en esta zona."
         : detail.data_status === "partial_data"
           ? "Resultado persistente recuperado · cobertura parcial."
+          : detail.data_status === "coverage_unverified"
+            ? "Resultado persistente recuperado · cobertura sin verificar."
           : "Resultado persistente recuperado.",
       result,
       persistence: {
@@ -475,6 +477,8 @@ export function useTerrainAnalysis() {
           ? "Análisis completado · sin datos válidos en esta zona."
           : body.data_status === "partial_data"
             ? "Análisis completado · cobertura parcial."
+            : body.data_status === "coverage_unverified"
+              ? "Análisis completado · cobertura sin verificar."
             : "Análisis completado.",
       result: body,
       ...(persistent ? { persistence: canonicalMismatch
