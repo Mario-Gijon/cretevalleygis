@@ -18,7 +18,7 @@ export function IssueMeasurementToolbar({ toolsState }: { toolsState: ReturnType
       aria-label={name} title={name} aria-pressed={activeTool === id} onClick={() => toolsState.setActiveTool(id)}>
       <Icon size={16} aria-hidden="true" /><span className="issue-measure-label">{name}</span>
     </Button>)}
-    {measuring && <>
+    {measuring && drawingInProgress && <>
       <Button size="icon" variant="ghost" title="Terminar medición" aria-label="Terminar medición" disabled={!canFinishTrace} onClick={toolsState.finishTrace}><Check size={16} /></Button>
       <Button size="icon" variant="ghost" title="Deshacer último punto" aria-label="Deshacer último punto" disabled={!canUndoVertex} onClick={toolsState.undoLastVertex}><Undo2 size={16} /></Button>
       <Button size="icon" variant="ghost" title="Cancelar medición" aria-label="Cancelar medición" onClick={toolsState.cancelDrawing}><X size={16} /></Button>
@@ -27,6 +27,6 @@ export function IssueMeasurementToolbar({ toolsState }: { toolsState: ReturnType
       {measurementResult.kind === "distance" ? formatDistance(measurementResult.value) : formatArea(measurementResult.value)}
     </output>}
     {measurementResult && !measuring && <Button size="icon" variant="ghost" title="Borrar medición" aria-label="Borrar medición" onClick={toolsState.clearMeasurements}><Trash2 size={16} /></Button>}
-    <InfoTooltip label="Cómo medir">Marca al menos dos puntos para medir distancia o tres para medir superficie. Termina con Enter. Las mediciones son temporales.</InfoTooltip>
+    <InfoTooltip label="Cómo medir">Haz clic para añadir puntos. Doble clic o Enter para terminar. Escape cancela la medición temporal.</InfoTooltip>
   </div>;
 }

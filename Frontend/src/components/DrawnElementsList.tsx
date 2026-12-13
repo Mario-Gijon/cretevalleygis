@@ -13,6 +13,7 @@ type DrawnElementsListProps = {
   previewsAvailable?: boolean;
   onFitElements: () => void;
   onFocus: (id: string) => void;
+  onEditGeometry?: (id: string) => void;
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
   onCompare: (areaIds?: string[]) => void;
@@ -38,7 +39,7 @@ const geometryLabels = {
   MultiPolygon: "Área compuesta",
 } as const;
 
-export function DrawnElementsList({ elements, selectedIds, previewsAvailable = true, onFitElements, onFocus, onRename, onDelete, onCompare, onGeometryOperations, activeProjectId = null, persistenceFor, onSave, onReconcile, onUseRemote, onKeepLocal, onSaveAsNew, onRetryUncertain, onRetryDelete, onConfirmRemoteDelete, onAssociateCandidate, onRemoveLocal }: DrawnElementsListProps) {
+export function DrawnElementsList({ elements, selectedIds, previewsAvailable = true, onFitElements, onFocus, onEditGeometry, onRename, onDelete, onCompare, onGeometryOperations, activeProjectId = null, persistenceFor, onSave, onReconcile, onUseRemote, onKeepLocal, onSaveAsNew, onRetryUncertain, onRetryDelete, onConfirmRemoteDelete, onAssociateCandidate, onRemoveLocal }: DrawnElementsListProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
   const [actionSelectedIds, setActionSelectedIds] = useState<string[]>([]);
@@ -161,6 +162,9 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
                     <details className="drawn-element-menu">
                       <summary aria-label={`Acciones de ${element.name}`} title="Más acciones"><Ellipsis size={17} aria-hidden="true" /></summary>
                       <div className="drawn-element-menu-actions">
+                        {previewsAvailable && onEditGeometry && <button type="button" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); onEditGeometry(element.id); }}>
+                          <Pencil size={14} /> Editar geometría
+                        </button>}
                         <button type="button" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); setDraftName(element.name); setEditingId(element.id); }}>
                           <Pencil size={14} /> Renombrar
                         </button>

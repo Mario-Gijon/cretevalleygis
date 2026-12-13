@@ -2353,6 +2353,11 @@ export default function App() {
     drawingTools.centerElement(id);
   };
 
+  const editElementGeometry = (id: string) => {
+    focusElement(id);
+    handleDrawingToolChange("modify");
+  };
+
   const openAreaDetails = (id: string) => {
     geometrySplit.close();
     if (geometryOperationsOpen) {
@@ -2784,7 +2789,11 @@ export default function App() {
       } else if (event.key === "Enter" && drawingTools.canFinishTrace) {
         event.preventDefault();
         drawingTools.finishTrace();
-      } else if (!dssIssueId && (event.key === "Delete" || event.key === "Del") && drawingTools.selectedIds.length > 0) {
+      } else if (!dssIssueId
+        && drawingTools.activeTool !== "measure-distance"
+        && drawingTools.activeTool !== "measure-area"
+        && (event.key === "Delete" || event.key === "Del")
+        && drawingTools.selectedIds.length > 0) {
         event.preventDefault();
         handleDeleteSelected();
       }
@@ -3142,6 +3151,7 @@ export default function App() {
               selectedIds={drawingTools.selectedIds}
               previewsAvailable={viewMode === "2d"}
               onFitElements={fitWorkspaceGeometries}
+              onEditGeometry={editElementGeometry}
               activeProjectId={projectCatalog.activeProjectId}
               persistenceFor={(element) => geometryPersistence.viewFor(element, projectCatalog.activeProjectId)}
               onFocus={openAreaDetails}

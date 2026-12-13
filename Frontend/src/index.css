@@ -5972,12 +5972,16 @@ button {
   position: absolute;
   z-index: 3;
   top: 13px;
-  left: 50%;
+  right: 12px;
+  left: 12px;
   display: flex;
-  max-width: calc(100% - 24px);
+  width: auto;
+  max-width: none;
+  flex-wrap: wrap;
   align-items: flex-start;
+  justify-content: center;
   gap: 5px;
-  transform: translateX(-50%);
+  transform: none;
 }
 
 .drawing-toolbar {
@@ -5986,6 +5990,7 @@ button {
   top: auto;
   left: auto;
   display: flex;
+  flex-wrap: wrap;
   max-width: calc(100% - 24px);
   align-items: center;
   gap: 5px;
@@ -6261,8 +6266,9 @@ button {
 .drawing-instruction {
   position: absolute;
   z-index: 2;
-  bottom: 50px;
-  left: 12px;
+  top: calc(100% + 8px);
+  bottom: auto;
+  left: 0;
   max-width: min(360px, calc(100% - 100px));
   padding: 8px 11px;
   border: 1px solid var(--border);
@@ -6698,8 +6704,9 @@ button {
   }
 
   .drawing-instruction {
-    bottom: 54px;
-    left: 11px;
+    top: calc(100% + 7px);
+    bottom: auto;
+    left: 0;
     transform: none;
     max-width: calc(100% - 84px);
     padding: 7px 9px;

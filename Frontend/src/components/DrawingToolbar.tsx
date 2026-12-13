@@ -6,14 +6,13 @@ import {
   MapPin,
   MousePointer2,
   Pentagon,
-  Pencil,
   Ruler,
   Route,
   Trash2,
   Undo2,
   X,
 } from "lucide-react";
-import type { MapTool, MeasurementTool } from "@/hooks/useDrawingTools";
+import type { DrawingTool, MapTool, MeasurementTool } from "@/hooks/useDrawingTools";
 import type { MeasurementResult } from "@/lib/geometry-metrics";
 import { formatArea, formatDistance } from "@/lib/geometry-metrics";
 import { Button } from "@/components/ui/button";
@@ -39,7 +38,6 @@ const tools = [
   { id: "line", label: "Línea", icon: Route, title: "Dibujar una línea" },
   { id: "polygon", label: "Área", icon: Pentagon, title: "Dibujar un área" },
   { id: "select", label: "Seleccionar", icon: MousePointer2, title: "Seleccionar elementos" },
-  { id: "modify", label: "Editar", icon: Pencil, title: "Editar geometrías seleccionadas" },
 ] as const;
 
 const instructions = {
@@ -48,12 +46,12 @@ const instructions = {
   line: "Añade 2 puntos. Termina con clic derecho, Enter o Terminar; doble clic también funciona. Ctrl+Z deshace; Escape cancela.",
   polygon: "Marca 3 vértices. Termina con clic derecho, Enter o Terminar; doble clic también funciona. Ctrl+Z deshace; Escape cancela.",
   select: "Pulsa un elemento para seleccionarlo. Después puedes borrarlo con Supr o Eliminar.",
-  modify: "Arrastra sus vértices para editarlo. Pulsa Supr o Eliminar para borrarlo.",
-} satisfies Record<(typeof tools)[number]["id"], string>;
+  modify: "Arrastra los vértices para editar la geometría. Pulsa Explorar para terminar.",
+} satisfies Record<DrawingTool, string>;
 
 const measurementChoices: { id: MeasurementTool; label: string; instruction: string }[] = [
-  { id: "measure-distance", label: "Distancia", instruction: "Añade 2 puntos. Termina con clic derecho, Enter o Terminar; Ctrl+Z deshace; Escape cancela." },
-  { id: "measure-area", label: "Superficie", instruction: "Marca 3 vértices. Termina con clic derecho, Enter o Terminar; Ctrl+Z deshace; Escape cancela." },
+  { id: "measure-distance", label: "Distancia", instruction: "Haz clic para añadir puntos. Doble clic para terminar." },
+  { id: "measure-area", label: "Superficie", instruction: "Haz clic para añadir puntos. Doble clic para terminar." },
 ];
 
 function isMeasurementTool(tool: MapTool): tool is MeasurementTool {
@@ -99,7 +97,7 @@ export function DrawingToolbar({
               className="drawing-tool-button"
               aria-pressed={activeTool === id}
               title={title}
-              onClick={() => onToolChange(id)}
+              onClick={() => { setMeasureMenuOpen(false); onToolChange(id); }}
             >
               <Icon size={16} aria-hidden="true" />
               <span>{label}</span>
@@ -140,7 +138,7 @@ export function DrawingToolbar({
           </div>
         </div>
 
-        {(isDrawingTool || activeMeasurement || measurementResult !== null || selectedCount > 0) && <span className="drawing-toolbar-divider" />}
+        {!activeMeasurement && (isDrawingTool || measurementResult !== null || selectedCount > 0) && <span className="drawing-toolbar-divider" />}
         {isDrawingTool && (
           <Button
             variant="ghost"
@@ -154,7 +152,7 @@ export function DrawingToolbar({
             <span>{drawingInProgress ? "Cancelar" : "Salir"}</span>
           </Button>
         )}
-        {(isFinishableDrawing || activeMeasurement) && (
+        {(isFinishableDrawing || activeMeasurement) && drawingInProgress && (
           <Button
             variant="ghost"
             size="small"
@@ -194,33 +192,19 @@ export function DrawingToolbar({
             <span>Cancelar</span>
           </Button>
         )}
-        {activeMeasurement && !drawingInProgress && !measurementResult && (
-          <Button
-            variant="ghost"
-            size="small"
-            className="drawing-action-button"
-            aria-label="Salir de medición"
-            title="Salir de la herramienta de medición"
-            onClick={onCancel}
-          >
-            <X size={16} aria-hidden="true" />
-            <span>Salir</span>
-          </Button>
-        )}
         {measurementResult && !(activeMeasurement && drawingInProgress) && (
           <Button
             variant="ghost"
-            size="small"
+            size="icon"
             className="drawing-action-button"
             aria-label="Borrar medición"
-            title="Borrar la medición temporal"
+            title="Borrar medición temporal"
             onClick={onClearMeasurements}
           >
             <Trash2 size={16} aria-hidden="true" />
-            <span>Borrar medición</span>
           </Button>
         )}
-        {selectedCount > 0 && (
+        {selectedCount > 0 && !activeMeasurement && !measurementResult && (
           <Button
             variant="ghost"
             size="small"
@@ -236,7 +220,7 @@ export function DrawingToolbar({
       </div>
       {(instruction || measurementResult) && (
         <div className="drawing-instruction" role="status" aria-live="polite">
-          {instruction && <span>{instruction}</span>}
+          {instruction && !(measurementResult && !activeMeasurement) && <span>{instruction}</span>}
           {measurementResult && (
             <strong className={`measurement-readout ${activeMeasurement && drawingInProgress ? "measurement-readout--provisional" : ""}`}>
               {activeMeasurement && drawingInProgress ? "Provisional · " : "Medición · "}

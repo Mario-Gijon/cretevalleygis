@@ -24,8 +24,9 @@ import CircleStyle from "ol/style/Circle.js";
 import Fill from "ol/style/Fill.js";
 import Stroke from "ol/style/Stroke.js";
 import Style from "ol/style/Style.js";
+import Text from "ol/style/Text.js";
 import GeoJSON, { type GeoJSONLineString, type GeoJSONPoint } from "ol/format/GeoJSON.js";
-import { getGeometryInfo, getMeasurementResult, type GeometryInfo, type MeasurementResult } from "@/lib/geometry-metrics";
+import { formatArea, formatDistance, getGeometryInfo, getMeasurementResult, type GeometryInfo, type MeasurementResult } from "@/lib/geometry-metrics";
 import { isSurfaceGeometryType, type DrawingGeometryType, type GeoJSONDrawingGeometry, type GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
 import { insertPreparedSurfaceGeometryBatch, prepareSurfaceGeometryBatch, type SurfaceGeometryBatchItem } from "@/lib/geometry-split-batch";
 
@@ -172,6 +173,89 @@ function createSketchStyle(confirmedColor: string, provisionalColor: string) {
   };
 }
 
+const measurementVertexImage = new CircleStyle({
+  radius: 5,
+  fill: new Fill({ color: "#ffffff" }),
+  stroke: new Stroke({ color: "#087f82", width: 2 }),
+});
+
+function measurementLabelStyle(coordinate: number[], label: string, offsetY = -16): Style {
+  return new Style({
+    geometry: new Point(coordinate),
+    text: new Text({
+      text: label,
+      font: "600 12px Inter, sans-serif",
+      fill: new Fill({ color: "#ffffff" }),
+      stroke: new Stroke({ color: "rgba(4, 28, 47, 0.9)", width: 3 }),
+      backgroundFill: new Fill({ color: "rgba(4, 28, 47, 0.82)" }),
+      padding: [3, 6, 3, 6],
+      textAlign: "center",
+      textBaseline: "middle",
+      offsetY,
+    }),
+  });
+}
+
+function measurementLabelStyles(feature: FeatureLike, map: OlMap, kind: MeasurementResult["kind"]): Style[] {
+  const geometry = feature.getGeometry();
+  const projection = map.getView().getProjection();
+  if (!(geometry instanceof LineString) && !(geometry instanceof Polygon)) return [];
+  const result = getMeasurementResult(geometry, kind, projection);
+  if (!result) return [];
+
+  const isFinal = feature.get("measurementFinal") === true;
+  const confirmedVertexCount = Math.max(0, result.vertices - (isFinal ? 0 : 1));
+  const styles: Style[] = [];
+  let coordinates: number[][] = [];
+  if (geometry instanceof LineString) {
+    coordinates = geometry.getCoordinates();
+    const confirmedCoordinates = isFinal ? coordinates : coordinates.slice(0, -1);
+    confirmedCoordinates.forEach((coordinate) => styles.push(new Style({
+      geometry: new Point(coordinate),
+      image: measurementVertexImage,
+    })));
+
+    if (confirmedCoordinates.length >= 3) {
+      const occupiedLabelPixels: number[][] = [];
+      for (let index = 1; index < confirmedCoordinates.length; index += 1) {
+        const from = confirmedCoordinates[index - 1];
+        const to = confirmedCoordinates[index];
+        const fromPixel = map.getPixelFromCoordinate(from);
+        const toPixel = map.getPixelFromCoordinate(to);
+        if (!fromPixel || !toPixel || Math.hypot(toPixel[0] - fromPixel[0], toPixel[1] - fromPixel[1]) < 64) continue;
+        const labelPixel = [(fromPixel[0] + toPixel[0]) / 2, (fromPixel[1] + toPixel[1]) / 2];
+        if (occupiedLabelPixels.some((pixel) => Math.hypot(pixel[0] - labelPixel[0], pixel[1] - labelPixel[1]) < 72)) continue;
+        const segment = getMeasurementResult(new LineString([from, to]), "distance", projection);
+        if (!segment) continue;
+        occupiedLabelPixels.push(labelPixel);
+        styles.push(measurementLabelStyle([(from[0] + to[0]) / 2, (from[1] + to[1]) / 2], formatDistance(segment.value), 14));
+      }
+    }
+
+    if (confirmedVertexCount >= 1 && coordinates.length > 0) {
+      styles.push(measurementLabelStyle(coordinates[coordinates.length - 1], `Total · ${formatDistance(result.value)}`, -20));
+    }
+  } else if (geometry instanceof Polygon) {
+    const ring = geometry.getCoordinates()[0] ?? [];
+    const markerCoordinates = ring.slice(0, -1);
+    markerCoordinates.forEach((coordinate) => styles.push(new Style({
+      geometry: new Point(coordinate),
+      image: measurementVertexImage,
+    })));
+    if (confirmedVertexCount >= 3) {
+      const interior = geometry.getInteriorPoint().getCoordinates();
+      const info = getGeometryInfo(geometry, projection);
+      if (info?.kind === "Area") styles.push(measurementLabelStyle(interior, `${formatArea(result.value)} · ${formatDistance(info.perimeter)}`));
+    }
+  }
+  return styles;
+}
+
+function createMeasurementSketchStyle(map: OlMap, kind: MeasurementResult["kind"]) {
+  const sketchStyle = createSketchStyle("#087f82", "#d28a00");
+  return (feature: FeatureLike) => [...sketchStyle(feature), ...measurementLabelStyles(feature, map, kind)];
+}
+
 export type TraceContextMenu = { x: number; y: number; measurement: boolean } | null;
 
 function isDrawTool(tool: MapTool): tool is "point" | "line" | "polygon" {
@@ -183,6 +267,7 @@ function isMeasurementTool(tool: MapTool): tool is MeasurementTool {
 }
 
 export function useDrawingTools() {
+  const mapRef = useRef<OlMap | null>(null);
   const [source] = useState(() => new VectorSource<Feature<Geometry>>({ wrapX: false }));
   const [layer] = useState(() => new VectorLayer({
     source,
@@ -192,7 +277,14 @@ export function useDrawingTools() {
   const [measurementSource] = useState(() => new VectorSource<Feature<Geometry>>({ wrapX: false }));
   const [measurementLayer] = useState(() => new VectorLayer({
     source: measurementSource,
-    style: (feature) => feature.get("measurementFinal") ? completedMeasurementStyle : measurementStyle,
+    style: (feature) => {
+      const map = mapRef.current;
+      const kind = feature.get("measurementKind") as MeasurementResult["kind"] | undefined;
+      const base = feature.get("measurementFinal") ? completedMeasurementStyle : measurementStyle;
+      return map && (kind === "distance" || kind === "area")
+        ? [base, ...measurementLabelStyles(feature, map, kind)]
+        : base;
+    },
     zIndex: 11,
   }));
   const [activeToolState, setActiveToolState] = useState<MapTool>("navigate");
@@ -210,7 +302,6 @@ export function useDrawingTools() {
   const selectedFeaturesRef = useRef<Collection<Feature<Geometry>> | null>(null);
   const selectInteractionRef = useRef<Select | null>(null);
   const modifyInteractionRef = useRef<Modify | null>(null);
-  const mapRef = useRef<OlMap | null>(null);
   const measurementOnlyRef = useRef(false);
   const tracePausedRef = useRef(false);
   const nextIdRef = useRef(1);
@@ -388,9 +479,8 @@ export function useDrawingTools() {
         source: measurementSource,
         type,
         stopClick: true,
-        finishCondition: () => false,
         condition: (event) => primaryAction(event) && noModifierKeys(event),
-        style: createSketchStyle("#087f82", "#d28a00"),
+        style: createMeasurementSketchStyle(map, kind),
       });
       let geometryKey: EventsKey | undefined;
       const stopTracking = () => {
@@ -398,6 +488,7 @@ export function useDrawingTools() {
         geometryKey = undefined;
       };
       draw.on("drawstart", ({ feature }) => {
+        feature.set("measurementKind", kind);
         measurementSource.clear();
         setMeasurementResult(null);
         setDrawingInProgress(true);
@@ -472,6 +563,7 @@ export function useDrawingTools() {
       source.un("addfeature", updateElements);
       source.un("removefeature", updateElements);
       source.un("changefeature", updateElements);
+      setActiveTool("navigate");
       for (const draw of [...Object.values(draws), ...Object.values(measurementDraws)]) {
         draw?.abortDrawing();
       }
@@ -480,6 +572,8 @@ export function useDrawingTools() {
       }
       drawInteractionsRef.current = {};
       measurementInteractionsRef.current = {};
+      measurementSource.clear();
+      setMeasurementResult(null);
       selectedFeaturesRef.current = null;
       selectInteractionRef.current = null;
       modifyInteractionRef.current = null;
