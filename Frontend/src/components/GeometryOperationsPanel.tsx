@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, Check, CircleDot, GitCompareArrows, LoaderCircle, MapPin, Sparkles, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { GeometryBufferControl } from "@/components/GeometryBufferControl";
+import { GeometryBufferControl, type GeometryBufferFormState } from "@/components/GeometryBufferControl";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import type { GeometryBufferState } from "@/hooks/useGeometryBuffer";
 import type { GeometryOperationPreview, GeometryOverlayOperation } from "@/hooks/useGeometryOperations";
@@ -167,6 +167,7 @@ export function GeometryOperationsPanel({
   const [operation, setOperation] = useState<GeometryOverlayOperation>(initialOperation);
   const [bufferMode, setBufferMode] = useState(false);
   const [bufferSourceId, setBufferSourceId] = useState(() => initialSelectionIds.length === 1 ? initialSelectionIds[0] : "");
+  const [bufferFormState, setBufferFormState] = useState<{ sourceKey: string; values: GeometryBufferFormState } | null>(null);
   const [toleranceValue, setToleranceValue] = useState("100");
   const [toleranceUnit, setToleranceUnit] = useState<SimplificationToleranceUnit>("m");
   const [name, setName] = useState("Resultado geométrico");
@@ -230,6 +231,16 @@ export function GeometryOperationsPanel({
     : null;
   const hasVertexReduction = Boolean(simplificationMetrics && simplificationMetrics.removedVertices > 0);
   const bufferSource = geometryElements.find((element) => element.id === bufferSourceId) ?? null;
+  const bufferFormSourceKey = bufferSource ? `${bufferSource.id}-${bufferSource.geometryRevision}` : null;
+  const defaultBufferFormState: GeometryBufferFormState = {
+    distanceValue: "500",
+    unit: "m",
+    direction: "outward",
+    areaName: `Buffer de ${bufferSource?.name ?? ""}`.slice(0, 80),
+  };
+  const currentBufferFormState = bufferFormSourceKey && bufferFormState?.sourceKey === bufferFormSourceKey
+    ? bufferFormState.values
+    : defaultBufferFormState;
   const bufferStateIsCurrent = Boolean(bufferSource && bufferState && geometryBufferIdentityIsCurrent(
     bufferState,
     bufferState,
@@ -435,10 +446,20 @@ export function GeometryOperationsPanel({
                 key={`${bufferSource.id}-${bufferSource.geometryRevision}`}
                 embedded
                 startExpanded
-                sourceName={bufferSource.name}
                 sourceGeometryType={bufferSource.geometryType}
                 sourceAreaSquareMeters={bufferSource.geometryInfo?.kind === "Area" ? bufferSource.geometryInfo.area : undefined}
                 state={bufferStateIsCurrent ? bufferState : null}
+                formState={currentBufferFormState}
+                onFormStateChange={(patch) => {
+                  if (!bufferFormSourceKey) return;
+                  setBufferFormState((current) => ({
+                    sourceKey: bufferFormSourceKey,
+                    values: {
+                      ...(current?.sourceKey === bufferFormSourceKey ? current.values : defaultBufferFormState),
+                      ...patch,
+                    },
+                  }));
+                }}
                 onGenerate={(direction, distanceMeters) => onGenerateBuffer(bufferSource, direction, distanceMeters)}
                 onConfirm={(name, direction, distanceMeters) => onConfirmBuffer(bufferSource, name, direction, distanceMeters)}
                 onCenterResult={onCenterBufferResult}

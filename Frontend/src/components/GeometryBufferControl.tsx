@@ -9,10 +9,11 @@ import { formatArea, formatDistance } from "@/lib/geometry-metrics";
 import "@/components/GeometryBufferControl.css";
 
 type GeometryBufferControlProps = {
-  sourceName: string;
   sourceGeometryType: DrawingGeometry;
   sourceAreaSquareMeters?: number;
   state?: GeometryBufferState | null;
+  formState: GeometryBufferFormState;
+  onFormStateChange: (patch: Partial<GeometryBufferFormState>) => void;
   onGenerate: (direction: BufferDirection, distanceMeters: number) => void;
   onConfirm: (name: string, direction: BufferDirection, distanceMeters: number) => void;
   onCancel: () => void;
@@ -20,6 +21,13 @@ type GeometryBufferControlProps = {
   onCenterResult?: () => void;
   startExpanded?: boolean;
   embedded?: boolean;
+};
+
+export type GeometryBufferFormState = {
+  distanceValue: string;
+  unit: "m" | "km";
+  direction: BufferDirection;
+  areaName: string;
 };
 
 const MAX_DISTANCE_METERS = 50_000;
@@ -31,11 +39,8 @@ function formattedDistance(distanceMeters: number): string {
     : `${percentFormat.format(distanceMeters)} m`;
 }
 
-export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAreaSquareMeters, state, onGenerate, onConfirm, onCancel, onInvalidatePreview = onCancel, onCenterResult, startExpanded = false, embedded = false }: GeometryBufferControlProps) {
-  const [distanceValue, setDistanceValue] = useState("500");
-  const [unit, setUnit] = useState<"m" | "km">("m");
-  const [direction, setDirection] = useState<BufferDirection>("outward");
-  const [areaName, setAreaName] = useState(() => `Buffer de ${sourceName}`.slice(0, 80));
+export function GeometryBufferControl({ sourceGeometryType, sourceAreaSquareMeters, state, formState, onFormStateChange, onGenerate, onConfirm, onCancel, onInvalidatePreview = onCancel, onCenterResult, startExpanded = false, embedded = false }: GeometryBufferControlProps) {
+  const { distanceValue, unit, direction, areaName } = formState;
   const [formMessage, setFormMessage] = useState("");
   const [expanded, setExpanded] = useState(startExpanded);
   const isLoading = state?.status === "loading";
@@ -75,7 +80,7 @@ export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAr
   };
 
   const changeDistance = (value: string) => {
-    setDistanceValue(value);
+    onFormStateChange({ distanceValue: value });
     setFormMessage("");
     if (state) onInvalidatePreview();
   };
@@ -88,16 +93,17 @@ export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAr
         : unit === "km" && value === "m"
           ? numericDistance * 1000
           : numericDistance;
-      setDistanceValue(String(Number(converted.toPrecision(8))));
+      onFormStateChange({ unit: value, distanceValue: String(Number(converted.toPrecision(8))) });
+    } else {
+      onFormStateChange({ unit: value });
     }
-    setUnit(value);
     setFormMessage("");
     if (state) onInvalidatePreview();
   };
 
   const changeDirection = (value: BufferDirection) => {
     if (value === direction || !geometryBufferDirectionIsSupported(sourceGeometryType, value)) return;
-    setDirection(value);
+    onFormStateChange({ direction: value });
     setFormMessage("");
     if (state) onInvalidatePreview();
   };
@@ -160,7 +166,7 @@ export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAr
         value={areaName}
         maxLength={80}
         onChange={(event) => {
-          setAreaName(event.target.value);
+          onFormStateChange({ areaName: event.target.value });
           setFormMessage("");
         }}
         disabled={isLoading}
