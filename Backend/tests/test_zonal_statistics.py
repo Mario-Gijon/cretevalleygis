@@ -119,6 +119,36 @@ class ZonalStatisticsTests(unittest.TestCase):
         self.assertEqual(result["aspect"]["status"], "available")
         self.assertEqual(analysis_data_status(result), "partial_data")
 
+    def test_nodata_in_separate_row_blocks_remains_partial_for_each_variable(self) -> None:
+        size = 700
+        elevation = np.ones((size, size), dtype=np.float32)
+        slope = np.full((size, size), 5, dtype=np.float32)
+        aspect = np.full((size, size), 90, dtype=np.float32)
+        elevation[100, 100] = NODATA
+        elevation[300, 300] = NODATA
+        slope[400, 200] = NODATA
+        aspect[600, 500] = NODATA
+        geometry = self.geometry([[
+            self.rectangle(ORIGIN_X, ORIGIN_Y - size * 30, ORIGIN_X + size * 30, ORIGIN_Y)
+        ]])
+
+        result = self.calculate(
+            geometry, size=size, elevation=elevation, slope=slope, aspect=aspect,
+        )
+
+        expected_counts = {"elevation": size * size - 2, "slope": size * size - 1, "aspect": size * size - 1}
+        for name, expected_count in expected_counts.items():
+            with self.subTest(variable=name):
+                variable = result[name]
+                self.assertEqual(variable["status"], "partial_data")
+                self.assertEqual(variable["quality"]["valid_pixel_count"], expected_count)
+                self.assertEqual(variable["quality"]["coverage_state"], "partial")
+                self.assertLess(variable["quality"]["valid_coverage_percent"], 100)
+                self.assertEqual(
+                    variable["quality"]["coverage_method"],
+                    "valid-pixel-footprint-intersection-raster-crs-area-ratio-v1",
+                )
+
     def test_unverified_coverage_is_not_reported_as_confirmed_partial_data(self) -> None:
         legacy_result = {
             name: {

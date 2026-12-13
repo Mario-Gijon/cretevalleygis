@@ -260,6 +260,47 @@ class ObjectiveCriteriaTests(unittest.TestCase):
         self.assertEqual([item["cells"][0]["comparability"]["state"] for item in alternatives], ["comparable", "comparable"])
         self.assertEqual([item["cells"][0]["status"] for item in alternatives], ["available", "available"])
 
+    def test_zonal_coverage_schema_changes_do_not_create_false_incomparability(self) -> None:
+        def cell(schema: str, *, coverage: str = "complete", derivative_version: str = "derivatives-4") -> dict:
+            eligible = coverage == "complete"
+            return {
+                "criterion_id": "elevation-mean-m",
+                "value": 515.3,
+                "reference_value": 515.3,
+                "evaluation_value": 515.3 if eligible else None,
+                "evaluation_eligible": eligible,
+                "evaluation_reason": None if eligible else "coverage_unverified",
+                "data_status": "available" if eligible else "coverage_unverified",
+                "status": "available",
+                "comparability": {"state": "comparable", "reason": None},
+                "quality": {
+                    "resolution_m": {"x": 30, "y": 30},
+                    "source": "Copernicus DEM GLO-30 Public",
+                    "coverage_state": coverage,
+                },
+                "provenance": {
+                    "analysis_schema_version": f"terrain-zonal-{schema}-horn-{derivative_version}-prep-v2",
+                    "analysis_algorithm_version": f"zonal:{schema};derivatives:{derivative_version};Horn;preparation:prep-v2",
+                },
+            }
+
+        alternatives = [{"cells": [cell("1.2")]}, {"cells": [cell("1.4")]}]
+        _mark_cross_alternative_incomparability(alternatives, ["elevation-mean-m"])
+        self.assertEqual([item["cells"][0]["comparability"]["state"] for item in alternatives], ["comparable", "comparable"])
+        self.assertTrue(all(item["cells"][0]["evaluation_eligible"] for item in alternatives))
+
+        unverified = [{"cells": [cell("1.2", coverage="unverified")]}, {"cells": [cell("1.4")]}]
+        _mark_cross_alternative_incomparability(unverified, ["elevation-mean-m"])
+        self.assertEqual(unverified[0]["cells"][0]["data_status"], "coverage_unverified")
+        self.assertEqual(unverified[0]["cells"][0]["evaluation_reason"], "coverage_unverified")
+        self.assertFalse(unverified[0]["cells"][0]["evaluation_eligible"])
+        self.assertTrue(unverified[1]["cells"][0]["evaluation_eligible"])
+        self.assertEqual([item["cells"][0]["comparability"]["state"] for item in unverified], ["comparable", "comparable"])
+
+        changed_recipe = [{"cells": [cell("1.2")]}, {"cells": [cell("1.4", derivative_version="derivatives-5")]}]
+        _mark_cross_alternative_incomparability(changed_recipe, ["elevation-mean-m"])
+        self.assertEqual([item["cells"][0]["comparability"]["state"] for item in changed_recipe], ["incompatible", "incompatible"])
+
     def test_single_sample_means_are_estimates_but_variability_and_extrema_are_blocked(self) -> None:
         from copy import deepcopy
 

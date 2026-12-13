@@ -394,6 +394,28 @@ def _resolution_signature(value: Any) -> tuple[float, float] | None:
     return round(float(x), 6), round(float(y), 6)
 
 
+def _comparison_version_signature(value: Any) -> Any:
+    """Normalize zonal schema labels whose only change was coverage accounting.
+
+    Zonal 1.2–1.4 retain the same pixel-center samples and numeric statistics;
+    their differences concern footprint coverage measurement/classification,
+    which is evaluated per cell below. Keep the rest of each version string so
+    derivative or terrain-preparation changes still require review.
+    """
+    if not isinstance(value, str):
+        return value
+    value = re.sub(
+        r"^terrain-zonal-1\.(?:2|3|4)(?=-)",
+        "terrain-zonal-pixel-center-statistics-v1",
+        value,
+    )
+    return re.sub(
+        r"^zonal:1\.(?:2|3|4)(?=;)",
+        "zonal:pixel-center-statistics-v1",
+        value,
+    )
+
+
 def _mark_cross_alternative_incomparability(
     alternatives: list[dict[str, Any]], criterion_ids: list[str]
 ) -> None:
@@ -404,8 +426,12 @@ def _mark_cross_alternative_incomparability(
         "source_version": lambda cell: (cell.get("quality") or {}).get("source_version"),
         "source_date": lambda cell: (cell.get("quality") or {}).get("source_date"),
         "source_reference_period": lambda cell: (cell.get("quality") or {}).get("source_reference_period"),
-        "analysis_schema_version": lambda cell: (cell.get("provenance") or {}).get("analysis_schema_version"),
-        "analysis_algorithm_version": lambda cell: (cell.get("provenance") or {}).get("analysis_algorithm_version"),
+        "analysis_schema_version": lambda cell: _comparison_version_signature(
+            (cell.get("provenance") or {}).get("analysis_schema_version")
+        ),
+        "analysis_algorithm_version": lambda cell: _comparison_version_signature(
+            (cell.get("provenance") or {}).get("analysis_algorithm_version")
+        ),
     }
     for criterion_id in criterion_ids:
         definition = CRITERION_BY_ID[criterion_id]
