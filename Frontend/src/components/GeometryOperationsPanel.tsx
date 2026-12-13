@@ -43,8 +43,10 @@ type GeometryOperationsPanelProps = {
   onConfirmBuffer: (source: DrawnElement, name: string, direction: BufferDirection, distanceMeters: number) => void;
   onCenterBufferResult: () => void;
   onClearBufferPreview: () => void;
+  onCancelBuffer: () => void;
   onOpenSplit: (sourceId: string | null) => void;
   canOpenSplit: boolean;
+  onSpatialReviewChange: (reviewing: boolean) => void;
   onClose: () => void;
 };
 
@@ -142,12 +144,13 @@ export function GeometryOperationsPanel({
   onConfirmBuffer,
   onCenterBufferResult,
   onClearBufferPreview,
+  onCancelBuffer,
   onOpenSplit,
   canOpenSplit,
+  onSpatialReviewChange,
   onClose,
 }: GeometryOperationsPanelProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const modalOpenRef = useRef(false);
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const geometryElements = useMemo(() => areas.filter(elementHasGeoJSON), [areas]);
   const surfaceElements = useMemo(() => geometryElements.filter((element) => isSurfaceGeometryType(element.geometryType)), [geometryElements]);
@@ -330,32 +333,18 @@ export function GeometryOperationsPanel({
     : [{ label: "Operación", value: 1 }, { label: "Resultado", value: 3 }];
 
   useEffect(() => {
+    onSpatialReviewChange(spatialReview);
+  }, [onSpatialReviewChange, spatialReview]);
+
+  useEffect(() => {
+    if (spatialReview) return;
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (spatialReview) {
-      if (dialog.open && modalOpenRef.current) {
-        dialog.close();
-        modalOpenRef.current = false;
-      }
-      if (!dialog.open) dialog.show();
-      return;
-    }
-    if (dialog.open && !modalOpenRef.current) dialog.close();
-    if (!dialog.open) {
-      dialog.showModal();
-      modalOpenRef.current = true;
-    }
+    if (!dialog.open) dialog.showModal();
   }, [spatialReview]);
 
-  return (
-    <dialog
-      ref={dialogRef}
-      className={`geometry-operations-dialog${spatialReview ? " is-spatial-review" : ""}`}
-      aria-labelledby="geometry-operations-title"
-      onCancel={(event) => { event.preventDefault(); onClose(); }}
-      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
-    >
-      <section className="geometry-operations-panel" aria-labelledby="geometry-operations-title">
+  const panelContent = (
+    <section className={`geometry-operations-panel${spatialReview ? " geometry-operations-panel--review" : ""}`} aria-labelledby="geometry-operations-title">
         <div className="geometry-operations-heading">
           <div>
             <h3 id="geometry-operations-title"><GitCompareArrows size={17} aria-hidden="true" /> Operaciones geométricas</h3>
@@ -453,7 +442,8 @@ export function GeometryOperationsPanel({
                 onGenerate={(direction, distanceMeters) => onGenerateBuffer(bufferSource, direction, distanceMeters)}
                 onConfirm={(name, direction, distanceMeters) => onConfirmBuffer(bufferSource, name, direction, distanceMeters)}
                 onCenterResult={onCenterBufferResult}
-                onCancel={onClearBufferPreview}
+                onCancel={onCancelBuffer}
+                onInvalidatePreview={onClearBufferPreview}
               />
             ) : <p className="geometry-operations-message" role="status">Selecciona una geometría para continuar.</p>}
             <div className="geometry-operations-stage-actions">
@@ -581,7 +571,19 @@ export function GeometryOperationsPanel({
             </div>
           </div>
         )}
-      </section>
+    </section>
+  );
+
+  if (spatialReview) return panelContent;
+  return (
+    <dialog
+      ref={dialogRef}
+      className="geometry-operations-dialog"
+      aria-labelledby="geometry-operations-title"
+      onCancel={(event) => { event.preventDefault(); onClose(); }}
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      {panelContent}
     </dialog>
   );
 }

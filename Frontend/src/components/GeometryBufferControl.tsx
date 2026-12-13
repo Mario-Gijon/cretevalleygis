@@ -16,6 +16,7 @@ type GeometryBufferControlProps = {
   onGenerate: (direction: BufferDirection, distanceMeters: number) => void;
   onConfirm: (name: string, direction: BufferDirection, distanceMeters: number) => void;
   onCancel: () => void;
+  onInvalidatePreview?: () => void;
   onCenterResult?: () => void;
   startExpanded?: boolean;
   embedded?: boolean;
@@ -30,7 +31,7 @@ function formattedDistance(distanceMeters: number): string {
     : `${percentFormat.format(distanceMeters)} m`;
 }
 
-export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAreaSquareMeters, state, onGenerate, onConfirm, onCancel, onCenterResult, startExpanded = false, embedded = false }: GeometryBufferControlProps) {
+export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAreaSquareMeters, state, onGenerate, onConfirm, onCancel, onInvalidatePreview = onCancel, onCenterResult, startExpanded = false, embedded = false }: GeometryBufferControlProps) {
   const [distanceValue, setDistanceValue] = useState("500");
   const [unit, setUnit] = useState<"m" | "km">("m");
   const [direction, setDirection] = useState<BufferDirection>("outward");
@@ -76,7 +77,7 @@ export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAr
   const changeDistance = (value: string) => {
     setDistanceValue(value);
     setFormMessage("");
-    if (state) onCancel();
+    if (state) onInvalidatePreview();
   };
 
   const changeUnit = (value: "m" | "km") => {
@@ -91,14 +92,14 @@ export function GeometryBufferControl({ sourceName, sourceGeometryType, sourceAr
     }
     setUnit(value);
     setFormMessage("");
-    if (state) onCancel();
+    if (state) onInvalidatePreview();
   };
 
   const changeDirection = (value: BufferDirection) => {
     if (value === direction || !geometryBufferDirectionIsSupported(sourceGeometryType, value)) return;
     setDirection(value);
     setFormMessage("");
-    if (state) onCancel();
+    if (state) onInvalidatePreview();
   };
 
   const sourceAreaIsValid = sourceAreaSquareMeters !== undefined

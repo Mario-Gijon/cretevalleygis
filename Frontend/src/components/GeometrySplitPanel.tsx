@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Scissors, LocateFixed, Trash2, Undo2, X, Check, LoaderCircle, Eye, EyeOff, RotateCw } from "lucide-react";
+import { Scissors, LocateFixed, MapPin, Trash2, Undo2, X, Check, LoaderCircle, Eye, EyeOff, RotateCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import type { useGeometrySplit } from "@/hooks/useGeometrySplit";
@@ -11,6 +11,7 @@ type GeometrySplitPanelProps = {
   elements: DrawnElement[];
   split: ReturnType<typeof useGeometrySplit>;
   onConfirm: () => void;
+  onCenterResult: () => void;
   onClose: () => void;
 };
 
@@ -19,7 +20,7 @@ function elementHasSurfaceGeoJSON(element: DrawnElement): boolean {
     && element.geoJsonGeometry?.type === element.geometryType;
 }
 
-export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: GeometrySplitPanelProps) {
+export function GeometrySplitPanel({ elements, split, onConfirm, onCenterResult, onClose }: GeometrySplitPanelProps) {
   const lastAutoCalculationKeyRef = useRef<string | null>(null);
   const surfaces = elements.filter(elementHasSurfaceGeoJSON);
   const selected = split.selectedSource;
@@ -34,7 +35,7 @@ export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: Geom
   }, [split.canCalculate, split.calculate, split.cuts, split.requestStatus]);
 
   return (
-    <section className="geometry-operations-panel geometry-split-panel geometry-split-floating" role="dialog" aria-modal="false" aria-labelledby="geometry-split-title">
+    <section className="geometry-operations-panel geometry-split-panel" aria-labelledby="geometry-split-title">
       <div className="geometry-operations-heading">
         <div>
           <h3 id="geometry-split-title"><Scissors size={15} aria-hidden="true" /> Dividir superficie</h3>
@@ -177,15 +178,20 @@ export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: Geom
         <section className="geometry-split-result" aria-label="Vista previa de piezas">
           <div className="geometry-split-result-heading">
             <strong>{split.result.pieceCount} áreas independientes</strong>
-            <Button
-              variant="ghost"
-              size="small"
-              onClick={() => split.setCutsVisible(!split.showCuts)}
-              title={split.showCuts ? "Ocultar cortes en el mapa" : "Mostrar cortes en el mapa"}
-            >
-              {split.showCuts ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
-              Cortes
-            </Button>
+            <div className="geometry-split-result-heading__actions">
+              <Button variant="ghost" size="small" onClick={onCenterResult}>
+                <MapPin size={13} aria-hidden="true" /> Centrar resultado
+              </Button>
+              <Button
+                variant="ghost"
+                size="small"
+                onClick={() => split.setCutsVisible(!split.showCuts)}
+                title={split.showCuts ? "Ocultar cortes en el mapa" : "Mostrar cortes en el mapa"}
+              >
+                {split.showCuts ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
+                Cortes
+              </Button>
+            </div>
           </div>
           <div className="geometry-split-summary">
             <span>Superficie resultante <strong>{formatArea(split.result.totalAreaM2)}</strong></span>
@@ -235,8 +241,8 @@ export function GeometrySplitPanel({ elements, split, onConfirm, onClose }: Geom
             })}
           </div>
           <div className="geometry-split-confirm-actions">
-            <Button variant="ghost" size="small" onClick={split.discardPreview} title="Retira las piezas de vista previa y conserva la superficie y los cortes.">
-              <X size={14} aria-hidden="true" /> Descartar vista previa
+            <Button variant="ghost" size="small" onClick={onClose}>
+              <X size={14} aria-hidden="true" /> Cancelar división
             </Button>
             <Button variant="primary" size="small" onClick={onConfirm} disabled={!createSplitPieceNames(split.pieceBaseName, split.result.pieceCount)}>
               <Check size={14} aria-hidden="true" /> Añadir {split.result.pieceCount} áreas

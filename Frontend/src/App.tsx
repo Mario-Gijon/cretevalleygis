@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { fromLonLat, toLonLat, transformExtent } from "ol/proj.js";
 import { createEmpty as createEmptyExtent, extend as extendExtent, isEmpty as isEmptyExtent } from "ol/extent.js";
+import type { Extent } from "ol/extent.js";
 import type OlMap from "ol/Map.js";
 import { unByKey } from "ol/Observable.js";
 import MapView, { type BaseMapLayers, type MapStatus, type QgisStatus } from "@/components/MapView";
@@ -384,6 +385,8 @@ export default function App() {
   const [comparisonWriteBusy, setComparisonWriteBusy] = useState(false);
   const integrationLeavingRef = useRef(false);
   const [geometryOperationsOpen, setGeometryOperationsOpen] = useState(false);
+  const [geometryOperationsSpatialReview, setGeometryOperationsSpatialReview] = useState(false);
+  const geometryWorkflowInSidebar = geometrySplit.isOpen || geometryOperationsSpatialReview;
   const [geometryOperationInitialSelection, setGeometryOperationInitialSelection] = useState<string[]>([]);
   const [projectLoadBusy, setProjectLoadBusy] = useState(false);
   const [issueSelectorOpen, setIssueSelectorOpen] = useState(false);
@@ -797,26 +800,39 @@ export default function App() {
   }, [dssIssueId, drawingTools.connectMap, geometrySplit.connectMap, issueAlternatives.layer, issueAlternatives.select, pointInspector.connectMap]);
 
   const handleDrawingToolChange = useCallback((tool: Parameters<typeof drawingTools.setActiveTool>[0]) => {
+    if (geometryOperationsSpatialReview && !geometrySplit.isOpen) {
+      geometryOperations.clearPreview();
+      geometryBuffer.clearPreview();
+      setGeometryOperationsSpatialReview(false);
+      setGeometryOperationsOpen(false);
+      setAreaPanelView("list");
+    }
     if (geometrySplit.isOpen) {
       if (tool === "navigate") {
         if (geometrySplit.isDrawing) geometrySplit.cancelDrawing();
       } else {
         geometrySplit.close();
+        setGeometryOperationsSpatialReview(false);
         setGeometryOperationsOpen(false);
+        setAreaPanelView("list");
       }
     }
     if (pointInspector.active) pointInspector.setEnabled(false);
     drawingTools.setActiveTool(tool);
-  }, [drawingTools.setActiveTool, geometrySplit.cancelDrawing, geometrySplit.close, geometrySplit.isDrawing, geometrySplit.isOpen, pointInspector.active, pointInspector.setEnabled]);
+  }, [drawingTools.setActiveTool, geometryBuffer.clearPreview, geometryOperations.clearPreview, geometryOperationsSpatialReview, geometrySplit.cancelDrawing, geometrySplit.close, geometrySplit.isDrawing, geometrySplit.isOpen, pointInspector.active, pointInspector.setEnabled]);
 
   const togglePointInspector = useCallback(() => {
     if (!pointInspector.active) drawingTools.setActiveTool("navigate");
-    if (geometrySplit.isOpen) {
+    if (geometrySplit.isOpen || geometryOperationsSpatialReview) {
       geometrySplit.close();
+      geometryOperations.clearPreview();
+      geometryBuffer.clearPreview();
+      setGeometryOperationsSpatialReview(false);
       setGeometryOperationsOpen(false);
+      setAreaPanelView("list");
     }
     pointInspector.setEnabled(!pointInspector.active);
-  }, [drawingTools.setActiveTool, geometrySplit.close, geometrySplit.isOpen, pointInspector.active, pointInspector.setEnabled]);
+  }, [drawingTools.setActiveTool, geometryBuffer.clearPreview, geometryOperations.clearPreview, geometryOperationsSpatialReview, geometrySplit.close, geometrySplit.isOpen, pointInspector.active, pointInspector.setEnabled]);
 
   const requestTerrainNavigation = useCallback((center: [number, number], zoom: number) => {
     const safeZoom = Math.max(1, Math.min(18, zoom));
@@ -1255,10 +1271,12 @@ export default function App() {
     if (nextMode === viewMode) return;
     if (nextMode === "3d") {
       geometrySplit.close();
+      setGeometryOperationsSpatialReview(false);
       setGeometryOperationsOpen(false);
       geometryBuffer.clearPreview();
       if (geometryOperationsOpen) {
         geometryOperations.clearPreview();
+        setGeometryOperationsSpatialReview(false);
         setGeometryOperationsOpen(false);
       }
       if (!terrain3DStyleChosenRef.current) setTerrain3DStyle(selectedVectorBaseMap ?? "positron");
@@ -2121,6 +2139,7 @@ export default function App() {
     geometrySplit.close();
     geometryOperations.clearPreview();
     geometryBuffer.clearPreview();
+    setGeometryOperationsSpatialReview(false);
     setGeometryOperationInitialSelection(selectedElementIds ?? []);
     setPanelTab("areas");
     setAreaPanelView("list");
@@ -2128,9 +2147,20 @@ export default function App() {
     setGeometryOperationsOpen(true);
   };
 
+  const fitPreviewExtent = useCallback((extent: Extent) => {
+    const map = mapRef.current;
+    const view = map?.getView();
+    const size = map?.getSize();
+    if (!map || !view || !size || size[0] <= 0 || size[1] <= 0) return;
+    view.fit(extent, {
+      size,
+      padding: [92, 56, 76, 56],
+      duration: 260,
+      maxZoom: 16,
+    });
+  }, []);
+
   const centerGeometryOperationPreview = useCallback(() => {
-    const view = mapRef.current?.getView();
-    if (!view) return;
     const extent = createEmptyExtent();
     for (const layer of [geometryOperations.inputPreviewLayer, geometryOperations.previewLayer]) {
       const source = layer.getSource();
@@ -2138,16 +2168,78 @@ export default function App() {
       if (sourceExtent) extendExtent(extent, sourceExtent);
     }
     if (isEmptyExtent(extent)) return;
-    view.fit(extent, { padding: [72, 72, 72, 72], duration: 260, maxZoom: 17 });
-  }, [geometryOperations.inputPreviewLayer, geometryOperations.previewLayer]);
+    fitPreviewExtent(extent);
+  }, [fitPreviewExtent, geometryOperations.inputPreviewLayer, geometryOperations.previewLayer]);
 
   const centerGeometryBufferPreview = useCallback(() => {
-    const view = mapRef.current?.getView();
-    const source = geometryBuffer.previewLayer.getSource();
-    const extent = source && !source.isEmpty() ? source.getExtent() : null;
-    if (!view || !extent) return;
-    view.fit(extent, { padding: [72, 72, 72, 72], duration: 260, maxZoom: 17 });
-  }, [geometryBuffer.previewLayer]);
+    const state = geometryBuffer.bufferState;
+    const resultSource = geometryBuffer.previewLayer.getSource();
+    if (!state || state.contextKey !== geometryBufferContextKey || !resultSource || resultSource.isEmpty()) return;
+    const extent = createEmptyExtent();
+    const resultExtent = resultSource.getExtent();
+    if (!resultExtent) return;
+    extendExtent(extent, resultExtent);
+    const sourceFeature = drawingTools.layer.getSource()?.getFeatureById(state.sourceId);
+    const inputGeometry = sourceFeature?.getGeometry();
+    if (inputGeometry) extendExtent(extent, inputGeometry.getExtent());
+    if (!isEmptyExtent(extent)) fitPreviewExtent(extent);
+  }, [drawingTools.layer, fitPreviewExtent, geometryBuffer.bufferState, geometryBuffer.previewLayer, geometryBufferContextKey]);
+
+  const centerGeometrySplitPreview = useCallback(() => {
+    const selected = geometrySplit.selectedSource;
+    const resultSource = geometrySplit.previewLayer.getSource();
+    if (!selected || !resultSource || resultSource.isEmpty()) return;
+    const extent = createEmptyExtent();
+    const resultExtent = resultSource.getExtent();
+    if (!resultExtent) return;
+    extendExtent(extent, resultExtent);
+    const sourceFeature = drawingTools.layer.getSource()?.getFeatureById(selected.id);
+    const inputGeometry = sourceFeature?.getGeometry();
+    if (inputGeometry) extendExtent(extent, inputGeometry.getExtent());
+    if (!isEmptyExtent(extent)) fitPreviewExtent(extent);
+  }, [drawingTools.layer, fitPreviewExtent, geometrySplit.previewLayer, geometrySplit.selectedSource]);
+
+  const operationAutoFitKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const preview = geometryOperations.preview;
+    if (preview?.status !== "preview" || preview.contextKey !== geometryOperationContextKey) {
+      operationAutoFitKeyRef.current = null;
+      return;
+    }
+    const key = JSON.stringify([preview.operation, preview.areaIds, preview.areaGeometryRevisions, preview.contextKey, preview.toleranceM ?? null]);
+    if (operationAutoFitKeyRef.current === key) return;
+    operationAutoFitKeyRef.current = key;
+    const frame = requestAnimationFrame(centerGeometryOperationPreview);
+    return () => cancelAnimationFrame(frame);
+  }, [centerGeometryOperationPreview, geometryOperationContextKey, geometryOperations.preview]);
+
+  const bufferAutoFitKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const state = geometryBuffer.bufferState;
+    if (!geometryOperationsOpen || state?.status !== "preview" || state.contextKey !== geometryBufferContextKey) {
+      bufferAutoFitKeyRef.current = null;
+      return;
+    }
+    const key = JSON.stringify([state.sourceId, state.geometryRevision, state.direction, state.distanceMeters, state.contextKey]);
+    if (bufferAutoFitKeyRef.current === key) return;
+    bufferAutoFitKeyRef.current = key;
+    const frame = requestAnimationFrame(centerGeometryBufferPreview);
+    return () => cancelAnimationFrame(frame);
+  }, [centerGeometryBufferPreview, geometryBuffer.bufferState, geometryBufferContextKey, geometryOperationsOpen]);
+
+  const splitAutoFitKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const selected = geometrySplit.selectedSource;
+    if (!geometrySplit.isOpen || geometrySplit.requestStatus !== "preview" || !selected) {
+      splitAutoFitKeyRef.current = null;
+      return;
+    }
+    const key = JSON.stringify([selected.id, selected.geometryRevision, geometrySplit.cuts.map((cut) => cut.id), geometrySplit.result?.pieceCount]);
+    if (splitAutoFitKeyRef.current === key) return;
+    splitAutoFitKeyRef.current = key;
+    const frame = requestAnimationFrame(centerGeometrySplitPreview);
+    return () => cancelAnimationFrame(frame);
+  }, [centerGeometrySplitPreview, geometrySplit.cuts, geometrySplit.isOpen, geometrySplit.requestStatus, geometrySplit.result?.pieceCount, geometrySplit.selectedSource]);
 
   const openGeometrySplit = (preferredSourceId: string | null) => {
     if (viewMode !== "2d" || dssIssueId || projectLoadBusyRef.current || projectSwitchSavingRef.current
@@ -2159,6 +2251,7 @@ export default function App() {
     setPanelTab("areas");
     setAreaPanelView("list");
     setPanelOpen(true);
+    setGeometryOperationsSpatialReview(false);
     setGeometryOperationsOpen(true);
     const selectedAreaId = preferredSourceId
       && drawingTools.elements.some((element) => element.id === preferredSourceId
@@ -2169,12 +2262,18 @@ export default function App() {
     geometrySplit.open(selectedAreaId);
   };
 
-  const closeLayerPanel = () => {
-    if (geometrySplit.isOpen) {
-      geometrySplit.close();
-    }
+  const closeGeometryWorkflow = () => {
+    geometrySplit.close();
     geometryOperations.clearPreview();
+    geometryBuffer.clearPreview();
+    setGeometryOperationsSpatialReview(false);
     setGeometryOperationsOpen(false);
+    setPanelTab("areas");
+    setAreaPanelView("list");
+  };
+
+  const closeLayerPanel = () => {
+    closeGeometryWorkflow();
     setPanelOpen(false);
   };
 
@@ -2196,7 +2295,7 @@ export default function App() {
     if (!result) return;
     geometryOperations.clearPreview();
     const id = drawingTools.addSurfaceGeometryFromGeoJSON(result, name);
-    if (id) setGeometryOperationsOpen(false);
+    if (id) closeGeometryWorkflow();
   };
 
   const confirmGeometrySplit = () => {
@@ -2205,6 +2304,7 @@ export default function App() {
       setPanelTab("areas");
       setAreaPanelView("list");
       setGeometryOperationsOpen(false);
+      setGeometryOperationsSpatialReview(false);
     }
   };
 
@@ -2257,6 +2357,8 @@ export default function App() {
     geometrySplit.close();
     if (geometryOperationsOpen) {
       geometryOperations.clearPreview();
+      geometryBuffer.clearPreview();
+      setGeometryOperationsSpatialReview(false);
       setGeometryOperationsOpen(false);
     }
     setPanelTab("areas");
@@ -2271,6 +2373,7 @@ export default function App() {
     terrainAnalysis.resetWorkspace();
     geometryBuffer.clearPreview();
     geometryOperations.clearPreview();
+    setGeometryOperationsSpatialReview(false);
     setGeometryOperationsOpen(false);
     setComparisonOpen(false);
     setComparisonAreaIds(null);
@@ -2868,7 +2971,7 @@ export default function App() {
         className={`workspace ${panelOpen ? "workspace--panel-open" : "workspace--panel-closed"}`}
         style={panelOpen ? { gridTemplateColumns: `${panelWidth}px minmax(0, 1fr)` } : undefined}
       >
-        {panelOpen && !geometrySplit.isOpen && (
+        {panelOpen && !geometryWorkflowInSidebar && (
           <button
             type="button"
             className="panel-scrim"
@@ -2913,9 +3016,7 @@ export default function App() {
                 tabIndex={panelTab === tab ? 0 : -1}
                 onClick={() => {
                   if (tab !== "areas") {
-                    if (geometrySplit.isOpen) geometrySplit.close();
-                    geometryOperations.clearPreview();
-                    setGeometryOperationsOpen(false);
+                    closeGeometryWorkflow();
                   }
                   setPanelTab(tab);
                   if (tab === "areas") setAreaPanelView("list");
@@ -3034,8 +3135,9 @@ export default function App() {
             onRegisterModelNavigation={(navigate) => { dssIssueModelNavigatorRef.current = navigate; }}
           />}
           {panelTab === "areas" && !dssIssueId && (areaPanelView === "list" || !selectedElement ? <>
-            {workspaceFitMessage && <p role="status">{workspaceFitMessage}</p>}
-            <DrawnElementsList
+            {!geometryWorkflowInSidebar && <>
+              {workspaceFitMessage && <p role="status">{workspaceFitMessage}</p>}
+              <DrawnElementsList
               elements={drawingTools.elements}
               selectedIds={drawingTools.selectedIds}
               previewsAvailable={viewMode === "2d"}
@@ -3069,17 +3171,17 @@ export default function App() {
               }}
               onAssociateCandidate={(element, candidate) => { void geometryPersistence.associateCandidate(element, projectCatalog.activeProjectId, candidate); }}
               onRemoveLocal={(element) => geometryPersistence.removeMissingLocal(element.id, () => drawingTools.deleteElement(element.id))}
-            />
+              />
+            </>}
             {geometryOperationsOpen && (geometrySplit.isOpen ? (
               <GeometrySplitPanel
                 elements={drawingTools.elements}
                 split={geometrySplit}
                 onConfirm={confirmGeometrySplit}
                 onClose={() => {
-                  geometrySplit.close();
-                  geometryOperations.clearPreview();
-                  setGeometryOperationsOpen(false);
+                  closeGeometryWorkflow();
                 }}
+                onCenterResult={centerGeometrySplitPreview}
               />
             ) : (
               <GeometryOperationsPanel
@@ -3091,6 +3193,7 @@ export default function App() {
                 onCenterResult={centerGeometryOperationPreview}
                 onConfirm={confirmGeometryOperation}
                 onClearPreview={geometryOperations.clearPreview}
+                onSpatialReviewChange={setGeometryOperationsSpatialReview}
                 bufferState={geometryBuffer.bufferState?.contextKey === geometryBufferContextKey ? geometryBuffer.bufferState : null}
                 bufferContextKey={geometryBufferContextKey}
                 onGenerateBuffer={(source, direction, distanceMeters) => {
@@ -3119,18 +3222,16 @@ export default function App() {
                   const generatedSurface = geometryBuffer.getConfirmableSurfaceGeometry(identity);
                   if (!generatedSurface) return;
                   const id = drawingTools.addSurfaceGeometryFromGeoJSON(generatedSurface, name);
-                  if (id) geometryBuffer.clearPreview();
+                  if (id) closeGeometryWorkflow();
                 }}
                 onCenterBufferResult={centerGeometryBufferPreview}
                 onClearBufferPreview={geometryBuffer.clearPreview}
+                onCancelBuffer={closeGeometryWorkflow}
                 onOpenSplit={openGeometrySplit}
                 canOpenSplit={viewMode === "2d" && !dssIssueId && !projectLoadBusy && !projectSwitchSaving
                   && !projectSwitchRequest && !isolatedTerrainTarget && !dssIssueTerrainTarget}
                 onClose={() => {
-                  geometryOperations.clearPreview();
-                  geometrySplit.close();
-                  geometryBuffer.clearPreview();
-                  setGeometryOperationsOpen(false);
+                  closeGeometryWorkflow();
                 }}
               />
             ))}
