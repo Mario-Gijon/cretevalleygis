@@ -18,7 +18,7 @@ import VectorSource from "ol/source/Vector.js";
 import { transformExtent } from "ol/proj.js";
 import type { ProjectionLike } from "ol/proj.js";
 import { unByKey } from "ol/Observable.js";
-import { noModifierKeys, primaryAction, singleClick } from "ol/events/condition.js";
+import { noModifierKeys, primaryAction } from "ol/events/condition.js";
 import type { EventsKey } from "ol/events.js";
 import CircleStyle from "ol/style/Circle.js";
 import Fill from "ol/style/Fill.js";
@@ -26,7 +26,7 @@ import Stroke from "ol/style/Stroke.js";
 import Style from "ol/style/Style.js";
 import Text from "ol/style/Text.js";
 import GeoJSON, { type GeoJSONLineString, type GeoJSONPoint } from "ol/format/GeoJSON.js";
-import { formatArea, formatDistance, getGeometryInfo, getMeasurementResult, type GeometryInfo, type MeasurementResult } from "@/lib/geometry-metrics";
+import { formatArea, formatCoordinate, formatDistance, getGeometryInfo, getMeasurementResult, type GeometryInfo, type MeasurementResult } from "@/lib/geometry-metrics";
 import { isSurfaceGeometryType, type DrawingGeometryType, type GeoJSONDrawingGeometry, type GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
 import { insertPreparedSurfaceGeometryBatch, prepareSurfaceGeometryBatch, type SurfaceGeometryBatchItem } from "@/lib/geometry-split-batch";
 
@@ -288,6 +288,8 @@ function createMeasurementSketchStyle(map: OlMap, kind: MeasurementResult["kind"
 }
 
 export type TraceContextMenu = { x: number; y: number; measurement: boolean } | null;
+export type OverlapSelectionCandidate = { id: string; name: string; description: string };
+export type OverlapSelectionMenu = { x: number; y: number; candidates: OverlapSelectionCandidate[] } | null;
 
 function isDrawTool(tool: MapTool): tool is "point" | "line" | "polygon" {
   return tool === "point" || tool === "line" || tool === "polygon";
@@ -295,6 +297,40 @@ function isDrawTool(tool: MapTool): tool is "point" | "line" | "polygon" {
 
 function isMeasurementTool(tool: MapTool): tool is MeasurementTool {
   return tool === "measure-distance" || tool === "measure-area";
+}
+
+function overlapSelectionCandidateForFeature(
+  feature: Feature<Geometry>,
+  projection: ProjectionLike,
+): OverlapSelectionCandidate | null {
+  const geometry = feature.getGeometry();
+  if (!geometry) return null;
+  const geometryType = geometry.getType() as DrawingGeometry;
+  const info = getGeometryInfo(geometry, projection);
+  if (!info) return null;
+
+  let description = geometryNames[geometryType];
+  if (info.kind === "Area") {
+    description = `${geometryType === "MultiPolygon" ? "Área compuesta" : "Área"} · ${formatArea(info.area)}`;
+  } else if (info.kind === "LineString") {
+    description = `Línea · ${formatDistance(info.length)}`;
+  } else {
+    description = `Punto · ${formatCoordinate(info.latitude, "N", "S")} · ${formatCoordinate(info.longitude, "E", "O")}`;
+  }
+
+  return {
+    id: String(feature.getId() ?? ""),
+    name: String(feature.get("name") ?? "Elemento"),
+    description,
+  };
+}
+
+function toggleSelectedFeature(
+  selectedFeatures: Collection<Feature<Geometry>>,
+  feature: Feature<Geometry>,
+) {
+  if (selectedFeatures.getArray().includes(feature)) selectedFeatures.remove(feature);
+  else selectedFeatures.push(feature);
 }
 
 export function useDrawingTools() {
@@ -327,10 +363,12 @@ export function useDrawingTools() {
   const [drawingCanUndo, setDrawingCanUndo] = useState(false);
   const [measurementResult, setMeasurementResult] = useState<MeasurementResult | null>(null);
   const [traceContextMenu, setTraceContextMenu] = useState<TraceContextMenu>(null);
+  const [overlapSelectionMenu, setOverlapSelectionMenu] = useState<OverlapSelectionMenu>(null);
   const activeToolRef = useRef<MapTool>("navigate");
   const drawInteractionsRef = useRef<DrawInteractions>({});
   const measurementInteractionsRef = useRef<MeasurementInteractions>({});
   const selectedFeaturesRef = useRef<Collection<Feature<Geometry>> | null>(null);
+  const editingFeaturesRef = useRef<Collection<Feature<Geometry>> | null>(null);
   const focusedElementIdRef = useRef<string | null>(null);
   const selectInteractionRef = useRef<Select | null>(null);
   const modifyInteractionRef = useRef<Modify | null>(null);
@@ -346,6 +384,10 @@ export function useDrawingTools() {
     const selectedFeatures = selectedFeaturesRef.current;
     selectedFeatures?.getArray().slice().forEach((feature) => {
       if (!liveFeatures.has(feature)) selectedFeatures.remove(feature);
+    });
+    const editingFeatures = editingFeaturesRef.current;
+    editingFeatures?.getArray().slice().forEach((feature) => {
+      if (!liveFeatures.has(feature)) editingFeatures.remove(feature);
     });
     const focusedId = focusedElementIdRef.current;
     const focusedFeature = focusedId ? source.getFeatureById(focusedId) as Feature<Geometry> | null : null;
@@ -399,6 +441,8 @@ export function useDrawingTools() {
     if (measurementOnlyRef.current && nextTool !== "navigate" && !isMeasurementTool(nextTool)) return;
     const previousTool = activeToolRef.current;
     if (previousTool === nextTool) return;
+    if (nextTool !== "modify") editingFeaturesRef.current?.clear();
+    if (nextTool !== "select") setOverlapSelectionMenu(null);
 
     if (isDrawTool(previousTool)) drawInteractionsRef.current[previousTool]?.abortDrawing();
     if (isMeasurementTool(previousTool)) measurementInteractionsRef.current[previousTool]?.abortDrawing();
@@ -428,15 +472,15 @@ export function useDrawingTools() {
     mapRef.current = map;
     measurementOnlyRef.current = measurementOnly;
     const selectedFeatures = new Collection<Feature<Geometry>>();
+    const editingFeatures = new Collection<Feature<Geometry>>();
     const select = measurementOnly ? null : new Select({
       features: selectedFeatures,
       layers: [layer],
       hitTolerance: 8,
-      toggleCondition: singleClick,
-      multi: true,
+      condition: () => false,
       style: selectedStyle,
     });
-    const modify = measurementOnly ? null : new Modify({ features: selectedFeatures, pixelTolerance: 12 });
+    const modify = measurementOnly ? null : new Modify({ features: editingFeatures, pixelTolerance: 12 });
     const traceGuard = new Interaction({
       handleEvent: (event) => {
         if (tracePausedRef.current) return false;
@@ -564,6 +608,7 @@ export function useDrawingTools() {
     drawInteractionsRef.current = draws;
     measurementInteractionsRef.current = measurementDraws;
     selectedFeaturesRef.current = measurementOnly ? null : selectedFeatures;
+    editingFeaturesRef.current = measurementOnly ? null : editingFeatures;
     selectInteractionRef.current = select;
     modifyInteractionRef.current = modify;
 
@@ -585,6 +630,42 @@ export function useDrawingTools() {
     source.on("addfeature", updateElements);
     source.on("removefeature", updateElements);
     source.on("changefeature", updateElements);
+    const selectionClick = measurementOnly ? null : map.on("singleclick", (event) => {
+      if (activeToolRef.current !== "select") {
+        setOverlapSelectionMenu(null);
+        return;
+      }
+
+      const hits: Feature<Geometry>[] = [];
+      map.forEachFeatureAtPixel(
+        event.pixel,
+        (candidate, candidateLayer) => {
+          if (candidate instanceof Feature && candidateLayer === layer && !hits.includes(candidate as Feature<Geometry>)) {
+            hits.push(candidate as Feature<Geometry>);
+          }
+        },
+        { layerFilter: (candidateLayer) => candidateLayer === layer, hitTolerance: 8 },
+      );
+
+      if (hits.length === 0) {
+        setOverlapSelectionMenu(null);
+        return;
+      }
+      if (hits.length === 1) {
+        setOverlapSelectionMenu(null);
+        toggleSelectedFeature(selectedFeatures, hits[0]);
+        return;
+      }
+
+      const projection = map.getView().getProjection();
+      setOverlapSelectionMenu({
+        x: event.pixel[0] + 12,
+        y: event.pixel[1] + 12,
+        candidates: hits
+          .map((feature) => overlapSelectionCandidateForFeature(feature, projection))
+          .filter((candidate): candidate is OverlapSelectionCandidate => candidate !== null),
+      });
+    });
     refreshElements();
     refreshSelection();
 
@@ -593,6 +674,7 @@ export function useDrawingTools() {
       source.un("addfeature", updateElements);
       source.un("removefeature", updateElements);
       source.un("changefeature", updateElements);
+      if (selectionClick) unByKey(selectionClick);
       setActiveTool("navigate");
       for (const draw of [...Object.values(draws), ...Object.values(measurementDraws)]) {
         draw?.abortDrawing();
@@ -605,6 +687,8 @@ export function useDrawingTools() {
       measurementSource.clear();
       setMeasurementResult(null);
       selectedFeaturesRef.current = null;
+      editingFeatures.clear();
+      editingFeaturesRef.current = null;
       selectInteractionRef.current = null;
       modifyInteractionRef.current = null;
       mapRef.current = null;
@@ -612,6 +696,7 @@ export function useDrawingTools() {
       setDrawingCanFinish(false);
       setDrawingCanUndo(false);
       setTraceContextMenu(null);
+      setOverlapSelectionMenu(null);
       tracePausedRef.current = false;
     };
   }, [layer, measurementSource, refreshElements, refreshSelection, setActiveTool, source]);
@@ -701,16 +786,27 @@ export function useDrawingTools() {
     else selectedFeatures.remove(feature);
   }, [source]);
 
+  const toggleOverlapSelection = useCallback((id: string) => {
+    const feature = source.getFeatureById(id) as Feature<Geometry> | null;
+    const selectedFeatures = selectedFeaturesRef.current;
+    if (!feature || !selectedFeatures) return;
+    toggleSelectedFeature(selectedFeatures, feature);
+    setOverlapSelectionMenu(null);
+  }, [source]);
+
+  const dismissOverlapSelectionMenu = useCallback(() => setOverlapSelectionMenu(null), []);
+
   const clearSelection = useCallback(() => {
     selectedFeaturesRef.current?.clear();
   }, []);
 
-  const selectOnlyElement = useCallback((id: string) => {
+  const setEditingElement = useCallback((id: string) => {
     const feature = source.getFeatureById(id) as Feature<Geometry> | null;
-    const selectedFeatures = selectedFeaturesRef.current;
-    if (!feature || !selectedFeatures) return;
-    selectedFeatures.clear();
-    selectedFeatures.push(feature);
+    const editingFeatures = editingFeaturesRef.current;
+    if (!feature || !editingFeatures) return false;
+    editingFeatures.clear();
+    editingFeatures.push(feature);
+    return true;
   }, [source]);
 
   const clearFocusedElement = useCallback(() => {
@@ -814,10 +910,12 @@ export function useDrawingTools() {
     if (isMeasurementTool(activeTool)) measurementInteractionsRef.current[activeTool]?.abortDrawing();
     setActiveTool("navigate");
     selectedFeaturesRef.current?.clear();
+    editingFeaturesRef.current?.clear();
     source.clear();
     measurementSource.clear();
     setMeasurementResult(null);
     setTraceContextMenu(null);
+    setOverlapSelectionMenu(null);
     refreshElements();
     refreshSelection();
   }, [measurementSource, refreshElements, refreshSelection, setActiveTool, source]);
@@ -886,6 +984,7 @@ export function useDrawingTools() {
     measurementResult,
     canFinishMeasurement,
     traceContextMenu,
+    overlapSelectionMenu,
     connectMap,
     setActiveTool,
     cancelDrawing,
@@ -896,8 +995,10 @@ export function useDrawingTools() {
     continueTrace,
     focusElement,
     setElementSelected,
+    toggleOverlapSelection,
+    dismissOverlapSelectionMenu,
     clearSelection,
-    selectOnlyElement,
+    setEditingElement,
     clearFocusedElement,
     centerElement,
     deleteSelected,

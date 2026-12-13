@@ -6220,6 +6220,74 @@ button {
   backdrop-filter: blur(12px);
 }
 
+.overlap-selection-menu {
+  position: absolute;
+  z-index: 9;
+  display: grid;
+  width: min(270px, calc(100% - 16px));
+  max-height: min(228px, calc(100% - 16px));
+  gap: 5px;
+  overflow: auto;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--surface-raised) 97%, transparent);
+  box-shadow: 0 8px 24px rgb(5 41 76 / 20%);
+  backdrop-filter: blur(12px);
+}
+
+.overlap-selection-menu__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text);
+  font-size: 11px;
+}
+
+.overlap-selection-menu__header button {
+  display: grid;
+  width: 25px;
+  height: 25px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.overlap-selection-menu__header button:hover { background: var(--surface); color: var(--text); }
+.overlap-selection-menu > p { margin: 0 0 2px; color: var(--muted); font-size: 10px; }
+.overlap-selection-menu__list { display: grid; gap: 3px; overflow: auto; }
+
+.overlap-selection-menu__list > button {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.overlap-selection-menu__list > button:hover,
+.overlap-selection-menu__list > button[aria-pressed="true"] {
+  border-color: var(--border);
+  background: var(--surface);
+}
+
+.overlap-selection-menu__list > button > span { display: grid; min-width: 0; gap: 2px; }
+.overlap-selection-menu__list strong { overflow: hidden; font-size: 11px; font-weight: 620; text-overflow: ellipsis; white-space: nowrap; }
+.overlap-selection-menu__list small { color: var(--muted); font-size: 10px; }
+.overlap-selection-menu__list > button > svg { flex: 0 0 auto; color: var(--accent); }
+
 .trace-context-menu-title {
   padding: 3px 8px 5px;
   color: var(--muted);

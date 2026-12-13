@@ -2355,7 +2355,7 @@ export default function App() {
 
   const editElementGeometry = (id: string) => {
     focusElement(id);
-    drawingTools.selectOnlyElement(id);
+    if (!drawingTools.setEditingElement(id)) return;
     handleDrawingToolChange("modify");
   };
 
@@ -3465,6 +3465,52 @@ export default function App() {
             onMapReady={handleMapReady}
             onCenterChange={handleMapCenterChange}
           />
+          {viewMode === "2d" && drawingTools.overlapSelectionMenu && (
+            <section
+              className="overlap-selection-menu"
+              role="dialog"
+              aria-label="Geometrías superpuestas"
+              style={{
+                left: Math.max(8, Math.min(drawingTools.overlapSelectionMenu.x, (mapStageRef.current?.clientWidth ?? 300) - 286)),
+                top: Math.max(8, Math.min(drawingTools.overlapSelectionMenu.y, (mapStageRef.current?.clientHeight ?? 220) - 236)),
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Escape") return;
+                event.preventDefault();
+                event.stopPropagation();
+                drawingTools.dismissOverlapSelectionMenu();
+              }}
+            >
+              <header className="overlap-selection-menu__header">
+                <strong>Geometrías superpuestas</strong>
+                <button type="button" aria-label="Cerrar lista de geometrías" onClick={drawingTools.dismissOverlapSelectionMenu}>
+                  <X size={14} aria-hidden="true" />
+                </button>
+              </header>
+              <p>Elige una geometría para alternar su selección.</p>
+              <div className="overlap-selection-menu__list">
+                {drawingTools.overlapSelectionMenu.candidates.map((candidate, index) => {
+                  const selected = drawingTools.selectedIds.includes(candidate.id);
+                  return (
+                    <button
+                      type="button"
+                      key={candidate.id}
+                      autoFocus={index === 0}
+                      aria-pressed={selected}
+                      aria-label={`${selected ? "Quitar de la selección" : "Añadir a la selección"}: ${candidate.name}, ${candidate.description}`}
+                      onClick={() => drawingTools.toggleOverlapSelection(candidate.id)}
+                    >
+                      <span>
+                        <strong>{candidate.name}</strong>
+                        <small>{candidate.description}</small>
+                      </span>
+                      {selected && <Check size={14} aria-hidden="true" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
           <CartographicLoadingIndicator key={`map-${viewMode}`} loads={cartographicLoadingItems} />
           {projectLoadBusy && <div className="project-load-shield" role="status" aria-live="polite">
             <LoaderCircle size={16} className="spinner" aria-hidden="true" />
