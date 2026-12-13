@@ -75,6 +75,11 @@ export function haveCompatibleSolarAlgorithmVersions(evaluations: readonly { sta
   return versions.size <= 1;
 }
 
+/** Compares a stored result with the version reported by the running analysis engine. */
+export function isSolarAlgorithmVersionOutdated(resultVersion: string | null, currentVersion: string | null | undefined): boolean {
+  return Boolean(resultVersion && currentVersion && resultVersion !== currentVersion);
+}
+
 export function isCurrentSolarSnapshotForIdentity(
   identity: SolarAnalysisIdentity,
   binding: { geometryId: string; geometryRevision: number; geometryChangesPending: boolean; eligible: boolean } | null | undefined,

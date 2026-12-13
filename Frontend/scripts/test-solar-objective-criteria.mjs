@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { defaultComparisonCriterionIds, evaluateSolarObjectiveCell, haveCompatibleSolarAlgorithmVersions, isCurrentSolarComparisonRun, isCurrentSolarSnapshotForIdentity, SINGLE_CELL_SOLAR_COMPARISON_HELP, SOLAR_OBJECTIVE_CRITERIA } from "../src/lib/solar-objective-criteria.ts";
+import { defaultComparisonCriterionIds, evaluateSolarObjectiveCell, haveCompatibleSolarAlgorithmVersions, isCurrentSolarComparisonRun, isCurrentSolarSnapshotForIdentity, isSolarAlgorithmVersionOutdated, SINGLE_CELL_SOLAR_COMPARISON_HELP, SOLAR_OBJECTIVE_CRITERIA } from "../src/lib/solar-objective-criteria.ts";
 import { OBJECTIVE_CRITERIA, OBJECTIVE_CRITERION_CATEGORIES } from "../src/lib/objective-criteria.ts";
 
 const product = {
@@ -120,6 +120,13 @@ assert.equal(evaluateSolarObjectiveCell(criterion, product, { ...result, product
 assert.equal(evaluateSolarObjectiveCell(criterion, product, { ...result, algorithm_version: "" }).status, "incompatible");
 assert.equal(haveCompatibleSolarAlgorithmVersions([singleCell, { ...singleCell, algorithmVersion: "solar-zonal-3.0" }]), false, "areas from different scientific versions cannot share one criterion row");
 assert.equal(haveCompatibleSolarAlgorithmVersions([singleCell, { ...singleCell, algorithmVersion: "solar-zonal-2.0" }]), true);
+assert.equal(isSolarAlgorithmVersionOutdated("solar-zonal-1.0", "solar-zonal-current"), true);
+assert.equal(isSolarAlgorithmVersionOutdated("solar-zonal-current", "solar-zonal-current"), false);
+assert.equal(isSolarAlgorithmVersionOutdated("solar-zonal-1.0", null), false, "unknown current version never triggers an invented upgrade");
+const oldVersionCell = evaluateSolarObjectiveCell(criterion, product, { ...result, algorithm_version: "solar-zonal-old" });
+assert.equal(oldVersionCell.status, "available");
+assert.equal(oldVersionCell.value, 0, "an older valid value remains available while comparability is reported separately");
+assert.equal(isSolarAlgorithmVersionOutdated(oldVersionCell.algorithmVersion, "solar-zonal-current"), true);
 const firstRun = new AbortController();
 const secondRun = new AbortController();
 assert.equal(isCurrentSolarComparisonRun(firstRun, firstRun), true);

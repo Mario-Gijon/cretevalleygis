@@ -516,6 +516,8 @@ class SolarCatalogTests(unittest.TestCase):
                 self.assertEqual(status, 200, raw.decode())
                 payload = json.loads(raw)
                 self.assertEqual(payload["schema_version"], "1.0")
+                from app.solar_zonal_statistics import ALGORITHM_VERSION
+                self.assertEqual(payload["analysis_algorithm_version"], ALGORITHM_VERSION)
                 self.assertEqual(len(payload["products"]), 8)
                 required = {
                     "id", "source", "variable", "plane", "period", "catalog_unit", "geotiff_unit",

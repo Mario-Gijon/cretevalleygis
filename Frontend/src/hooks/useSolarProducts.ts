@@ -49,7 +49,7 @@ export function useSolarProducts() {
       try {
         const catalog = parseSolarProductCatalog(payload);
         if (isLatestSolarRequest(requestId, requestIdRef.current, controller.signal.aborted)) {
-          setState({ status: "available", products: catalog.products, message: "" });
+          setState({ status: "available", products: catalog.products, analysisAlgorithmVersion: catalog.analysis_algorithm_version, message: "" });
         }
       } catch {
         if (isLatestSolarRequest(requestId, requestIdRef.current, controller.signal.aborted)) {

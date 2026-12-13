@@ -9,9 +9,9 @@ import type { SolarAnalysisDetail } from "@/lib/solar-analysis-persistence";
 import type { SolarCatalogState, SolarProduct } from "@/lib/solar-products";
 import {
   evaluateSolarObjectiveCell,
-  haveCompatibleSolarAlgorithmVersions,
   isCurrentSolarComparisonRun,
   isCurrentSolarSnapshotForIdentity,
+  isSolarAlgorithmVersionOutdated,
   SINGLE_CELL_SOLAR_COMPARISON_HELP,
   SOLAR_OBJECTIVE_CATEGORY,
   SOLAR_OBJECTIVE_CRITERIA,
@@ -66,7 +66,7 @@ type ObjectiveAreaComparisonProps = {
   solarStateFor: (identity: SolarAnalysisIdentity, productId: string) => SolarAnalysisState;
   solarCurrentProductsFor: (identity: SolarAnalysisIdentity) => SolarAnalysisDetail[];
   onHydrateSolar: (identity: SolarAnalysisIdentity) => Promise<void>;
-  onAnalyzeSolar: (area: DrawnElement, product: SolarProduct, signal: AbortSignal, force: boolean) => Promise<void>;
+  onAnalyzeSolar: (area: DrawnElement, product: SolarProduct, signal: AbortSignal, force: boolean, persistUpdatedResult: boolean) => Promise<void>;
   selectedAreaIds: string[];
   onSelectedAreaIdsChange: (ids: string[]) => void;
   selectedCriterionIds: string[];
@@ -103,7 +103,18 @@ function formatCellValue(value: number | null): string {
 }
 
 type SolarMatrixStatus = SolarObjectiveCellEvaluation["status"] | "pending" | "running" | "invalidated" | "error";
-type SolarComparisonCellEvaluation = Omit<SolarObjectiveCellEvaluation, "status"> & { status: SolarMatrixStatus; message?: string };
+type SolarComparisonCellEvaluation = Omit<SolarObjectiveCellEvaluation, "status"> & {
+  status: SolarMatrixStatus;
+  message?: string;
+  algorithmOutdated?: boolean;
+};
+type SolarCalculationTarget = {
+  area: DrawnElement;
+  product: SolarProduct;
+  criterion: SolarObjectiveCriterion;
+  force: boolean;
+  persistUpdatedResult: boolean;
+};
 
 const solarCellStatusLabels: Record<SolarMatrixStatus, string> = {
   available: "Disponible",
@@ -120,17 +131,22 @@ const solarCellStatusLabels: Record<SolarMatrixStatus, string> = {
 function SolarComparisonCell({
   cell,
   criterion,
+  currentAlgorithmVersion,
 }: {
   cell: SolarComparisonCellEvaluation;
   criterion: SolarObjectiveCriterion;
+  currentAlgorithmVersion: string | null;
 }) {
   const tooltipId = useId();
   const hasValue = cell.value !== null && (cell.status === "available" || cell.status === "partial_data");
   const coverage = cell.coveragePercent;
   return (
-    <td className={`objective-matrix-cell objective-matrix-cell--${cell.status}`}>
+    <td className={`objective-matrix-cell objective-matrix-cell--${cell.status}${cell.algorithmOutdated ? " objective-matrix-cell--algorithm-outdated" : ""}`}>
       <span className="objective-matrix-value">
         {hasValue ? formatCellValue(cell.value) : solarCellStatusLabels[cell.status]}
+        {cell.algorithmOutdated && <span className="objective-matrix-version-flag" title={`Versión ${cell.algorithmVersion ?? "desconocida"}; vigente ${currentAlgorithmVersion ?? "desconocida"}. Actualiza para comparar.`}>
+          <AlertCircle size={12} aria-hidden="true" /><span className="sr-only">Versión anterior, no comparable</span>
+        </span>}
       </span>
       {cell.status === "partial_data" && hasValue && (
         <span className="objective-matrix-cell-status">Cobertura parcial · valor informativo</span>
@@ -396,12 +412,13 @@ export function ObjectiveAreaComparison({
   const [publicationRefreshVersion, setPublicationRefreshVersion] = useState(0);
   const [publicationError, setPublicationError] = useState<string | null>(null);
   const [publicationMessage, setPublicationMessage] = useState<string | null>(null);
-  const [solarRun, setSolarRun] = useState<{ running: boolean; completed: number; total: number; current: string; error: string | null }>({
+  const [solarRun, setSolarRun] = useState<{ running: boolean; completed: number; total: number; current: string; error: string | null; message: string | null }>({
     running: false,
     completed: 0,
     total: 0,
     current: "",
     error: null,
+    message: null,
   });
   const catalogControllerRef = useRef<AbortController | null>(null);
   const savedControllerRef = useRef<AbortController | null>(null);
@@ -476,6 +493,16 @@ export function ObjectiveAreaComparison({
   const solarCells = useMemo(() => {
     const cells = new Map<string, SolarComparisonCellEvaluation>();
     if (dssImportMode) return cells;
+    const withCurrentVersion = (cell: SolarComparisonCellEvaluation): SolarComparisonCellEvaluation => {
+      const hasTrustedResult = cell.status === "available" || cell.status === "partial_data" || cell.status === "no_data";
+      return {
+        ...cell,
+        algorithmOutdated: hasTrustedResult && isSolarAlgorithmVersionOutdated(
+          cell.algorithmVersion,
+          solarCatalog.status === "available" ? solarCatalog.analysisAlgorithmVersion : null,
+        ),
+      };
+    };
     for (const area of selectedAreas) {
       for (const criterion of selectedSolarCriteria) {
         const key = `${area.id}:${criterion.id}`;
@@ -509,7 +536,7 @@ export function ObjectiveAreaComparison({
           continue;
         }
         if (live.status === "completed") {
-          cells.set(key, evaluateSolarObjectiveCell(criterion, product, live.result));
+          cells.set(key, withCurrentVersion(evaluateSolarObjectiveCell(criterion, product, live.result)));
           continue;
         }
 
@@ -519,7 +546,7 @@ export function ObjectiveAreaComparison({
           ? solarCurrentProductsFor(identity).find((detail) => isCurrentSolarSnapshotForIdentity(identity, binding, detail, product))
           : null;
         if (saved) {
-          cells.set(key, evaluateSolarObjectiveCell(criterion, product, saved.result));
+          cells.set(key, withCurrentVersion(evaluateSolarObjectiveCell(criterion, product, saved.result)));
           continue;
         }
         if (live.status === "error" || live.status === "cancelled") {
@@ -534,28 +561,30 @@ export function ObjectiveAreaComparison({
       }
     }
 
-    for (const criterion of selectedSolarCriteria) {
-      const criterionCells = selectedAreas.map((area) => cells.get(`${area.id}:${criterion.id}`)).filter((cell): cell is NonNullable<typeof cell> => Boolean(cell));
-      if (!haveCompatibleSolarAlgorithmVersions(criterionCells)) {
-        for (const area of selectedAreas) {
-          const key = `${area.id}:${criterion.id}`;
-          const cell = cells.get(key);
-          if (cell && (cell.status === "available" || cell.status === "partial_data") && cell.value !== null) {
-            cells.set(key, { ...cell, status: "incompatible", value: null, message: "Los análisis se hicieron con métodos distintos." });
-          }
-        }
-      }
-    }
     return cells;
   }, [areaPersistence, dssImportMode, selectedAreas, selectedSolarCriteria, solarAnalysisIdentities, solarCatalog, solarCurrentProductsFor, solarStateFor]);
 
-  const solarCalculationTargets = useMemo(() => selectedAreas.flatMap((area) => selectedSolarCriteria.flatMap((criterion) => {
+  const solarCalculationTargets = useMemo<SolarCalculationTarget[]>(() => selectedAreas.flatMap((area) => selectedSolarCriteria.flatMap((criterion) => {
     const cell = solarCells.get(`${area.id}:${criterion.id}`);
     const product = solarCatalog.status === "available" ? solarCatalog.products.find((item) => item.id === criterion.productId) : undefined;
-    return product && (cell?.status === "pending" || cell?.status === "error" || cell?.status === "invalidated" || cell?.status === "incompatible")
-      ? [{ area, product, criterion, force: cell.status === "error" || cell.status === "invalidated" || cell.status === "incompatible" }]
+    return product && (cell?.status === "pending" || cell?.status === "error" || cell?.status === "invalidated")
+      ? [{ area, product, criterion, force: cell.status === "error" || cell.status === "invalidated", persistUpdatedResult: false }]
       : [];
   })), [selectedAreas, selectedSolarCriteria, solarCatalog, solarCells]);
+  const solarUpdateTargets = useMemo<SolarCalculationTarget[]>(() => selectedAreas.flatMap((area) => selectedSolarCriteria.flatMap((criterion) => {
+    const cell = solarCells.get(`${area.id}:${criterion.id}`);
+    const product = solarCatalog.status === "available" ? solarCatalog.products.find((item) => item.id === criterion.productId) : undefined;
+    if (!product || !(cell?.algorithmOutdated || cell?.status === "incompatible")) return [];
+    const identity = solarAnalysisIdentities.find((item) => item.surfaceId === area.id);
+    const binding = areaPersistence[area.id];
+    const persistUpdatedResult = Boolean(identity?.persistentIdentity
+      && binding?.eligible && !binding.geometryChangesPending
+      && binding.geometryId === identity.persistentIdentity.geometryId
+      && binding.geometryRevision === identity.persistentIdentity.geometryRevision);
+    return [{ area, product, criterion, force: true, persistUpdatedResult }];
+  })), [areaPersistence, selectedAreas, selectedSolarCriteria, solarAnalysisIdentities, solarCatalog, solarCells]);
+  const outdatedSolarAreaCount = new Set(solarUpdateTargets.filter((target) => solarCells.get(`${target.area.id}:${target.criterion.id}`)?.algorithmOutdated).map((target) => target.area.id)).size;
+  const outdatedSolarPersistedCount = solarUpdateTargets.filter((target) => target.persistUpdatedResult).length;
   const reusableCount = needsTerrainAnalysis ? selectedAreas.filter((area) => {
     const analysis = analyses[area.id];
     return analysis?.geometryRevision === area.geometryRevision && hasCompatibleObjectiveAnalysis(analysis)
@@ -639,10 +668,9 @@ export function ObjectiveAreaComparison({
     && (!saved || persistedDirty || !savedMatchesSelection));
   const displayedServerComparison = preview ?? saved;
   const displayedServerKind = preview ? "preview" : saved ? "saved" : "none";
-  const hasIncompatibleSolarTargets = solarCalculationTargets.some((target) => solarCells.get(`${target.area.id}:${target.criterion.id}`)?.status === "incompatible");
   const hasTerrainWork = needsTerrainAnalysis && terrainWorkCount > 0;
   const calculationButtonLabel = !hasTerrainWork
-    ? hasIncompatibleSolarTargets ? "Actualizar análisis incompatibles" : "Analizar resultados pendientes"
+    ? "Analizar resultados pendientes"
     : terrainWorkCount === 0 && solarCalculationTargets.length === 0
       ? "Análisis al día"
       : batchState?.phase === "stopped"
@@ -653,22 +681,22 @@ export function ObjectiveAreaComparison({
             ? "Reintentar pendientes"
             : "Analizar pendientes";
 
-  const runSolarAnalysis = async () => {
-    if (solarRun.running || solarCalculationTargets.length === 0) return;
+  const runSolarAnalysis = async (targets: SolarCalculationTarget[], updating: boolean) => {
+    if (solarRun.running || targets.length === 0) return;
     solarRunControllerRef.current?.abort();
     const controller = new AbortController();
     solarRunControllerRef.current = controller;
     const isCurrentRun = () => isCurrentSolarComparisonRun(controller, solarRunControllerRef.current);
-    const total = solarCalculationTargets.length;
+    const total = targets.length;
     const errors: string[] = [];
-    setSolarRun({ running: true, completed: 0, total, current: "", error: null });
+    setSolarRun({ running: true, completed: 0, total, current: "", error: null, message: null });
     try {
-      for (let index = 0; index < solarCalculationTargets.length; index += 1) {
+      for (let index = 0; index < targets.length; index += 1) {
         if (!isCurrentRun()) break;
-        const target = solarCalculationTargets[index];
-        setSolarRun({ running: true, completed: index, total, current: `${target.area.name} · ${target.product.source} · ${target.product.plane === "horizontal" ? "Horizontal" : "Inclinación óptima"}`, error: null });
+        const target = targets[index];
+        setSolarRun({ running: true, completed: index, total, current: `${target.area.name} · ${target.product.source} · ${target.product.plane === "horizontal" ? "Horizontal" : "Inclinación óptima"}`, error: null, message: null });
         try {
-          await onAnalyzeSolar(target.area, target.product, controller.signal, target.force);
+          await onAnalyzeSolar(target.area, target.product, controller.signal, target.force, target.persistUpdatedResult);
         } catch (error) {
           if (!isCurrentRun()) break;
           errors.push(`${target.area.name} · ${target.product.source} ${target.product.plane === "horizontal" ? "horizontal" : "inclinación óptima"}: ${error instanceof Error ? error.message : "No se pudo completar el análisis solar."}`);
@@ -677,7 +705,12 @@ export function ObjectiveAreaComparison({
         setSolarRun((current) => isCurrentRun() ? { ...current, completed: index + 1 } : current);
       }
       if (isCurrentRun()) {
-        setSolarRun({ running: false, completed: total, total, current: "", error: errors.length > 0 ? errors.join(" · ") : null });
+        const temporaryCount = updating ? total - targets.filter((target) => target.persistUpdatedResult).length : 0;
+        const savedCount = updating ? targets.filter((target) => target.persistUpdatedResult).length : 0;
+        const message = errors.length > 0 ? null : updating
+          ? [savedCount > 0 ? `${savedCount} ${savedCount === 1 ? "análisis guardado" : "análisis guardados"} como nuevas entradas del historial` : "Análisis actualizado de forma temporal", temporaryCount > 0 && savedCount > 0 ? `${temporaryCount} temporales` : ""].filter(Boolean).join(" · ") + "."
+          : "Análisis solares terminados.";
+        setSolarRun({ running: false, completed: total, total, current: "", error: errors.length > 0 ? errors.join(" · ") : null, message });
       }
     } finally {
       if (solarRunControllerRef.current === controller) solarRunControllerRef.current = null;
@@ -687,14 +720,14 @@ export function ObjectiveAreaComparison({
   const stopSolarAnalysis = () => {
     solarRunControllerRef.current?.abort();
     solarRunControllerRef.current = null;
-    setSolarRun((current) => ({ ...current, running: false, current: "", error: "Análisis solar detenido." }));
+    setSolarRun((current) => ({ ...current, running: false, current: "", error: "Análisis solar detenido.", message: null }));
   };
 
   useEffect(() => {
     if (open) return;
     solarRunControllerRef.current?.abort();
     solarRunControllerRef.current = null;
-    setSolarRun((current) => current.running ? { ...current, running: false, current: "" } : current);
+    setSolarRun((current) => current.running ? { ...current, running: false, current: "", message: null } : current);
   }, [open]);
 
   const setSavedComparison = useCallback((comparison: SavedObjectiveComparison | null) => {
@@ -1576,8 +1609,16 @@ export function ObjectiveAreaComparison({
                 )}
                 {!calculationActive && (needsTerrainAnalysis && terrainWorkCount > 0 || solarCalculationTargets.length > 0) && <Button variant="primary" size="small"
                   disabled={selectedAreas.length === 0 || (mode === "persistent" && needsTerrainAnalysis && !persistentSelectionReady) || actionState !== "idle"}
-                  onClick={() => { if (needsTerrainAnalysis && terrainWorkCount > 0) onCalculate(selectedAreas, selectedCriterionIds, true); if (solarCalculationTargets.length > 0) void runSolarAnalysis(); }}>
+                  onClick={() => { if (needsTerrainAnalysis && terrainWorkCount > 0) onCalculate(selectedAreas, selectedCriterionIds, true); if (solarCalculationTargets.length > 0) void runSolarAnalysis(solarCalculationTargets, false); }}>
                   <Play size={13} aria-hidden="true" /> {calculationButtonLabel}
+                </Button>}
+                {!calculationActive && !dssImportMode && solarUpdateTargets.length > 0 && <Button variant="outline" size="small"
+                  disabled={actionState !== "idle"}
+                  title={outdatedSolarPersistedCount > 0
+                    ? "Recalcula solo los resultados solares antiguos y añade entradas nuevas al historial; conserva los análisis anteriores."
+                    : "Recalcula solo los resultados solares incompatibles o antiguos de forma temporal."}
+                  onClick={() => { void runSolarAnalysis(solarUpdateTargets, true); }}>
+                  <RefreshCw size={13} aria-hidden="true" /> {outdatedSolarPersistedCount > 0 ? "Actualizar y guardar" : "Recalcular incompatibles"}
                 </Button>}
                 {!batchActive && dssImportMode && projectId && <Button variant={needsTerrainAnalysis && terrainWorkCount > 0 ? "outline" : "primary"} size="small"
                   disabled={!canSaveComparison} title={selectedGeometrySnapshotPending ? "Guarda primero las geometrías seleccionadas" : !catalog ? "El catálogo de criterios no está disponible" : undefined}
@@ -1610,6 +1651,12 @@ export function ObjectiveAreaComparison({
               {actionError && <span className="comparison-inline-error" role="alert">{actionError}</span>}
               {solarRun.running && <span role="status"><LoaderCircle size={12} className="spinner" aria-hidden="true" /> Análisis solar {solarRun.completed} de {solarRun.total}{solarRun.current ? ` · ${solarRun.current}` : ""}</span>}
               {!solarRun.running && solarRun.error && <span className="comparison-inline-error" role="status">{solarRun.error}</span>}
+              {!solarRun.running && !solarRun.error && solarRun.message && <span role="status">{solarRun.message}</span>}
+              {!dssImportMode && outdatedSolarAreaCount > 0 && <span className="comparison-solar-version-note" role="status">
+                <AlertCircle size={12} aria-hidden="true" /> {outdatedSolarAreaCount} {outdatedSolarAreaCount === 1 ? "área tiene" : "áreas tienen"} resultados solares de una versión anterior. Los valores siguen visibles, pero no son comparables.
+              </span>}
+              {!dssImportMode && solarUpdateTargets.some((target) => solarCells.get(`${target.area.id}:${target.criterion.id}`)?.status === "incompatible")
+                && <span className="comparison-solar-version-note" role="status"><AlertCircle size={12} aria-hidden="true" /> Hay resultados solares incompatibles; revisa únicamente las celdas señaladas o recalcúlalas.</span>}
               {dssImportMode && publicationMessage && <span role="status">{publicationMessage}</span>}
               {dssImportMode && publicationError && <span className="comparison-inline-error" role="alert">{publicationError}</span>}
               {needsTerrainAnalysis && pendingCount > 0 && <span>{pendingCount} {pendingCount === 1 ? "área pendiente de análisis" : "áreas pendientes de análisis"}</span>}
@@ -1680,7 +1727,7 @@ export function ObjectiveAreaComparison({
                         {categoryId !== priorCategoryId && <tr className="objective-matrix-category-row" key={`category:${categoryId}:${index}`}><th scope="rowgroup" colSpan={selectedAreas.length + 1}>{matrixCategoryLabels.get(categoryId) ?? categoryId}</th></tr>}
                         {!criterion ? <tr key={criterionId}><th scope="row">Criterio no disponible · {criterionId}</th>{selectedAreas.map((area) => <td key={area.id}>No calculado</td>)}</tr>
                           : <tr key={criterion.id}><th scope="row" title={criterionTooltip(criterion)}><span>{criterion.name}</span><small>{criterion.unit}</small></th>{selectedAreas.map((area) => solarCriterion
-                            ? <SolarComparisonCell key={`${area.id}:${criterion.id}`} cell={solarCells.get(`${area.id}:${criterion.id}`) ?? { status: "pending", value: null, coveragePercent: null, validCellCount: null, algorithmVersion: null, singleCell: false }} criterion={solarCriterion} />
+                            ? <SolarComparisonCell key={`${area.id}:${criterion.id}`} cell={solarCells.get(`${area.id}:${criterion.id}`) ?? { status: "pending", value: null, coveragePercent: null, validCellCount: null, algorithmVersion: null, singleCell: false }} criterion={solarCriterion} currentAlgorithmVersion={solarCatalog.status === "available" ? solarCatalog.analysisAlgorithmVersion : null} />
                             : <ComparisonCell key={`${area.id}:${criterion.id}`} cell={buildObjectiveCriterionCell(area, criterion as ObjectiveCriterion, analyses[area.id])} />)}</tr>}
                       </Fragment>;
                     })}</tbody>

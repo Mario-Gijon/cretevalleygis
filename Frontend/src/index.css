@@ -4227,6 +4227,15 @@ button {
   text-align: right;
 }
 
+.objective-matrix-version-flag {
+  display: inline-flex;
+  margin-left: 5px;
+  color: #a56d18;
+  vertical-align: middle;
+}
+
+.app-shell[data-theme="dark"] .objective-matrix-version-flag { color: #e7be78; }
+
 .objective-matrix-cell-status {
   display: block;
   margin-top: 3px;
@@ -8432,6 +8441,8 @@ dialog.geometry-operations-dialog::backdrop { background: rgb(5 26 44 / 58%); ba
   text-align: left;
 }
 .objective-matrix-cell-status { display: flex; align-items: center; justify-content: flex-end; gap: 3px; }
+.comparison-solar-version-note { display: inline-flex; align-items: center; gap: 4px; color: #8a641f; }
+.app-shell[data-theme="dark"] .comparison-solar-version-note { color: #e7be78; }
 .comparison-quality-details {
   flex: 0 0 auto;
   margin: 0 0 8px;

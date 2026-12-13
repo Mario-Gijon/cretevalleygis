@@ -145,6 +145,7 @@ class SolarProductCatalog(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal["1.0"]
+    analysis_algorithm_version: str
     products: list[SolarProduct]
 
 
@@ -181,6 +182,10 @@ class SolarCatalog:
                 self._storage_error = True
 
     def products(self) -> SolarProductCatalog:
+        # Import lazily because the calculation engine resolves products through
+        # this catalog module. This keeps the engine as the single version source.
+        from app.solar_zonal_statistics import ALGORITHM_VERSION
+
         availability = {key: self._availability(archive) for key, archive in self.archives.items()}
         publication = self._published_products()
         products = []
@@ -240,7 +245,11 @@ class SolarCatalog:
                     publication,
                 ),
             ))
-        return SolarProductCatalog(schema_version="1.0", products=products)
+        return SolarProductCatalog(
+            schema_version="1.0",
+            analysis_algorithm_version=ALGORITHM_VERSION,
+            products=products,
+        )
 
     def _cartographic_availability(
         self,

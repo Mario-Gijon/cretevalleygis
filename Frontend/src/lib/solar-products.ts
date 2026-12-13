@@ -70,11 +70,11 @@ export type SolarProduct = {
   analytical_eligible: boolean;
   cartographic: SolarCartographic;
 };
-export type SolarProductCatalog = { schema_version: "1.0"; products: SolarProduct[] };
+export type SolarProductCatalog = { schema_version: "1.0"; analysis_algorithm_version: string; products: SolarProduct[] };
 
 export type SolarCatalogState =
   | { status: "loading"; products: []; message: string }
-  | { status: "available"; products: SolarProduct[]; message: "" }
+  | { status: "available"; products: SolarProduct[]; analysisAlgorithmVersion: string; message: "" }
   | { status: "session-invalid" | "not-authorized" | "network-error" | "invalid-response"; products: []; message: string };
 
 const AVAILABILITY_STATES: readonly SolarAvailabilityState[] = [
@@ -311,7 +311,8 @@ function parseProduct(value: unknown): SolarProduct {
 }
 
 export function parseSolarProductCatalog(value: unknown): SolarProductCatalog {
-  if (!isRecord(value) || value.schema_version !== "1.0" || !Array.isArray(value.products) || value.products.length !== 8) {
+  if (!isRecord(value) || value.schema_version !== "1.0" || typeof value.analysis_algorithm_version !== "string"
+    || value.analysis_algorithm_version.trim() === "" || !Array.isArray(value.products) || value.products.length !== 8) {
     throw new Error("La respuesta del catálogo solar no coincide con el contrato esperado");
   }
   const products = value.products.map(parseProduct);
@@ -319,7 +320,7 @@ export function parseSolarProductCatalog(value: unknown): SolarProductCatalog {
   if (ids.size !== products.length) throw new Error("El catálogo solar contiene productos duplicados");
   const authorizedIds = products.filter((product) => product.cartographic.eligible);
   if (authorizedIds.length !== 4) throw new Error("El catálogo solar contiene una autorización cartográfica incompatible");
-  return { schema_version: "1.0", products };
+  return { schema_version: "1.0", analysis_algorithm_version: value.analysis_algorithm_version, products };
 }
 
 export function selectSolarProduct(products: readonly SolarProduct[], source: SolarSource, plane: SolarPlane): SolarProduct | null {

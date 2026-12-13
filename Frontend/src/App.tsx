@@ -1380,6 +1380,7 @@ export default function App() {
     product: SolarProduct,
     signal: AbortSignal,
     force: boolean,
+    persistUpdatedResult: boolean,
   ) => {
     const identity = solarAnalysisIdentities.find((item) => item.surfaceId === area.id);
     if (!identity || identity.geometryRevision !== area.geometryRevision) {
@@ -1410,6 +1411,39 @@ export default function App() {
       const canUsePersistedGeometry = Boolean(identity.persistentIdentity && currentBinding?.eligible
         && !currentBinding.geometryChangesPending
         && currentBinding.geometryRevision === identity.persistentIdentity.geometryRevision);
+      const persistCompletedUpdate = async (result: SolarZonalStatistics, executionFingerprint: string | null) => {
+        if (!persistUpdatedResult) return;
+        if (!canUsePersistedGeometry || !identity.persistentIdentity || !executionFingerprint) {
+          throw new Error("El resultado ya no corresponde a una geometría guardada y vigente; no se ha guardado.");
+        }
+        await solarPersistence.controller.waitForHydration(
+          identity,
+          (requireEligible = false) => isSolarIdentityCurrent(identity, requireEligible),
+        );
+        if (signal.aborted) throw abortError();
+        if (solarPersistence.controller.hasActiveSave()) {
+          await solarPersistence.controller.waitForSave(identity, product.id);
+        }
+        if (signal.aborted) throw abortError();
+        if (!isSolarIdentityCurrent(identity, true)) throw new Error("El área cambió durante el guardado; el resultado anterior se conserva en el historial.");
+        await solarPersistence.controller.save(
+          identity,
+          product.id,
+          result,
+          executionFingerprint,
+          (requireEligible = false) => isSolarIdentityCurrent(identity, requireEligible),
+        );
+        const saved = solarPersistence.controller.currentProductsFor(identity).find((item) =>
+          isCurrentSolarSnapshotForIdentity(identity, currentBinding, item, product)
+          && item.execution_fingerprint === executionFingerprint);
+        const saveState = solarPersistence.controller.stateFor(identity, product.id).save;
+        if (!saved) throw new Error(saveState.status === "error" || saveState.status === "uncertain" || saveState.status === "conflict"
+          ? saveState.message
+          : "El análisis se calculó, pero el servidor no confirmó el nuevo registro histórico.");
+      };
+      if (persistUpdatedResult && !canUsePersistedGeometry) {
+        throw new Error("El área debe estar guardada y sin cambios pendientes para actualizar su historial solar.");
+      }
       if (canUsePersistedGeometry) {
         await solarPersistence.controller.waitForHydration(
           identity,
@@ -1433,7 +1467,10 @@ export default function App() {
           continue;
         }
         const existing = solarAnalysis.stateFor(identity, product.id);
-        if (existing.status === "completed" && !force) return;
+        if (existing.status === "completed" && !force) {
+          await persistCompletedUpdate(existing.result, existing.executionFingerprint);
+          return;
+        }
         if (!isSolarProductAnalyticallyAvailable(product)) {
           throw new Error(product.availability.message || "El producto no está instalado y verificado para análisis.");
         }
@@ -1452,7 +1489,10 @@ export default function App() {
         const started = solarAnalysis.analyze(identity, geometry, product, forceAnalysis);
         if (!started) {
           const after = solarAnalysis.stateFor(identity, product.id);
-          if (after.status === "completed") return;
+          if (after.status === "completed") {
+            await persistCompletedUpdate(after.result, after.executionFingerprint);
+            return;
+          }
           const pending = solarAnalysis.getActiveRequest();
           if (pending) continue;
           throw new Error("No se pudo iniciar el análisis solar para esta revisión.");
@@ -1461,7 +1501,10 @@ export default function App() {
         if (signal.aborted) throw abortError();
         const currentIdentity = solarAnalysisIdentities.find((item) => item.surfaceId === area.id);
         if (currentIdentity?.key !== identity.key) throw new Error("La geometría o el proyecto cambió durante el análisis.");
-        if (completed.status === "completed") return;
+        if (completed.status === "completed") {
+          await persistCompletedUpdate(completed.result, completed.executionFingerprint);
+          return;
+        }
         if (completed.status === "error") throw new Error(completed.message);
         if (completed.status === "cancelled") throw new Error(completed.message);
         throw new Error("El análisis solar terminó sin un resultado utilizable.");

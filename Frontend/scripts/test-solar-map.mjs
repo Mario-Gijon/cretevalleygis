@@ -63,7 +63,7 @@ function product(source, plane, kind = "irradiation") {
   };
 }
 
-const fixture = { schema_version: "1.0", products: [
+const fixture = { schema_version: "1.0", analysis_algorithm_version: "solar-zonal-current", products: [
   product("ERA5", "horizontal"), product("SARAH3", "horizontal"),
   product("ERA5", "optimal_surface_tilt"), product("SARAH3", "optimal_surface_tilt"),
   product("ERA5", "horizontal", "yield"), product("SARAH3", "horizontal", "yield"),
@@ -72,6 +72,7 @@ const fixture = { schema_version: "1.0", products: [
 
 const catalog = parseSolarProductCatalog(fixture);
 assert.equal(catalog.products.length, 8);
+assert.equal(catalog.analysis_algorithm_version, fixture.analysis_algorithm_version);
 assert.equal(catalog.products.filter((item) => item.cartographic.available).length, 4);
 assert.equal(catalog.products.filter((item) => !item.cartographic.eligible).length, 4, "yield stays unauthorized for map display");
 const solarTileTemplates = catalog.products.filter((item) => item.cartographic.available).map((item) => {
@@ -137,6 +138,9 @@ invalidPayloads.push(badLegendColor);
 const wrongPeriod = structuredClone(fixture);
 wrongPeriod.products[0].period = "daily";
 invalidPayloads.push(wrongPeriod);
+const missingAlgorithmVersion = structuredClone(fixture);
+delete missingAlgorithmVersion.analysis_algorithm_version;
+invalidPayloads.push(missingAlgorithmVersion);
 for (const invalid of invalidPayloads) assert.throws(() => parseSolarProductCatalog(invalid));
 
 const saved = new Map([
