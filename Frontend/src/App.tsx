@@ -718,10 +718,10 @@ export default function App() {
   }, [drawingTools.elements, geometryBuffer.syncElements, geometryBufferContextKey]);
 
   useEffect(() => {
-    if (!panelOpen || panelTab !== "areas" || areaPanelView !== "detail" || viewMode !== "2d") {
+    if (!panelOpen || panelTab !== "areas" || !geometryOperationsOpen || viewMode !== "2d") {
       geometryBuffer.clearPreview();
     }
-  }, [areaPanelView, geometryBuffer.clearPreview, panelOpen, panelTab, viewMode]);
+  }, [geometryBuffer.clearPreview, geometryOperationsOpen, panelOpen, panelTab, viewMode]);
 
   useLayoutEffect(() => {
     geometryOperations.syncAreas(drawingTools.elements, geometryOperationContextKey);

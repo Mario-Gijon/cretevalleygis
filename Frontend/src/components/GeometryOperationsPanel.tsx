@@ -19,6 +19,8 @@ import {
   differenceAreaIds,
   MAX_GEOMETRY_OPERATION_AREAS,
   geometryOperationIdentityIsCurrent,
+  geometryOperationInputIsSupported,
+  geometryOperationSelectionCanPreviewImmediately,
   geometryOperationSelectionIsValid,
   limitGeometryOperationSelection,
   normalizeGeometryOperationSelectionState,
@@ -258,18 +260,21 @@ export function GeometryOperationsPanel({
     setMainAreaId("");
     setExclusionIds([]);
     setOperation(next);
-    setSelectionNotice(next === "difference" ? "Elige el área principal y marca las áreas que quieres restar." : "");
     onClearBufferPreview();
     onClearPreview();
 
-    const candidateIds = previousSelection.filter((id) => {
-      const element = geometryElements.find((candidate) => candidate.id === id);
-      return Boolean(element && (next === "convex_hull" || isSurfaceGeometryType(element.geometryType)));
-    });
+    const selectedTypes = previousSelection
+      .map((id) => geometryElements.find((candidate) => candidate.id === id)?.geometryType)
+      .filter((geometryType): geometryType is DrawingGeometryType => Boolean(geometryType));
+    const selectionHasUnsupportedElements = selectedTypes.length !== previousSelection.length
+      || selectedTypes.some((geometryType) => !geometryOperationInputIsSupported(next, geometryType));
+    setSelectionNotice(selectionHasUnsupportedElements
+      ? "Esta operación requiere superficies. Desmarca los puntos o líneas incompatibles para continuar."
+      : next === "difference" ? "Elige el área principal y marca las áreas que quieres restar." : "");
     const canPreviewImmediately = ["union", "intersection", "symmetric_difference", "convex_hull"].includes(next)
-      && geometryOperationSelectionIsValid(next, candidateIds);
+      && geometryOperationSelectionCanPreviewImmediately(next, previousSelection, selectedTypes);
     if (canPreviewImmediately) {
-      onGeneratePreview(next, candidateIds);
+      onGeneratePreview(next, previousSelection);
       setStep(3);
     } else {
       setStep(2);

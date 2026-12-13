@@ -41,6 +41,16 @@ export function geometryOperationInputIsSupported(
   return operation === "convex_hull" || isSurfaceGeometryType(geometryType);
 }
 
+export function geometryOperationSelectionCanPreviewImmediately(
+  operation: GeometryOperationName,
+  selectedIds: string[],
+  geometryTypes: DrawingGeometryType[],
+): boolean {
+  return geometryTypes.length === selectedIds.length
+    && geometryOperationSelectionIsValid(operation, selectedIds)
+    && geometryTypes.every((geometryType) => geometryOperationInputIsSupported(operation, geometryType));
+}
+
 export function toggleGeometryOperationArea(
   selectedIds: string[],
   areaId: string,

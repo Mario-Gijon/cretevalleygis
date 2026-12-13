@@ -6,6 +6,7 @@ import {
   geometryOperationInputIsSupported,
   geometryOperationRequestIsCurrent,
   geometryOperationResultState,
+  geometryOperationSelectionCanPreviewImmediately,
   geometryOperationSelectionIsValid,
   limitGeometryOperationSelection,
   normalizeGeometryOperationSelectionState,
@@ -55,6 +56,14 @@ test("only convex hull accepts points and lines; existing overlays remain surfac
     assert.equal(geometryOperationInputIsSupported(operation, "Polygon"), true);
     assert.equal(geometryOperationInputIsSupported(operation, "MultiPolygon"), true);
   }
+});
+
+test("prevents direct preview when an initial mixed selection contains incompatible geometry", () => {
+  const selectedIds = ["area-a", "point-a", "area-b"];
+  assert.equal(geometryOperationSelectionCanPreviewImmediately("union", selectedIds, ["Polygon", "Point", "MultiPolygon"]), false);
+  assert.equal(geometryOperationSelectionCanPreviewImmediately("intersection", selectedIds, ["Polygon", "Point", "MultiPolygon"]), false);
+  assert.equal(geometryOperationSelectionCanPreviewImmediately("union", ["area-a", "area-b"], ["Polygon", "MultiPolygon"]), true);
+  assert.equal(geometryOperationSelectionCanPreviewImmediately("convex_hull", selectedIds, ["Polygon", "Point", "MultiPolygon"]), true);
 });
 
 test("keeps difference principal first and excludes it from exclusions", () => {
