@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Check, Ellipsis, Focus, GitCompareArrows, MapPin, Pencil, Pentagon, Route, Scale, Trash2, X } from "lucide-react";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { formatArea, formatCoordinate, formatDistance } from "@/lib/geometry-metrics";
@@ -10,9 +10,12 @@ import { GeometryPersistenceActions } from "@/components/GeometryPersistenceActi
 type DrawnElementsListProps = {
   elements: DrawnElement[];
   selectedIds: string[];
+  focusedElementId?: string | null;
   previewsAvailable?: boolean;
   onFitElements: () => void;
   onFocus: (id: string) => void;
+  onToggleSelection: (id: string, selected: boolean) => void;
+  onClearSelection: () => void;
   onEditGeometry?: (id: string) => void;
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
@@ -39,21 +42,12 @@ const geometryLabels = {
   MultiPolygon: "Área compuesta",
 } as const;
 
-export function DrawnElementsList({ elements, selectedIds, previewsAvailable = true, onFitElements, onFocus, onEditGeometry, onRename, onDelete, onCompare, onGeometryOperations, activeProjectId = null, persistenceFor, onSave, onReconcile, onUseRemote, onKeepLocal, onSaveAsNew, onRetryUncertain, onRetryDelete, onConfirmRemoteDelete, onAssociateCandidate, onRemoveLocal }: DrawnElementsListProps) {
+export function DrawnElementsList({ elements, selectedIds, focusedElementId = null, previewsAvailable = true, onFitElements, onFocus, onToggleSelection, onClearSelection, onEditGeometry, onRename, onDelete, onCompare, onGeometryOperations, activeProjectId = null, persistenceFor, onSave, onReconcile, onUseRemote, onKeepLocal, onSaveAsNew, onRetryUncertain, onRetryDelete, onConfirmRemoteDelete, onAssociateCandidate, onRemoveLocal }: DrawnElementsListProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
-  const [actionSelectedIds, setActionSelectedIds] = useState<string[]>([]);
-  const selectedActionAreas = useMemo(() => elements.filter((element) => actionSelectedIds.includes(element.id)
-    && isSurfaceGeometryType(element.geometryType)), [actionSelectedIds, elements]);
-  const actionSelectionSummary = `${actionSelectedIds.length} seleccionados`;
-  useEffect(() => {
-    const availableIds = new Set(elements.map((element) => element.id));
-    setActionSelectedIds((current) => current.filter((id) => availableIds.has(id)));
-  }, [elements]);
-
-  useEffect(() => {
-    setActionSelectedIds([]);
-  }, [activeProjectId]);
+  const selectedActionAreas = useMemo(() => elements.filter((element) => selectedIds.includes(element.id)
+    && isSurfaceGeometryType(element.geometryType)), [elements, selectedIds]);
+  const actionSelectionSummary = `${selectedIds.length} seleccionados`;
 
   return (
     <section className="drawn-elements-section" aria-labelledby="drawn-elements-title">
@@ -64,7 +58,7 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
         </div>
         {elements.length > 0 && <button type="button" className="drawn-elements-fit" title="Encuadrar todas las geometrías" aria-label="Encuadrar todas las geometrías" onClick={onFitElements}><Focus size={16} aria-hidden="true" /></button>}
       </div>
-      {actionSelectedIds.length > 0 && elements.length > 0 && (
+      {selectedIds.length > 0 && elements.length > 0 && (
         <div className="drawn-elements-action-footer" aria-label="Acciones para la selección">
           <span>{actionSelectionSummary}</span>
           {selectedActionAreas.length >= 2 && <button type="button" className="drawn-elements-action-button"
@@ -73,10 +67,10 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
           </button>}
           <button type="button" className="drawn-elements-action-button" disabled={!previewsAvailable || elements.length === 0}
             title={!previewsAvailable ? "Vuelve a 2D para previsualizar operaciones geométricas." : undefined}
-            onClick={() => onGeometryOperations(actionSelectedIds)}>
+            onClick={() => onGeometryOperations(selectedIds)}>
             <GitCompareArrows size={13} aria-hidden="true" /> Operaciones
           </button>
-          <button type="button" className="drawn-elements-clear-selection" title="Limpiar selección" aria-label="Limpiar selección" onClick={() => setActionSelectedIds([])}><X size={15} aria-hidden="true" /></button>
+          <button type="button" className="drawn-elements-clear-selection" title="Limpiar selección" aria-label="Limpiar selección" onClick={onClearSelection}><X size={15} aria-hidden="true" /></button>
         </div>
       )}
       {elements.length >= 1 && !previewsAvailable && (
@@ -116,17 +110,16 @@ export function DrawnElementsList({ elements, selectedIds, previewsAvailable = t
                     <input
                       className="drawn-element-select-checkbox"
                       type="checkbox"
-                      checked={actionSelectedIds.includes(element.id)}
+                      checked={selectedIds.includes(element.id)}
                       aria-label={`Seleccionar ${geometryLabels[element.geometryType].toLocaleLowerCase("es")} ${element.name}`}
                       onChange={(event) => {
-                        const checked = event.currentTarget.checked;
-                        setActionSelectedIds((current) => checked ? [...current, element.id] : current.filter((id) => id !== element.id));
+                        onToggleSelection(element.id, event.currentTarget.checked);
                       }}
                     />
                     <button
                       type="button"
                       className="drawn-element-button"
-                      aria-pressed={selectedIds.includes(element.id)}
+                      aria-current={focusedElementId === element.id ? "true" : undefined}
                       aria-label={`Abrir propiedades de ${element.name}`}
                       onClick={() => onFocus(element.id)}
                     >

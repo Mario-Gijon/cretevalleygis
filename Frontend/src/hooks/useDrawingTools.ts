@@ -18,7 +18,7 @@ import VectorSource from "ol/source/Vector.js";
 import { transformExtent } from "ol/proj.js";
 import type { ProjectionLike } from "ol/proj.js";
 import { unByKey } from "ol/Observable.js";
-import { noModifierKeys, primaryAction } from "ol/events/condition.js";
+import { noModifierKeys, primaryAction, singleClick } from "ol/events/condition.js";
 import type { EventsKey } from "ol/events.js";
 import CircleStyle from "ol/style/Circle.js";
 import Fill from "ol/style/Fill.js";
@@ -47,7 +47,7 @@ export type DrawnElement = {
   bboxWgs84?: [number, number, number, number];
 };
 
-export type SelectedElementInfo = {
+export type FocusedElementInfo = {
   id: string;
   name: string;
   geometryType: DrawingGeometry;
@@ -98,6 +98,26 @@ function geometryAsWgs84GeoJson(
   return {};
 }
 
+function focusedElementInfoForFeature(feature: Feature<Geometry>, projection: ProjectionLike): FocusedElementInfo {
+  const geometry = feature.getGeometry();
+  if (!geometry) return null;
+  const geometryInfo = getGeometryInfo(geometry, projection);
+  if (!geometryInfo) return null;
+  const geometryType = geometry.getType() as DrawingGeometry;
+  const bboxWgs84 = isSurfaceGeometryType(geometryType)
+    ? transformExtent(geometry.getExtent(), projection, "EPSG:4326", 8) as [number, number, number, number]
+    : undefined;
+  return {
+    id: String(feature.getId() ?? ""),
+    name: String(feature.get("name") ?? "Elemento"),
+    geometryType,
+    geometry: geometryInfo,
+    geometryRevision: geometry.getRevision(),
+    ...geometryAsWgs84GeoJson(geometry, projection),
+    ...(bboxWgs84 ? { bboxWgs84 } : {}),
+  };
+}
+
 const featureStyle = new Style({
   fill: new Fill({ color: "rgba(69, 197, 197, 0.22)" }),
   stroke: new Stroke({ color: "#134F8A", width: 3 }),
@@ -108,15 +128,26 @@ const featureStyle = new Style({
   }),
 });
 
-const selectedStyle = new Style({
-  fill: new Fill({ color: "rgba(69, 197, 197, 0.36)" }),
-  stroke: new Stroke({ color: "#05294C", width: 4 }),
-  image: new CircleStyle({
-    radius: 9,
-    fill: new Fill({ color: "#45C5C5" }),
-    stroke: new Stroke({ color: "#05294C", width: 2 }),
+const selectedStyle = [
+  new Style({
+    fill: new Fill({ color: "rgba(255, 190, 60, 0.2)" }),
+    stroke: new Stroke({ color: "#ffffff", width: 8 }),
+    image: new CircleStyle({
+      radius: 11,
+      fill: new Fill({ color: "#ffffff" }),
+      stroke: new Stroke({ color: "#05294c", width: 2 }),
+    }),
   }),
-});
+  new Style({
+    fill: new Fill({ color: "rgba(255, 190, 60, 0.1)" }),
+    stroke: new Stroke({ color: "#ffb000", width: 3 }),
+    image: new CircleStyle({
+      radius: 7,
+      fill: new Fill({ color: "#ffb000" }),
+      stroke: new Stroke({ color: "#05294c", width: 2 }),
+    }),
+  }),
+];
 
 const measurementStyle = new Style({
   fill: new Fill({ color: "rgba(69, 197, 197, 0.15)" }),
@@ -290,7 +321,7 @@ export function useDrawingTools() {
   const [activeToolState, setActiveToolState] = useState<MapTool>("navigate");
   const [elements, setElements] = useState<DrawnElement[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [selectedElementInfo, setSelectedElementInfo] = useState<SelectedElementInfo>(null);
+  const [focusedElementInfo, setFocusedElementInfo] = useState<FocusedElementInfo>(null);
   const [drawingInProgress, setDrawingInProgress] = useState(false);
   const [drawingCanFinish, setDrawingCanFinish] = useState(false);
   const [drawingCanUndo, setDrawingCanUndo] = useState(false);
@@ -300,6 +331,7 @@ export function useDrawingTools() {
   const drawInteractionsRef = useRef<DrawInteractions>({});
   const measurementInteractionsRef = useRef<MeasurementInteractions>({});
   const selectedFeaturesRef = useRef<Collection<Feature<Geometry>> | null>(null);
+  const focusedElementIdRef = useRef<string | null>(null);
   const selectInteractionRef = useRef<Select | null>(null);
   const modifyInteractionRef = useRef<Modify | null>(null);
   const measurementOnlyRef = useRef(false);
@@ -309,8 +341,31 @@ export function useDrawingTools() {
   const sourceBatchDepthRef = useRef(0);
 
   const refreshElements = useCallback(() => {
+    const features = source.getFeatures();
+    const liveFeatures = new Set(features);
+    const selectedFeatures = selectedFeaturesRef.current;
+    selectedFeatures?.getArray().slice().forEach((feature) => {
+      if (!liveFeatures.has(feature)) selectedFeatures.remove(feature);
+    });
+    const focusedId = focusedElementIdRef.current;
+    const focusedFeature = focusedId ? source.getFeatureById(focusedId) as Feature<Geometry> | null : null;
+    if (focusedFeature) {
+      const nextFocusedElement = focusedElementInfoForFeature(
+        focusedFeature,
+        mapRef.current?.getView().getProjection() ?? "EPSG:3857",
+      );
+      setFocusedElementInfo((current) => current && nextFocusedElement
+        && current.id === nextFocusedElement.id
+        && current.geometryRevision === nextFocusedElement.geometryRevision
+        && current.name === nextFocusedElement.name
+        ? current
+        : nextFocusedElement);
+    } else if (focusedId) {
+      focusedElementIdRef.current = null;
+      setFocusedElementInfo(null);
+    }
     setElements(
-      source.getFeatures().map((feature) => {
+      features.map((feature) => {
         const geometry = feature.getGeometry();
         const geometryType = geometry?.getType() as DrawingGeometry | undefined;
         const id = feature.getId();
@@ -338,33 +393,6 @@ export function useDrawingTools() {
     const selectedFeatures = selectedFeaturesRef.current;
     const selected = selectedFeatures?.getArray() ?? [];
     setSelectedIds(selected.map((feature) => String(feature.getId() ?? "")));
-    if (selected.length !== 1) {
-      setSelectedElementInfo(null);
-      return;
-    }
-    const feature = selected[0];
-    const geometry = feature.getGeometry();
-    const geometryType = geometry?.getType() as DrawingGeometry | undefined;
-    const projection = mapRef.current?.getView().getProjection();
-    const geometryInfo = geometry && projection ? getGeometryInfo(geometry, projection) : null;
-    const geoJson = geometryAsWgs84GeoJson(geometry, projection ?? "EPSG:3857");
-    const geometryRevision = geometry?.getRevision() ?? 0;
-    const bboxWgs84 = geometry && isSurfaceGeometryType(geometry.getType()) && projection
-      ? transformExtent(geometry.getExtent(), projection, "EPSG:4326", 8) as [number, number, number, number]
-      : undefined;
-    setSelectedElementInfo(
-      geometryInfo
-        ? {
-            id: String(feature.getId() ?? ""),
-            name: String(feature.get("name") ?? "Elemento"),
-            geometryType: geometryType ?? "Point",
-            geometry: geometryInfo,
-            geometryRevision,
-            ...geoJson,
-            ...(bboxWgs84 ? { bboxWgs84 } : {}),
-          }
-        : null,
-    );
   }, []);
 
   const setActiveTool = useCallback((nextTool: MapTool) => {
@@ -404,6 +432,8 @@ export function useDrawingTools() {
       features: selectedFeatures,
       layers: [layer],
       hitTolerance: 8,
+      toggleCondition: singleClick,
+      multi: true,
       style: selectedStyle,
     });
     const modify = measurementOnly ? null : new Modify({ features: selectedFeatures, pixelTolerance: 12 });
@@ -651,14 +681,42 @@ export function useDrawingTools() {
     setTraceContextMenu(null);
   }, []);
 
-  const selectElement = useCallback((id: string) => {
+  const focusElement = useCallback((id: string) => {
     const feature = source.getFeatureById(id);
+    if (!feature) return;
+    focusedElementIdRef.current = id;
+    setFocusedElementInfo(focusedElementInfoForFeature(
+      feature as Feature<Geometry>,
+      mapRef.current?.getView().getProjection() ?? "EPSG:3857",
+    ));
+  }, [source]);
+
+  const setElementSelected = useCallback((id: string, selected: boolean) => {
+    const feature = source.getFeatureById(id) as Feature<Geometry> | null;
+    const selectedFeatures = selectedFeaturesRef.current;
+    if (!feature || !selectedFeatures) return;
+    const isSelected = selectedFeatures.getArray().includes(feature);
+    if (selected === isSelected) return;
+    if (selected) selectedFeatures.push(feature);
+    else selectedFeatures.remove(feature);
+  }, [source]);
+
+  const clearSelection = useCallback(() => {
+    selectedFeaturesRef.current?.clear();
+  }, []);
+
+  const selectOnlyElement = useCallback((id: string) => {
+    const feature = source.getFeatureById(id) as Feature<Geometry> | null;
     const selectedFeatures = selectedFeaturesRef.current;
     if (!feature || !selectedFeatures) return;
     selectedFeatures.clear();
-    selectedFeatures.push(feature as Feature<Geometry>);
-    refreshSelection();
-  }, [refreshSelection, source]);
+    selectedFeatures.push(feature);
+  }, [source]);
+
+  const clearFocusedElement = useCallback(() => {
+    focusedElementIdRef.current = null;
+    setFocusedElementInfo(null);
+  }, []);
 
   const centerElement = useCallback((id: string) => {
     const feature = source.getFeatureById(id);
@@ -820,7 +878,7 @@ export function useDrawingTools() {
     measurementLayer,
     elements,
     selectedIds,
-    selectedElementInfo,
+    focusedElementInfo,
     activeTool: activeToolState,
     drawingInProgress,
     canFinishTrace,
@@ -836,7 +894,11 @@ export function useDrawingTools() {
     undoLastVertex,
     openTraceContextMenu,
     continueTrace,
-    selectElement,
+    focusElement,
+    setElementSelected,
+    clearSelection,
+    selectOnlyElement,
+    clearFocusedElement,
     centerElement,
     deleteSelected,
     deleteElement,

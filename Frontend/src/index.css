@@ -4535,7 +4535,7 @@ button {
 }
 
 .drawn-element-button:hover,
-.drawn-element-button[aria-pressed="true"] {
+.drawn-element-button[aria-current="true"] {
   border-color: var(--border);
   background: var(--accent-soft);
 }

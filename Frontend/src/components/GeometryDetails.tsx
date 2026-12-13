@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Activity, ArrowLeft, Box, Ellipsis, LoaderCircle, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { SelectedElementInfo } from "@/hooks/useDrawingTools";
+import type { FocusedElementInfo } from "@/hooks/useDrawingTools";
 import type { ElevationProfileState } from "@/hooks/useElevationProfiles";
 import { TerrainAnalysisPanel } from "@/components/TerrainAnalysisPanel";
 import { SolarAnalysisPanel } from "@/components/SolarAnalysisPanel";
@@ -26,7 +26,7 @@ const SURFACE_TABS: readonly { id: SurfaceTab; label: string }[] = [
 ];
 
 type GeometryDetailsProps = {
-  element: SelectedElementInfo;
+  element: FocusedElementInfo;
   analysis?: AreaAnalysisState;
   analysisHydration?: AreaAnalysisHydration;
   analysisPersistenceContext?: { projectId: string; geometryId: string; geometryRevision: number } | null;

@@ -1325,11 +1325,11 @@ export default function App() {
   }, []);
 
   const selectTerrainElement = useCallback((id: string) => {
-    drawingTools.selectElement(id);
+    drawingTools.focusElement(id);
     setPanelTab("areas");
     setAreaPanelView("detail");
     setPanelOpen(true);
-  }, [drawingTools.selectElement]);
+  }, [drawingTools.focusElement]);
 
   const handleTerrainStyleChange = useCallback((style: OpenFreeMapId) => {
     terrain3DStyleChosenRef.current = true;
@@ -1341,7 +1341,7 @@ export default function App() {
     }
   }, []);
 
-  const selectedElement = drawingTools.selectedElementInfo;
+  const selectedElement = drawingTools.focusedElementInfo;
   const selectedDrawnElement = selectedElement
     ? drawingTools.elements.find((element) => element.id === selectedElement.id)
     : undefined;
@@ -1665,7 +1665,7 @@ export default function App() {
   }, [drawingTools.elements, geometryPersistence.analysisIdentityFor, geometryPersistence.isAnalysisIdentityCurrent, geometryPersistence.isWorkspaceCurrent, projectCatalog.activeProjectId, terrainAnalysis.recoverPersistentAnalysis, terrainAnalysis.setAreaHydration]);
 
   const buildSurfaceAnalysisPlan = useCallback((): SurfaceAnalysisPlan | null => {
-    const area = drawingTools.selectedElementInfo;
+    const area = drawingTools.focusedElementInfo;
     if (!area || area.geometry.kind !== "Area" || !area.geoJsonGeometry || !selectedSolarIdentity
       || !selectedSolarGeometry || !selectedTerrainGeometry || dssIssueId) return null;
 
@@ -2002,7 +2002,7 @@ export default function App() {
       tasks: [terrainTask, ...solarTasks],
     };
   }, [
-    drawingTools.selectedElementInfo,
+    drawingTools.focusedElementInfo,
     geometryOperationContextKey,
     isSolarIdentityCurrent,
     persistentExecutionForArea,
@@ -2024,7 +2024,7 @@ export default function App() {
   }, [buildSurfaceAnalysisPlan, surfaceAnalysisCoordinator.run]);
 
   const saveAndAnalyzeSelectedSurface = useCallback(async () => {
-    const area = drawingTools.selectedElementInfo;
+    const area = drawingTools.focusedElementInfo;
     const projectId = projectCatalog.activeProjectId;
     const element = area ? drawingElementsRef.current.find((item) => item.id === area.id) : null;
     if (!area || area.geometry.kind !== "Area" || !element || !projectId || dssIssueId || surfaceAnalysisCoordinator.state?.phase === "running" || surfaceAnalysisCoordinator.state?.phase === "stopping") return;
@@ -2033,12 +2033,12 @@ export default function App() {
     const saved = await geometryPersistence.saveElement(element, projectId);
     if (!saved || !geometryPersistence.isWorkspaceCurrent(workspace)) return;
     setSaveAndAnalyzeTarget({ id: element.id, projectId, geometryRevision });
-  }, [dssIssueId, drawingTools.selectedElementInfo, geometryPersistence.captureWorkspace, geometryPersistence.isWorkspaceCurrent, geometryPersistence.saveElement, projectCatalog.activeProjectId, surfaceAnalysisCoordinator.state?.phase]);
+  }, [dssIssueId, drawingTools.focusedElementInfo, geometryPersistence.captureWorkspace, geometryPersistence.isWorkspaceCurrent, geometryPersistence.saveElement, projectCatalog.activeProjectId, surfaceAnalysisCoordinator.state?.phase]);
 
   useEffect(() => {
     if (!saveAndAnalyzeTarget) return;
     if (projectCatalog.activeProjectId !== saveAndAnalyzeTarget.projectId
-      || drawingTools.selectedElementInfo?.id !== saveAndAnalyzeTarget.id) {
+      || drawingTools.focusedElementInfo?.id !== saveAndAnalyzeTarget.id) {
       setSaveAndAnalyzeTarget(null);
       return;
     }
@@ -2056,7 +2056,7 @@ export default function App() {
       || solarIdentity.persistentIdentity.geometryRevision !== persistent.geometryRevision) return;
     setSaveAndAnalyzeTarget(null);
     void runFullSurfaceAnalysis();
-  }, [drawingTools.selectedElementInfo?.id, geometryPersistence.analysisIdentityFor, geometryPersistence.identityVersion, projectCatalog.activeProjectId, runFullSurfaceAnalysis, saveAndAnalyzeTarget, solarAnalysisIdentities]);
+  }, [drawingTools.focusedElementInfo?.id, geometryPersistence.analysisIdentityFor, geometryPersistence.identityVersion, projectCatalog.activeProjectId, runFullSurfaceAnalysis, saveAndAnalyzeTarget, solarAnalysisIdentities]);
 
   useLayoutEffect(() => {
     geometrySplit.syncWorkspace(
@@ -2344,7 +2344,7 @@ export default function App() {
   };
 
   const focusElement = (id: string) => {
-    drawingTools.selectElement(id);
+    drawingTools.focusElement(id);
     if (viewMode === "3d") {
       const element = drawingTools.elements.find((candidate) => candidate.id === id);
       if (element) terrainElementLocatorRef.current?.(element);
@@ -2355,6 +2355,7 @@ export default function App() {
 
   const editElementGeometry = (id: string) => {
     focusElement(id);
+    drawingTools.selectOnlyElement(id);
     handleDrawingToolChange("modify");
   };
 
@@ -2373,6 +2374,8 @@ export default function App() {
   };
 
   const resetProjectLocalViews = useCallback(() => {
+    drawingTools.clearSelection();
+    drawingTools.clearFocusedElement();
     geometryWorkspaceContextRef.current += 1;
     geometrySplit.close();
     terrainAnalysis.resetWorkspace();
@@ -2391,7 +2394,7 @@ export default function App() {
     setPanelTab("areas");
     setIsolatedTerrainTarget(null);
     elevationProfiles.closePanel();
-  }, [dssIntegrationState, elevationProfiles.closePanel, geometryBuffer.clearPreview, geometryOperations.clearPreview, geometrySplit.close, setComparisonUnsavedState, terrainAnalysis.resetWorkspace]);
+  }, [dssIntegrationState, drawingTools.clearFocusedElement, drawingTools.clearSelection, elevationProfiles.closePanel, geometryBuffer.clearPreview, geometryOperations.clearPreview, geometrySplit.close, setComparisonUnsavedState, terrainAnalysis.resetWorkspace]);
 
   const performProjectSelection = useCallback(async (
     targetId: string | null,
@@ -3149,9 +3152,12 @@ export default function App() {
               <DrawnElementsList
               elements={drawingTools.elements}
               selectedIds={drawingTools.selectedIds}
+              focusedElementId={drawingTools.focusedElementInfo?.id ?? null}
               previewsAvailable={viewMode === "2d"}
               onFitElements={fitWorkspaceGeometries}
               onEditGeometry={editElementGeometry}
+              onToggleSelection={drawingTools.setElementSelected}
+              onClearSelection={drawingTools.clearSelection}
               activeProjectId={projectCatalog.activeProjectId}
               persistenceFor={(element) => geometryPersistence.viewFor(element, projectCatalog.activeProjectId)}
               onFocus={openAreaDetails}
