@@ -1,4 +1,4 @@
-import { AlertCircle, Check, CheckCircle2, ChevronDown, LoaderCircle, Play, RotateCw, Square } from "lucide-react";
+import { AlertCircle, Check, CheckCircle2, ChevronDown, Ellipsis, LoaderCircle, Play, RotateCw, Square } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { surfaceAnalysisRunLabel, type SurfaceAnalysisProgress, type SurfaceAnalysisTaskPhase } from "@/lib/surface-analysis-coordinator";
@@ -13,7 +13,9 @@ type SurfaceAnalysisActionProps = {
   hasExistingResults?: boolean;
   disabled?: boolean;
   compact?: boolean;
+  saveBeforeAnalyze?: boolean;
   onAnalyze: () => void;
+  onSaveAndAnalyze?: () => void;
   onRecalculate: () => void;
   onRetryFailed: () => void;
   onCancel: () => void;
@@ -54,7 +56,7 @@ function taskMessageLabel(message: string): string {
   }
 }
 
-export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision, state, busy, resultsReady = false, hasExistingResults = false, disabled = false, compact = false, onAnalyze, onRecalculate, onRetryFailed, onCancel }: SurfaceAnalysisActionProps) {
+export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision, state, busy, resultsReady = false, hasExistingResults = false, disabled = false, compact = false, saveBeforeAnalyze = false, onAnalyze, onSaveAndAnalyze, onRecalculate, onRetryFailed, onCancel }: SurfaceAnalysisActionProps) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const active = Boolean(state && (state.phase === "running" || state.phase === "stopping"));
   const currentRun = Boolean(state && state.surfaceId === surfaceId && state.identityKey === identityKey
@@ -64,6 +66,9 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
   const issueTasks = currentState?.tasks.filter((task) => task.phase === "partial" || task.phase === "no-data"
     || task.phase === "unavailable" || task.phase === "error") ?? [];
   const activeTask = currentState?.tasks.find((task) => task.id === currentState.currentTaskId);
+  const completed = Boolean(currentState && (currentState.phase === "completed" || currentState.phase === "completed-with-issues"));
+  const completedCleanly = currentState?.phase === "completed" && issueTasks.length === 0;
+  const completedWithIssues = currentState?.phase === "completed-with-issues" || (completed && issueTasks.length > 0);
 
   useEffect(() => {
     if (active) setDetailsOpen(true);
@@ -80,21 +85,22 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
           size="small"
           className="surface-analysis-action__primary"
           disabled={disabled || busy}
-          onClick={onAnalyze}
-          aria-label={busy ? "Analizando superficie" : "Analizar superficie"}
+          onClick={saveBeforeAnalyze ? (onSaveAndAnalyze ?? onAnalyze) : onAnalyze}
+          aria-label={busy ? "Analizando superficie" : saveBeforeAnalyze ? "Guardar y analizar superficie" : "Analizar superficie"}
         >
           {busy ? <LoaderCircle size={15} className="spinner" aria-hidden="true" /> : <Play size={15} aria-hidden="true" />}
-          {busy ? compact ? "Analizando…" : "Analizando superficie…" : compact ? "Analizar" : "Analizar superficie"}
+          {busy ? compact ? "Analizando…" : "Analizando superficie…" : saveBeforeAnalyze ? "Guardar y analizar" : compact ? "Analizar" : "Analizar superficie"}
         </Button>
         {active && currentRun && (
           <Button variant="ghost" size="small" onClick={onCancel} disabled={state?.phase === "stopping"}>
             <Square size={13} aria-hidden="true" /> Detener secuencia
           </Button>
         )}
-        {((currentRun && !active) || hasExistingResults) && (
+        {((currentRun && !active) || hasExistingResults || saveBeforeAnalyze) && (
           <details className="surface-analysis-action__secondary">
-            <summary>Más opciones</summary>
+            <summary aria-label="Opciones de análisis" title="Opciones de análisis"><Ellipsis size={17} aria-hidden="true" /></summary>
             <div>
+              {saveBeforeAnalyze && <Button variant="ghost" size="small" disabled={busy || disabled} onClick={onAnalyze}><Play size={13} aria-hidden="true" />Analizar sin guardar</Button>}
               {retryable && <Button variant="ghost" size="small" disabled={busy || disabled} onClick={onRetryFailed}><RotateCw size={13} aria-hidden="true" />Reintentar solo fallidos</Button>}
               <Button variant="ghost" size="small" disabled={busy || disabled} onClick={onRecalculate}><RotateCw size={13} aria-hidden="true" />Recalcular análisis</Button>
             </div>
@@ -102,9 +108,17 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
         )}
       </div>
 
-      {resultsReady && !currentState && <p className="surface-analysis-current-results" role="status">
-        <CheckCircle2 size={14} aria-hidden="true" /> Resultados disponibles para esta revisión.
+      {(completedCleanly || (resultsReady && !currentState)) && <p className="surface-analysis-current-results" role="status">
+        <CheckCircle2 size={14} aria-hidden="true" /> Análisis actualizado.
       </p>}
+
+      {completedWithIssues && <div className="analysis-notice analysis-notice--warning surface-analysis-run-issue" role="status">
+        <AlertCircle size={15} aria-hidden="true" />
+        <span>El análisis terminó con incidencias en {issueTasks.length} {issueTasks.length === 1 ? "resultado" : "resultados"}.</span>
+        {retryable && <Button variant="ghost" size="small" disabled={busy || disabled} onClick={onRetryFailed}><RotateCw size={13} aria-hidden="true" />Reintentar fallidos</Button>}
+      </div>}
+
+      {currentState?.phase === "cancelled" && <p className="area-analysis-message" role="status">Análisis cancelado. Los resultados válidos se conservan.</p>}
 
       {busy && !currentRun && (
         <p className="surface-analysis-action__elsewhere" role="status">
@@ -112,7 +126,7 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
         </p>
       )}
 
-      {currentState && (
+      {active && currentState && (
         <div className="surface-analysis-progress" role="status" aria-live="polite">
           <div className="surface-analysis-progress__heading">
             <strong>{surfaceAnalysisRunLabel(currentState.phase, currentState.tasks)}</strong>
@@ -121,17 +135,6 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
           {currentState.totalTasks > 0 && <progress value={currentState.completedTasks} max={currentState.totalTasks} aria-label="Tareas completadas" />}
           {activeTask && currentState.phase !== "stopping" && <p className="surface-analysis-progress__current">{activeTask.label} · {phaseLabel(activeTask.phase)}</p>}
           {currentState.message && <p className="surface-analysis-progress__message">{currentState.message}</p>}
-          {!active && issueTasks.length > 0 && (
-            <ul className="surface-analysis-progress__issues" aria-label="Incidencias del análisis">
-              {issueTasks.map((task) => (
-                <li key={task.id} data-phase={task.phase}>
-                  <span>{task.label}</span>
-                  <strong>{phaseLabel(task.phase)}</strong>
-                  {task.message && <small>{taskMessageLabel(task.message)}</small>}
-                </li>
-              ))}
-            </ul>
-          )}
           <details className="surface-analysis-progress__details" open={detailsOpen} onToggle={(event) => setDetailsOpen(event.currentTarget.open)}>
             <summary><span>{detailsOpen ? "Ocultar tareas" : "Ver tareas"}</span><ChevronDown size={13} aria-hidden="true" /></summary>
             <ul className="surface-analysis-progress__tasks">
@@ -151,6 +154,22 @@ export function SurfaceAnalysisAction({ surfaceId, identityKey, geometryRevision
           </details>
         </div>
       )}
+
+      {currentState && completed && <details className="surface-analysis-run-details">
+        <summary><span>Ver tareas de la última ejecución</span><ChevronDown size={13} aria-hidden="true" /></summary>
+        <ul className="surface-analysis-progress__tasks">
+          {currentState.tasks.map((task) => (
+            <li key={task.id} data-phase={task.phase}>
+              <span className="surface-analysis-progress__task-icon" aria-hidden="true">
+                {task.phase === "saved" ? <Check size={13} /> : task.phase === "error" || task.phase === "unavailable" ? <AlertCircle size={13} /> : null}
+              </span>
+              <span className="surface-analysis-progress__task-name">{task.label}</span>
+              <span className="surface-analysis-progress__task-phase">{phaseLabel(task.phase)}</span>
+              {task.message && <small>{taskMessageLabel(task.message)}</small>}
+            </li>
+          ))}
+        </ul>
+      </details>}
     </section>
   );
 }

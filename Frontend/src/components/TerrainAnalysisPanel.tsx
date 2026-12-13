@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,6 +8,7 @@ import {
   Play,
   RefreshCw,
   History,
+  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { InfoTip } from "@/components/CartographicLayerPanel";
@@ -246,12 +247,19 @@ export function Results({ result, historical = false }: { result: TerrainAnalysi
 
 function PersistentAnalysisHistory({ context }: { context: PersistentAnalysisContext }) {
   const [open, setOpen] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
   const [items, setItems] = useState<PersistentAnalysisSummary[]>([]);
   const [nextOffset, setNextOffset] = useState<number | null>(0);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [detail, setDetail] = useState<PersistentAnalysisDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+
+  useEffect(() => {
+    if (!dialog.current) return;
+    if (open && !dialog.current.open) dialog.current.showModal();
+    else if (!open && dialog.current.open) dialog.current.close();
+  }, [open]);
 
   const loadPage = async () => {
     if (loading || nextOffset === null) return;
@@ -267,9 +275,8 @@ function PersistentAnalysisHistory({ context }: { context: PersistentAnalysisCon
     } finally { setLoading(false); }
   };
   const openHistory = () => {
-    const next = !open;
-    setOpen(next);
-    if (next && items.length === 0 && nextOffset !== null) void loadPage();
+    setOpen(true);
+    if (items.length === 0 && nextOffset !== null && !loading) void loadPage();
   };
   const openDetail = async (item: PersistentAnalysisSummary) => {
     const controller = new AbortController();
@@ -282,29 +289,39 @@ function PersistentAnalysisHistory({ context }: { context: PersistentAnalysisCon
 
   return (
     <section className="persistent-analysis-history">
-      <Button variant="ghost" size="small" onClick={openHistory} aria-expanded={open}>
-        <History size={14} aria-hidden="true" /> {open ? "Ocultar historial" : "Historial"}
+      <Button variant="ghost" size="small" onClick={openHistory}>
+        <History size={14} aria-hidden="true" /> Historial de análisis
       </Button>
-      {open && <div className="persistent-analysis-history__content">
-        {items.map((item) => (
-          <button type="button" className="persistent-analysis-history__item" key={item.id} onClick={() => void openDetail(item)}>
-            <span><strong>{new Intl.DateTimeFormat("es-ES", { dateStyle: "medium", timeStyle: "short" }).format(new Date(item.calculated_at))}</strong><small>Revisión {item.geometry_revision}{item.is_current ? (item.is_latest_current_for_type ? " · actual" : " · alternativa de revisión actual") : " · anterior"}{!item.compatible_with_current_analysis ? " · versión analítica anterior" : ""}</small></span>
-            <small>{item.source} · {item.resolution_m} m · {item.data_status === "no_valid_data" ? "Sin datos válidos" : item.data_status === "partial_data" ? "Cobertura parcial" : "Datos disponibles"}</small>
-            <small title={item.id}>ID {item.id.slice(0, 8)}… · {item.analysis_algorithm_version}</small>
-          </button>
-        ))}
-        {loading && <p className="area-analysis-message">Cargando historial…</p>}
-        {error && <p className="area-analysis-message area-analysis-message--error" role="alert">{error}</p>}
-        {!loading && items.length === 0 && !error && <p className="area-analysis-message">No hay análisis guardados.</p>}
-        {nextOffset !== null && items.length > 0 && <Button variant="outline" size="small" onClick={() => void loadPage()} disabled={loading}>Cargar más</Button>}
-        {detailLoading && <p className="area-analysis-message">Recuperando resultado…</p>}
-        {detail && <div className="persistent-analysis-history__detail"><Results result={adaptPersistentAnalysis(detail)} historical /></div>}
-      </div>}
+      <dialog ref={dialog} className="analysis-detail-dialog" aria-labelledby="terrain-analysis-history-title" onClose={() => setOpen(false)}>
+        <div className="analysis-detail-dialog__shell">
+          <header className="analysis-detail-dialog__header">
+            <div><span className="project-manager-eyebrow">ÁREA · TERRENO</span><h2 id="terrain-analysis-history-title">Historial de análisis</h2></div>
+            <Button variant="ghost" size="small" aria-label="Cerrar historial" onClick={() => setOpen(false)}><X size={16} aria-hidden="true" /></Button>
+          </header>
+          <div className="analysis-detail-dialog__content persistent-analysis-history__content">
+            {items.map((item) => (
+              <article className="persistent-analysis-history__record" key={item.id}>
+                <button type="button" className="persistent-analysis-history__item" onClick={() => void openDetail(item)}>
+                  <span><strong>{new Intl.DateTimeFormat("es-ES", { dateStyle: "medium", timeStyle: "short" }).format(new Date(item.calculated_at))}</strong><small>Revisión {item.geometry_revision}{item.is_current ? (item.is_latest_current_for_type ? " · actual" : " · anterior de la revisión actual") : " · histórica"}{!item.compatible_with_current_analysis ? " · modelo analítico anterior" : ""}</small></span>
+                  <small>{item.source} · {item.resolution_m} m · {item.data_status === "no_valid_data" ? "Sin datos válidos" : item.data_status === "partial_data" ? "Cobertura parcial" : "Datos disponibles"}</small>
+                </button>
+                <details className="persistent-analysis-history__technical"><summary>Datos técnicos</summary><small>Identificador: {item.id} · Algoritmo: {item.analysis_algorithm_version}</small></details>
+              </article>
+            ))}
+            {loading && <p className="area-analysis-message" role="status">Cargando historial…</p>}
+            {error && <p className="area-analysis-message area-analysis-message--error" role="alert">{error}</p>}
+            {!loading && items.length === 0 && !error && <p className="area-analysis-message">No hay análisis guardados.</p>}
+            {nextOffset !== null && items.length > 0 && <Button variant="outline" size="small" onClick={() => void loadPage()} disabled={loading}>Cargar más</Button>}
+            {detailLoading && <p className="area-analysis-message" role="status">Recuperando resultado…</p>}
+            {detail && <div className="persistent-analysis-history__detail"><Results result={adaptPersistentAnalysis(detail)} historical /></div>}
+          </div>
+        </div>
+      </dialog>
     </section>
   );
 }
 
-export function TerrainAnalysisPanel({ analysis, batchBusy = false, coordinatorBusy = false, onAnalyze, onResume, persistenceContext, persistenceHint, hydration, onRetryHydration, onRetryPersistence }: TerrainAnalysisPanelProps) {
+export function TerrainAnalysisPanel({ analysis, batchBusy = false, coordinatorBusy = false, onAnalyze, onResume, persistenceContext, hydration, onRetryHydration, onRetryPersistence }: TerrainAnalysisPanelProps) {
   const busy = analysis?.state === "submitting" || analysis?.state === "running";
   const needsGeometryRecalculation = analysis?.persistence?.errorCode === PERSISTED_TERRAIN_GEOMETRY_MISMATCH;
   const hasIncompatiblePersistentResult = analysis?.state === "completed"
@@ -325,7 +342,6 @@ export function TerrainAnalysisPanel({ analysis, batchBusy = false, coordinatorB
       {hydration?.state === "loading" && <div className="area-analysis-status" role="status"><LoaderCircle size={15} className="spinner" aria-hidden="true" /><span>Recuperando el análisis guardado…</span></div>}
       {hydration?.state === "error" && <div className="analysis-notice analysis-notice--warning" role="status"><AlertCircle size={15} aria-hidden="true" /><span>{hydration.message ?? "No se pudo recuperar el análisis guardado."}</span>{onRetryHydration && <Button variant="ghost" size="small" onClick={onRetryHydration}>Reintentar</Button>}</div>}
       {hydration?.state === "none" && !analysis && <p className="area-analysis-hint">No hay análisis guardado para esta revisión.</p>}
-      {persistenceHint && <p className="area-analysis-hint">{persistenceHint}</p>}
 
       {canAnalyze && (
         <details className="analysis-secondary-actions">
@@ -349,11 +365,9 @@ export function TerrainAnalysisPanel({ analysis, batchBusy = false, coordinatorB
       )}
 
       {(analysis?.state === "idle" || analysis?.state === "invalidated") && analysis.message && <p className="area-analysis-message">{analysis.message}</p>}
-      {analysis?.mode === "temporary" && analysis.state === "completed" && <p className="analysis-persistence-badge">Análisis temporal · no guardado</p>}
-      {analysis?.mode === "persistent" && analysis.persistence?.state === "pending" && <p className="analysis-persistence-badge">Análisis de geometría guardada</p>}
+      {analysis?.mode === "temporary" && analysis.state === "completed" && <p className="analysis-persistence-badge">Resultado temporal · no guardado</p>}
+      {analysis?.mode === "persistent" && analysis.persistence?.state === "pending" && <p className="analysis-persistence-badge">Resultado pendiente de guardar</p>}
       {analysis?.persistence?.state === "saving" && <p className="analysis-persistence-badge" role="status"><LoaderCircle size={13} className="spinner" aria-hidden="true" /> Guardando resultado…</p>}
-      {analysis?.persistence?.state === "saved" && <p className="analysis-persistence-badge">Resultado guardado</p>}
-      {analysis?.persistence?.state === "recovered" && <p className="analysis-persistence-badge">Resultado recuperado</p>}
       {analysis?.persistence?.state === "error" && <div className="analysis-notice analysis-notice--warning" role="alert">
         <AlertCircle size={15} aria-hidden="true" />
         <span>{needsGeometryRecalculation

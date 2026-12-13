@@ -6,6 +6,7 @@ import type { ElevationProfileState } from "@/hooks/useElevationProfiles";
 import { TerrainAnalysisPanel } from "@/components/TerrainAnalysisPanel";
 import { SolarAnalysisPanel } from "@/components/SolarAnalysisPanel";
 import { SurfaceAnalysisAction } from "@/components/SurfaceAnalysisAction";
+import { InfoTooltip } from "@/components/InfoTooltip";
 import { SolarProductComparison, SurfaceAnalysisSummary } from "@/components/SurfaceAnalysisSummary";
 import type { useSolarAnalysis } from "@/hooks/useSolarAnalysis";
 import type { useSolarProducts } from "@/hooks/useSolarProducts";
@@ -48,6 +49,8 @@ type GeometryDetailsProps = {
   onBackToList: () => void;
   onAnalyzeArea: () => void;
   onAnalyzeSurface: () => void;
+  onSaveAndAnalyzeSurface?: () => void;
+  saveBeforeAnalyze?: boolean;
   onRecalculateSurface: () => void;
   onRetryFailedSurfaceAnalysis: () => void;
   onCancelSurfaceAnalysis: () => void;
@@ -62,7 +65,7 @@ type GeometryDetailsProps = {
   persistenceActions?: ReactNode;
 };
 
-export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, solarCatalog, solarIdentity, solarGeometryChangesPending = false, solarGeometry, solarAnalysis, solarPersistence, solarPersistenceEligible, solarPersistenceReason, isSolarIdentityCurrent, solarEditable = true, batchBusy = false, surfaceAnalysisState = null, surfaceAnalysisBusy = false, elevationProfile, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onAnalyzeSurface, onRecalculateSurface, onRetryFailedSurfaceAnalysis, onCancelSurfaceAnalysis, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onDeleteElement, onGenerateProfile, onCancelProfile, persistenceActions }: GeometryDetailsProps) {
+export function GeometryDetails({ element, analysis, analysisHydration, analysisPersistenceContext, analysisPersistenceHint, solarCatalog, solarIdentity, solarGeometryChangesPending = false, solarGeometry, solarAnalysis, solarPersistence, solarPersistenceEligible, solarPersistenceReason, isSolarIdentityCurrent, solarEditable = true, batchBusy = false, surfaceAnalysisState = null, surfaceAnalysisBusy = false, elevationProfile, previewActionsAvailable = true, onBackToList, onAnalyzeArea, onAnalyzeSurface, onSaveAndAnalyzeSurface, saveBeforeAnalyze = false, onRecalculateSurface, onRetryFailedSurfaceAnalysis, onCancelSurfaceAnalysis, onResumeAnalysis, onRetryAnalysisHydration, onRetryAnalysisPersistence, onViewTerrainModel, onRename, onDeleteElement, onGenerateProfile, onCancelProfile, persistenceActions }: GeometryDetailsProps) {
   const [name, setName] = useState(element?.name ?? "");
   const [activeTab, setActiveTab] = useState<SurfaceTab>("summary");
   const [focusSolarProductId, setFocusSolarProductId] = useState<string | null>(null);
@@ -119,6 +122,18 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
       return !solarPersistenceEligible && solarAnalysis.stateFor(solarIdentity, product.id).status === "completed";
     }));
   const allCurrentResultsAvailable = Boolean(currentAnalysis && allCurrentSolarResultsAvailable);
+  const analysisStatusSummary = [
+    analysisPersistenceContext
+      ? analysisPersistenceHint ?? `Geometría guardada en la revisión ${analysisPersistenceContext.geometryRevision}.`
+      : "Geometría sin guardar o temporal.",
+    currentAnalysis ? "El análisis topográfico de esta revisión está disponible."
+      : visibleAnalysis?.persistence?.state === "error" || visibleAnalysis?.persistence?.state === "uncertain"
+        ? "El resultado topográfico está calculado, pero su guardado requiere atención."
+        : "No hay un análisis topográfico vigente.",
+    solarCatalog.status === "available"
+      ? `${currentSolarSnapshots.length} de ${solarProducts.length} productos solares vigentes están guardados.`
+      : "La disponibilidad de los productos solares todavía se está comprobando.",
+  ].join(" ");
   const modelUnavailable = visibleAnalysis?.persistence?.modelAvailability
     ? visibleAnalysis.persistence.modelAvailability === "incompatible" || visibleAnalysis.persistence.modelAvailability === "no_valid_data"
     : visibleAnalysis?.mode === "persistent" && visibleAnalysis.persistence?.state !== "saved" && visibleAnalysis.persistence?.state !== "recovered";
@@ -175,6 +190,7 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
             </Button>
             {nameInput}
             {persistenceActions}
+            <InfoTooltip label="Estado de guardado y análisis">{analysisStatusSummary}</InfoTooltip>
             <details className="surface-detail-menu">
               <summary aria-label={`Más opciones para ${element.name}`} title="Más opciones"><Ellipsis size={17} aria-hidden="true" /></summary>
               <div className="drawn-element-menu-actions">
@@ -207,7 +223,9 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
               resultsReady={allCurrentResultsAvailable}
               hasExistingResults={Boolean(currentAnalysis || hasCurrentSolarResult)}
               disabled={!solarEditable || !solarIdentity}
+              saveBeforeAnalyze={saveBeforeAnalyze}
               onAnalyze={onAnalyzeSurface}
+              onSaveAndAnalyze={onSaveAndAnalyzeSurface}
               onRecalculate={onRecalculateSurface}
               onRetryFailed={onRetryFailedSurfaceAnalysis}
               onCancel={onCancelSurfaceAnalysis}

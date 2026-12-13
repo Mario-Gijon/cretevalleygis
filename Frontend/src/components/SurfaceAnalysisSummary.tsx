@@ -43,7 +43,7 @@ function currentProduct(catalog: SolarCatalog, source: SolarSource, plane: Solar
     : undefined;
 }
 
-function cellFor({ catalog, identity, analysis, persistence, persistenceEligible = false, geometryChangesPending = false }: SolarProductComparisonProps, source: SolarSource, plane: SolarPlane): SolarCell {
+function cellFor({ catalog, identity, analysis, persistence, geometryChangesPending = false }: SolarProductComparisonProps, source: SolarSource, plane: SolarPlane): SolarCell {
   const savedRevision = identity?.persistentIdentity?.geometryRevision ?? identity?.geometryRevision;
   const product = currentProduct(catalog, source, plane);
   const saved = identity && !geometryChangesPending
@@ -57,17 +57,16 @@ function cellFor({ catalog, identity, analysis, persistence, persistenceEligible
   const saveState = identity && productId ? persistence.controller.stateFor(identity, productId).save : null;
 
   if (state.status === "completed") {
-    const snapshotMatches = Boolean(state.executionFingerprint && saved?.execution_fingerprint === state.executionFingerprint);
     const isPartial = state.result.status === "partial_data";
-    const dataLabel = isPartial ? "Cobertura parcial" : state.result.status === "no_data" ? "Sin datos" : "Disponible";
     const saveFailed = saveState?.status === "error" || saveState?.status === "uncertain" || saveState?.status === "conflict";
-    const missingFingerprint = persistenceEligible && !state.executionFingerprint;
-    const persistenceLabel = saveFailed ? "Error al guardar" : missingFingerprint ? "Huella no válida" : snapshotMatches ? "Guardado" : "Temporal";
+    const status = saveFailed ? "No se pudo guardar"
+      : isPartial ? "Cobertura parcial"
+        : state.result.status === "no_data" ? "Sin datos" : "";
     return {
       productId,
       result: state.result,
-      status: `${dataLabel} · ${persistenceLabel}`,
-      isError: saveFailed || missingFingerprint,
+      status,
+      isError: saveFailed,
       isPartial,
     };
   }
@@ -83,7 +82,7 @@ function cellFor({ catalog, identity, analysis, persistence, persistenceEligible
   }
 
   if (state.status === "calculating") {
-    return { productId, result: saved?.result, status: saved ? "Calculando · guardado previo" : "Calculando" };
+    return { productId, result: saved?.result, status: "Calculando" };
   }
 
   if (saved) {
@@ -92,7 +91,7 @@ function cellFor({ catalog, identity, analysis, persistence, persistenceEligible
     return {
       productId,
       result: saved.result,
-      status: `${dataLabel} · Guardado`,
+      status: dataLabel === "Disponible" ? "" : dataLabel,
       isPartial: saved.result.status === "partial_data",
     };
   }
@@ -124,12 +123,12 @@ function SolarValue({ cell, productLabel, onSelect }: { cell: SolarCell; product
     <button
       type="button"
       className={`surface-solar-comparison__cell${cell.isError ? " is-error" : ""}${cell.isPartial ? " is-partial" : ""}`}
-      aria-label={`${productLabel}: ${value}; ${cell.status}. Abrir detalle.`}
+      aria-label={`${productLabel}: ${value}; ${cell.status || "resultado disponible"}. Abrir detalle.`}
       disabled={!cell.productId}
       onClick={onSelect}
     >
       <strong>{value}</strong>
-      <span>{cell.status}</span>
+      {cell.status && <span>{cell.status}</span>}
       {cell.productId && <ChevronRight size={12} aria-hidden="true" />}
     </button>
   );
@@ -185,13 +184,10 @@ export function SurfaceAnalysisSummary({ terrain, terrainHydration, onOpenTerrai
   const noTerrainData = terrainVariables.length > 0 && terrainVariables.every((variable) => variable.status === "no_data");
   const partialTerrainData = terrainVariables.some((variable) => variable.status === "no_data"
     || variable.quality.valid_coverage_percent < 100);
-  const persistenceLabel = terrain?.persistence?.state === "saved" ? "Guardado"
-    : terrain?.persistence?.state === "recovered" ? "Recuperado"
-      : terrain?.persistence?.state === "saving" ? "Guardando"
-        : terrain?.persistence?.state === "pending" ? "Pendiente de guardar"
-          : terrain?.persistence?.state === "error" ? "Error de guardado"
-            : terrain?.persistence?.state === "uncertain" ? "Guardado sin confirmar"
-              : terrain?.mode === "temporary" ? "Temporal" : null;
+  const persistenceLabel = terrain?.persistence?.state === "saving" ? "Guardando"
+    : terrain?.persistence?.state === "pending" ? "Pendiente de guardar"
+      : terrain?.persistence?.state === "error" ? "Error de guardado"
+        : terrain?.persistence?.state === "uncertain" ? "Guardado sin confirmar" : null;
   const terrainPersistenceError = terrain?.persistence?.state === "error" || terrain?.persistence?.state === "uncertain"
     ? terrain.persistence.errorMessage ?? terrain.message : null;
   const elevationMean = result?.result.elevation.statistics?.mean;

@@ -2247,6 +2247,74 @@ button {
   border-radius: 9px;
 }
 
+.analysis-detail-dialog {
+  width: min(760px, calc(100vw - 28px));
+  max-width: none;
+  max-height: min(86dvh, 780px);
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 70px rgb(4 18 29 / 30%);
+}
+
+.analysis-detail-dialog::backdrop { background: rgb(4 18 29 / 52%); backdrop-filter: blur(2px); }
+.analysis-detail-dialog__shell { display: flex; max-height: min(86dvh, 780px); flex-direction: column; }
+.analysis-detail-dialog__header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.analysis-detail-dialog__header h2 { margin: 3px 0 0; font-size: 16px; font-weight: 680; }
+.analysis-detail-dialog__content { min-height: 0; padding: 12px 16px 16px; overflow: auto; }
+.analysis-detail-dialog__content > h3 { margin: 2px 0 8px; font-size: 12px; }
+.analysis-detail-dialog__advanced { margin-top: 10px; }
+.analysis-details-trigger,
+.analysis-history-trigger { align-self: start; min-height: 28px; padding-inline: 5px; color: var(--muted); font-size: 10px; }
+.analysis-detail-dialog .solar-analysis-history__list { max-height: none; overflow: visible; }
+.analysis-detail-dialog .persistent-analysis-history__detail { max-height: none; overflow: visible; }
+.persistent-analysis-history__record { display: grid; gap: 2px; }
+.persistent-analysis-history__technical { padding: 0 6px 5px; color: var(--muted); font-size: 9px; }
+.persistent-analysis-history__technical > summary { cursor: pointer; }
+.persistent-analysis-history__technical small { display: block; padding-top: 4px; overflow-wrap: anywhere; }
+.solar-analysis-history__technical { padding: 0 6px 5px; color: var(--muted); font-size: 9px; }
+.solar-analysis-history__technical > summary { cursor: pointer; }
+.solar-analysis-history__technical > span { display: block; padding-top: 4px; overflow-wrap: anywhere; }
+
+.surface-analysis-action__secondary > summary {
+  display: grid;
+  width: 32px;
+  min-height: 32px;
+  place-items: center;
+  padding: 0;
+  border-radius: 7px;
+  list-style: none;
+}
+.surface-analysis-action__secondary > summary::-webkit-details-marker,
+.surface-analysis-action__secondary > summary::marker { display: none; content: ""; }
+.surface-analysis-action__secondary > summary:hover,
+.surface-analysis-action__secondary > summary:focus-visible { background: var(--surface-soft); color: var(--text); }
+.surface-analysis-run-details { min-width: 0; border-top: 1px solid var(--border); }
+.surface-analysis-run-details > summary { display: flex; min-height: 30px; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 10px; cursor: pointer; list-style: none; }
+.surface-analysis-run-details > summary::-webkit-details-marker,
+.surface-analysis-run-details > summary::marker { display: none; content: ""; }
+.surface-analysis-run-issue { align-items: center; }
+.surface-analysis-run-issue .ui-button { margin-left: auto; }
+
+@media (max-width: 600px) {
+  .analysis-detail-dialog { width: calc(100vw - 18px); max-height: calc(100dvh - 24px); border-radius: 12px; }
+  .analysis-detail-dialog__shell { max-height: calc(100dvh - 24px); }
+  .analysis-detail-dialog__header { padding: 11px 12px; }
+  .analysis-detail-dialog__content { padding: 10px 12px 12px; }
+}
+
 .area-analysis-status {
   display: flex;
   align-items: flex-start;
@@ -8012,7 +8080,7 @@ dialog.geometry-operations-dialog.is-spatial-review {
   padding-inline: 8px;
   font-size: 10px;
 }
-.surface-analysis-action--compact .surface-analysis-action__secondary { order: 2; flex: 1 0 100%; text-align: right; }
+.surface-analysis-action--compact .surface-analysis-action__secondary { order: 2; flex: 0 0 auto; margin-left: 0; text-align: center; }
 .surface-analysis-action--compact .surface-analysis-action__elsewhere,
 .surface-analysis-action--compact .surface-analysis-current-results,
 .surface-analysis-action--compact .surface-analysis-progress { order: 3; flex: 1 0 100%; }

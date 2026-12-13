@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertCircle, Check, ChevronDown, CircleHelp, Clock3, LoaderCircle, Play, RefreshCw, Save, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AlertCircle, ChevronDown, CircleHelp, Clock3, LoaderCircle, Play, RefreshCw, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { InfoTooltip } from "@/components/InfoTooltip";
 import type { useSolarAnalysis } from "@/hooks/useSolarAnalysis";
@@ -9,7 +9,6 @@ import { validateGeoJSONGeometry } from "@/lib/projects-api";
 import {
   isSolarProductAnalyticallyAvailable,
   type SolarAnalysisIdentity,
-  type SolarAnalysisState,
   type SolarZonalStatistics,
 } from "@/lib/solar-zonal-analysis";
 import type { SolarCatalogState, SolarProduct } from "@/lib/solar-products";
@@ -78,7 +77,7 @@ function SolarCoverage({ result }: { result: SolarZonalStatistics }) {
         <span className="solar-analysis-coverage__label">
           <span>Cobertura efectiva · {validCellCount.toLocaleString("es-ES")} {validCellLabel}</span>
           {validCellCount === 1 && <InfoTooltip label="Información sobre la representatividad de una celda solar">
-            Toda el área está representada por una única celda de datos solares. El resultado permite estimar la irradiación media, pero no distinguir pequeñas variaciones dentro del terreno.
+            La superficie con datos válidos está representada por una única celda solar. El resultado permite estimar la irradiación media de esa superficie, pero no distinguir pequeñas variaciones dentro del terreno.
           </InfoTooltip>}
         </span>
         <strong>{formatPercent(percentage)}</strong>
@@ -100,6 +99,14 @@ function SolarResults({ result }: { result: SolarZonalStatistics }) {
   const unit = "kWh/m²/año";
   const representative = result.representativeness.state;
   const cellDimensions = result.representativeness.approximate_cell_dimensions_at_intersection_centroid_m;
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const detailsDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = detailsDialog.current;
+    if (!dialog) return;
+    if (detailsOpen && !dialog.open) dialog.showModal();
+    else if (!detailsOpen && dialog.open) dialog.close();
+  }, [detailsOpen]);
   return (
     <div className="analysis-result solar-analysis-result">
       {result.status === "partial_data" && (
@@ -139,48 +146,54 @@ function SolarResults({ result }: { result: SolarZonalStatistics }) {
       )}
       <SolarCoverage result={result} />
 
-      <details className="analysis-results-section">
-        <summary><span>Procedencia y método</span><ChevronDown size={14} aria-hidden="true" /></summary>
-        <dl className="analysis-data-list solar-analysis-data-list">
-          <div><dt>Proveedor</dt><dd>{result.product.provider} · PVGIS {result.product.provider_version}</dd></div>
-          <div><dt>Edición</dt><dd>{result.product.dataset_release}</dd></div>
-          <div><dt>Producto</dt><dd>{result.product.source} · {result.product.variable} · {result.product.plane}</dd></div>
-          <div><dt>Periodo</dt><dd>{result.product.period}</dd></div>
-          <div><dt>Unidad original</dt><dd>{result.product.unit}</dd></div>
-          <div><dt>Cuadrícula publicada</dt><dd>{result.representativeness.native_grid_resolution_degrees}°</dd></div>
-          <div><dt>Dimensión aproximada de celda</dt><dd>{cellDimensions
-            ? numberFormat.format(cellDimensions.east_west_m) + " × " + numberFormat.format(cellDimensions.north_south_m) + " m"
-            : "No disponible"}</dd></div>
-          <div><dt>Ponderación</dt><dd>{result.method.weighting}</dd></div>
-          <div><dt>Método de áreas</dt><dd>{result.method.area}. Puede diferir de la superficie mostrada en la ficha.</dd></div>
-          <div><dt>Lectura raster</dt><dd>{result.method.raster_read}</dd></div>
-          <div><dt>Reconciliación de áreas</dt><dd>{result.method.area_reconciliation_tolerance.formula}</dd></div>
-          <div><dt>Versión del algoritmo</dt><dd>{result.algorithm_version}</dd></div>
-          <div><dt>Celdas válidas</dt><dd>{result.quality.valid_cell_count.toLocaleString("es-ES")}</dd></div>
-          <div><dt>Candidatas examinadas</dt><dd>{result.quality.candidate_cell_count.toLocaleString("es-ES")}</dd></div>
-          <div><dt>Varianza ponderada poblacional</dt><dd>{formatNumber(result.statistics.population_weighted_variance)} {result.product.unit}²</dd></div>
-          <div><dt>Archivo de origen</dt><dd>{result.source_file_identity.filename} · SHA-256 {result.source_file_identity.sha256}</dd></div>
-          <div><dt>Identidad del manifiesto</dt><dd>SHA-256 {result.source_file_identity.catalog_manifest_sha256}</dd></div>
-          <div><dt>Verificación</dt><dd>{result.source_file_identity.verification}</dd></div>
-          <div><dt>Licencia</dt><dd>{result.product.license}</dd></div>
-          <div><dt>Atribución</dt><dd>{result.product.attribution}</dd></div>
-          <div><dt>Procedencia</dt><dd><a href={result.product.provenance_url} target="_blank" rel="noreferrer">Fuente oficial</a></dd></div>
-          {result.product.assumptions.length > 0 && <div className="analysis-warnings"><dt>Supuestos</dt>{result.product.assumptions.map((item) => <dd key={item}>{item}</dd>)}</div>}
-          {result.warnings.length > 0 && <div className="analysis-warnings"><dt>Advertencias</dt>{result.warnings.map((item) => <dd key={item}>{item}</dd>)}</div>}
-        </dl>
-      </details>
+      <Button variant="ghost" size="small" className="analysis-details-trigger" onClick={() => setDetailsOpen(true)}>
+        <CircleHelp size={14} aria-hidden="true" /> Información del análisis
+      </Button>
+      <dialog ref={detailsDialog} className="analysis-detail-dialog" aria-labelledby="solar-analysis-details-title" onClose={() => setDetailsOpen(false)}>
+        <div className="analysis-detail-dialog__shell">
+          <header className="analysis-detail-dialog__header">
+            <div><span className="project-manager-eyebrow">PVGIS</span><h2 id="solar-analysis-details-title">Información del análisis solar</h2></div>
+            <Button variant="ghost" size="small" aria-label="Cerrar información del análisis" onClick={() => setDetailsOpen(false)}><X size={16} aria-hidden="true" /></Button>
+          </header>
+          <div className="analysis-detail-dialog__content">
+            <h3>Fuente y resultado</h3>
+            <dl className="analysis-data-list solar-analysis-data-list">
+              <div><dt>Proveedor</dt><dd>{result.product.provider} · PVGIS</dd></div>
+              <div><dt>Producto</dt><dd>{result.product.source} · Irradiación solar global · {result.product.plane === "horizontal" ? "horizontal" : "inclinación óptima"}</dd></div>
+              <div><dt>Periodo</dt><dd>{result.product.period}</dd></div>
+              <div><dt>Unidad de origen</dt><dd>{result.product.unit}</dd></div>
+              <div><dt>Resolución publicada</dt><dd>{result.representativeness.native_grid_resolution_degrees}°{cellDimensions ? ` · celda de unos ${numberFormat.format(cellDimensions.east_west_m)} × ${numberFormat.format(cellDimensions.north_south_m)} m` : ""}</dd></div>
+              <div><dt>Método</dt><dd>La irradiación media y su variación se ponderan según la superficie que representa cada celda válida.</dd></div>
+              <div><dt>Licencia</dt><dd>{result.product.license}</dd></div>
+              <div><dt>Créditos</dt><dd>{result.product.attribution}</dd></div>
+              <div><dt>Fuente oficial</dt><dd><a href={result.product.provenance_url} target="_blank" rel="noreferrer">Consultar procedencia</a></dd></div>
+            </dl>
+            <details className="analysis-results-section analysis-detail-dialog__advanced">
+              <summary><span>Datos técnicos y verificación</span><ChevronDown size={14} aria-hidden="true" /></summary>
+              <dl className="analysis-data-list solar-analysis-data-list">
+                <div><dt>Versión PVGIS</dt><dd>{result.product.provider_version}</dd></div>
+                <div><dt>Edición del conjunto</dt><dd>{result.product.dataset_release}</dd></div>
+                <div><dt>Definición del producto</dt><dd>{result.product.variable} · {result.product.plane}</dd></div>
+                <div><dt>Ponderación</dt><dd>{result.method.weighting}</dd></div>
+                <div><dt>Método de áreas</dt><dd>{result.method.area}</dd></div>
+                <div><dt>Lectura ráster</dt><dd>{result.method.raster_read}</dd></div>
+                <div><dt>Reconciliación de áreas</dt><dd>{result.method.area_reconciliation_tolerance.formula}</dd></div>
+                <div><dt>Versión del algoritmo</dt><dd>{result.algorithm_version}</dd></div>
+                <div><dt>Celdas válidas</dt><dd>{result.quality.valid_cell_count.toLocaleString("es-ES")}</dd></div>
+                <div><dt>Celdas candidatas</dt><dd>{result.quality.candidate_cell_count.toLocaleString("es-ES")}</dd></div>
+                <div><dt>Varianza ponderada poblacional</dt><dd>{formatNumber(result.statistics.population_weighted_variance)} {result.product.unit}²</dd></div>
+                <div><dt>Archivo de origen</dt><dd>{result.source_file_identity.filename} · SHA-256 {result.source_file_identity.sha256}</dd></div>
+                <div><dt>Manifiesto</dt><dd>SHA-256 {result.source_file_identity.catalog_manifest_sha256}</dd></div>
+                <div><dt>Verificación</dt><dd>{result.source_file_identity.verification}</dd></div>
+                {result.product.assumptions.length > 0 && <div className="analysis-warnings"><dt>Supuestos</dt>{result.product.assumptions.map((item) => <dd key={item}>{item}</dd>)}</div>}
+                {result.warnings.length > 0 && <div className="analysis-warnings"><dt>Advertencias</dt>{result.warnings.map((item) => <dd key={item}>{item}</dd>)}</div>}
+              </dl>
+            </details>
+          </div>
+        </div>
+      </dialog>
     </div>
   );
-}
-
-function resultTitle(state: SolarAnalysisState): string {
-  switch (state.status) {
-    case "idle": return "";
-    case "calculating": return "Calculando…";
-    case "completed": return state.result.status === "no_data" ? "Sin datos" : state.result.status === "partial_data" ? "Cobertura parcial" : "Resultado disponible";
-    case "error": return "No se pudo completar";
-    case "cancelled": return "Espera cancelada";
-  }
 }
 
 export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, persistence, persistenceEligible, persistenceReason, isIdentityCurrent, editable, coordinatorBusy = false, focusProductId, geometryChangesPending = false }: SolarAnalysisPanelProps) {
@@ -191,10 +204,17 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
   const initialProductId = availableProducts[0]?.id ?? irradiationProducts[0]?.id ?? "";
   const [selectedProductId, setSelectedProductId] = useState(initialProductId);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const historyDialog = useRef<HTMLDialogElement>(null);
   const [historyScope, setHistoryScope] = useState<"all" | "current">("all");
   const [historyProductFilter, setHistoryProductFilter] = useState("");
   const [historyRevisionFilter, setHistoryRevisionFilter] = useState("");
   const persistenceVersion = persistence.controller.getSnapshot();
+  useEffect(() => {
+    const dialog = historyDialog.current;
+    if (!dialog) return;
+    if (historyOpen && !dialog.open) dialog.showModal();
+    else if (!historyOpen && dialog.open) dialog.close();
+  }, [historyOpen]);
   useEffect(() => {
     if (!focusProductId) return;
     setSelectedProductId(focusProductId);
@@ -266,10 +286,29 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
     if (historyOpen && persistenceState?.save.status !== "saving") loadHistory(0);
   }, [historyOpen, historyScope, historyProductFilter, historyRevisionFilter, identity?.key, persistenceState?.save.analysisId, persistenceState?.save.status]);
 
-  const analyze = () => {
+  const analyze = async () => {
     if (!identity || !geometryValid || !geometry || !product || !productAvailable) return;
     persistence.controller.clearConflictForRecalculation(identity, product.id);
-    analysis.analyze(identity, geometry, product, state.status === "completed" || Boolean(state.status === "error" && state.previousResult));
+    const force = state.status === "completed" || Boolean(state.status === "error" && state.previousResult);
+    const started = analysis.analyze(identity, geometry, product, force);
+    const active = analysis.getActiveRequest();
+    if (!started && (!active || active.identityKey !== identity.key || active.productId !== product.id)) return;
+    const completed = await analysis.waitForCompletion(identity, product.id);
+    if (completed.status !== "completed" || !editable || !persistenceEligible || !identity.persistentIdentity
+      || !completed.executionFingerprint || !/^[a-f\d]{64}$/.test(completed.executionFingerprint)
+      || completed.result.product.id !== product.id || !isIdentityCurrent(identity, true)) return;
+    if (persistence.controller.hasActiveSave()) {
+      await persistence.controller.waitForSave(identity, product.id);
+      if (!isIdentityCurrent(identity, true) || persistence.controller.hasActiveSave()) return;
+    }
+    const saved = persistence.controller.currentProductsFor(identity).find((item) => item.product_id === product.id
+      && item.execution_fingerprint === completed.executionFingerprint
+      && item.geometry_revision === identity.persistentIdentity?.geometryRevision
+      && item.current_geometry_revision === identity.persistentIdentity?.geometryRevision
+      && item.is_current_revision);
+    if (saved) return;
+    await persistence.controller.save(identity, product.id, completed.result, completed.executionFingerprint,
+      () => isIdentityCurrent(identity, true));
   };
 
   const save = () => {
@@ -282,37 +321,43 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
 
   const historyState = persistenceState?.history ?? { status: "idle" as const };
   const historyPage = historyState.page;
+  const historyPlaneLabel = (plane: string) => plane === "horizontal" ? "horizontal" : "inclinación óptima";
   const knownProducts = new Map<string, string>();
   irradiationProducts.forEach((item) => knownProducts.set(item.id, item.source + " · " + planeLabel(item)));
-  storedProducts.forEach((item) => knownProducts.set(item.product_id, item.source + " · " + item.plane + " · guardado"));
+  storedProducts.forEach((item) => knownProducts.set(item.product_id, item.source + " · " + historyPlaneLabel(item.plane)));
   historyPage?.items.forEach((item) => {
-    if (!knownProducts.has(item.product_id)) knownProducts.set(item.product_id, item.source + " · " + item.plane + " · historial");
+    if (!knownProducts.has(item.product_id)) knownProducts.set(item.product_id, item.source + " · " + historyPlaneLabel(item.plane));
   });
   if (historical && historical.product_id === selectedProductId) {
-    knownProducts.set(historical.product_id, historical.source + " · " + historical.plane + " · historial");
+    knownProducts.set(historical.product_id, historical.source + " · " + historyPlaneLabel(historical.plane));
   }
-  if (selectedProductId && !knownProducts.has(selectedProductId)) knownProducts.set(selectedProductId, selectedProductId + " · guardado histórico");
+  if (selectedProductId && !knownProducts.has(selectedProductId)) knownProducts.set(selectedProductId, "Producto histórico");
 
   const historyRevisionLabel = (item: SolarAnalysisSummary) => item.is_current_revision
     ? item.is_latest_for_revision_and_product ? `Revisión actual ${item.geometry_revision} · último` : `Revisión actual ${item.geometry_revision} · anterior del producto`
     : `Revisión ${item.geometry_revision} · actual ${item.current_geometry_revision}`;
+  const historyDataLabel = (status: string) => status === "partial_data" ? "Cobertura parcial"
+    : status === "no_data" ? "Sin datos" : status === "no_valid_data" ? "Sin datos válidos" : "Disponible";
   const sourceAvailabilityLabel = (availability: string) => {
     if (availability === "installed_verified") return "La fuente está disponible; el resultado conserva la versión utilizada al calcularse.";
     if (availability === "not_installed" || availability === "no_longer_in_catalog") return "La fuente ya no está disponible en el catálogo; el resultado guardado se puede consultar.";
     return "No se pudo verificar la fuente actual; el resultado guardado se puede consultar.";
   };
-  const resultBadge = historical
-    ? "Resultado histórico"
-    : state.status === "completed"
-      ? persistenceState?.save.status === "saved" && savedForProduct?.execution_fingerprint === state.executionFingerprint ? "Guardado" : "Resultado temporal"
-      : (state.status === "error" || state.status === "cancelled") && state.previousResult ? "Resultado anterior conservado"
-      : savedForProduct ? "Recuperado del proyecto" : "";
+  const resultContextMessage = historical
+    ? `${historical.is_current_revision
+      ? historical.is_latest_for_revision_and_product
+        ? `Este resultado corresponde a la revisión actual ${historical.geometry_revision}.`
+        : `Este resultado es anterior para la revisión ${historical.geometry_revision}; hay uno posterior del mismo producto.`
+      : `Este resultado pertenece a la revisión ${historical.geometry_revision}; la actual es la ${historical.current_geometry_revision}.`} ${sourceAvailabilityLabel(historical.source_availability)} Calculado el ${new Date(historical.calculated_at).toLocaleString("es-ES")}.`
+    : savedForProduct ? `Resultado guardado en la revisión ${savedForProduct.geometry_revision}. ${sourceAvailabilityLabel(savedForProduct.source_availability)}` : "";
 
   return (
     <section className="area-analysis-panel solar-analysis-panel" aria-labelledby="solar-analysis-title">
       <div className="area-analysis-heading">
         <h2 className="eyebrow" id="solar-analysis-title">ANÁLISIS SOLAR</h2>
-        {displayResult && <span className="solar-analysis-state">{historical ? "Resultado histórico" : state.status === "completed" ? resultTitle(state) : (state.status === "error" || state.status === "cancelled") && state.previousResult ? "Resultado anterior conservado" : savedForProduct ? "Recuperado" : ""}</span>}
+        {displayResult && state.status === "completed" && state.result.status === "partial_data" && <span className="solar-analysis-state">Cobertura parcial</span>}
+        {historical && <span className="solar-analysis-state">Resultado histórico</span>}
+        {state.status === "error" && <span className="solar-analysis-state">No se pudo completar</span>}
       </div>
       {catalog.status === "loading" && <p className="area-analysis-message" role="status">{catalog.message}</p>}
       {catalog.status !== "available" && catalog.status !== "loading" && (
@@ -328,20 +373,6 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
           <span>El catálogo no ofrece productos de irradiación para análisis.</span>
           <Button variant="ghost" size="small" onClick={catalog.refresh}>Actualizar catálogo</Button>
         </div>
-      )}
-
-      {knownProducts.size > 0 && (
-        <label className="solar-analysis-product" htmlFor="solar-analysis-product">
-          <span>Producto PVGIS</span>
-          <select
-            id="solar-analysis-product"
-            value={selectedProductId}
-            onChange={(event) => setSelectedProductId(event.currentTarget.value)}
-            disabled={knownProducts.size === 0}
-          >
-            {[...knownProducts].map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-          </select>
-        </label>
       )}
 
       {product && !productAvailable && (
@@ -367,6 +398,9 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
           {!coordinatorBusy && <Button variant="ghost" size="small" onClick={analysis.cancel}><X size={14} aria-hidden="true" />Cancelar espera</Button>}
         </div>
       )}
+      {product && identity && state.status === "completed" && persistenceState?.save.status === "saving" && (
+        <div className="area-analysis-status" role="status" aria-live="polite"><LoaderCircle size={15} className="spinner" aria-hidden="true" /><span>Guardando el resultado de este producto…</span></div>
+      )}
       {otherRequestActive && activeRequest && (
         <div className="area-analysis-status" role="status" aria-live="polite">
           <LoaderCircle size={15} className="spinner" aria-hidden="true" />
@@ -390,24 +424,25 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
       {state.status === "completed" && !state.executionFingerprint && (
         <div className="analysis-notice analysis-notice--warning" role="status"><AlertCircle size={15} aria-hidden="true" /><span>El cálculo es válido, pero el servidor no devolvió un fingerprint de ejecución válido. Este resultado no se puede guardar.</span></div>
       )}
-      {state.status === "completed" && !identity?.persistentIdentity && (
-        <p className="area-analysis-message" role="status">Guarda primero la superficie con las acciones de persistencia existentes para habilitar «Guardar análisis».</p>
+      {state.status === "completed" && !persistenceEligible && !historical && (
+        <p className="area-analysis-hint" role="status">{identity?.persistentIdentity
+          ? persistenceReason || "Hay cambios geométricos pendientes. Guarda la superficie antes de vincular este resultado."
+          : "Resultado temporal. Guarda la superficie y vuelve a analizar para asociarlo al proyecto."}</p>
       )}
-      {state.status === "completed" && identity?.persistentIdentity && !persistenceEligible && (
-        <p className="area-analysis-message" role="status">{persistenceReason || "Guarda los cambios geométricos pendientes antes de persistir este análisis."}</p>
-      )}
-      {displayResult && resultBadge && <p className="analysis-persistence-badge">{resultBadge}</p>}
-      {state.status === "completed" && identity && persistenceEligible && state.executionFingerprint && !historical && (
+      {displayResult && resultContextMessage && <InfoTooltip label={historical ? "Contexto del resultado histórico" : "Estado del resultado guardado"}>{resultContextMessage}</InfoTooltip>}
+      {state.status === "completed" && identity && persistenceEligible && state.executionFingerprint && !historical
+        && (persistenceState?.save.status === "error" || persistenceState?.save.status === "uncertain" || persistenceState?.save.status === "conflict") && (
         <div className="solar-analysis-save-row">
-          <Button variant="outline" size="small" disabled={!editable || coordinatorBusy || !isIdentityCurrent(identity, true) || persistence.hasActiveSave() || persistenceState?.save.status === "saving" || persistenceState?.save.status === "conflict" || Boolean(activeRequest)} onClick={save}>
-            {persistenceState?.save.status === "saving" ? <LoaderCircle size={14} className="spinner" aria-hidden="true" /> : persistenceState?.save.status === "saved" ? <Check size={14} aria-hidden="true" /> : <Save size={14} aria-hidden="true" />}
-            {persistenceState?.save.status === "saving" ? "Guardando…" : persistenceState?.save.status === "saved" && savedForProduct?.execution_fingerprint === state.executionFingerprint ? "Guardado en el proyecto" : persistenceState?.save.status === "uncertain" ? "Reintentar guardado idempotente" : "Guardar análisis"}
+          <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={14} aria-hidden="true" /><span>{persistenceState.save.message || "El resultado está calculado, pero falta confirmar su guardado."}</span></div>
+          <Button variant="outline" size="small" disabled={!editable || coordinatorBusy || !isIdentityCurrent(identity, true) || persistence.hasActiveSave() || Boolean(activeRequest)} onClick={save}>
+            <RefreshCw size={14} aria-hidden="true" /> {persistenceState.save.status === "uncertain" ? "Comprobar o reintentar guardado" : "Reintentar guardado"}
           </Button>
-          {persistenceState?.save.status === "uncertain" && <p className="area-analysis-message" role="status">{persistenceState.save.message} Comprueba el historial antes de reintentar.</p>}
-          {(persistenceState?.save.status === "error" || persistenceState?.save.status === "conflict") && <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>{persistenceState.save.message}</span></div>}
         </div>
       )}
-      {savedForProduct && !historical && <p className="analysis-persistence-badge"><Check size={13} aria-hidden="true" /> Guardado · revisión {savedForProduct.geometry_revision}. {sourceAvailabilityLabel(savedForProduct.source_availability)}</p>}
+      {state.status === "completed" && persistenceEligible && state.executionFingerprint && !historical
+        && persistenceState?.save.status === "idle"
+        && (!savedForProduct || savedForProduct.execution_fingerprint !== state.executionFingerprint)
+        && <p className="area-analysis-hint" role="status">El resultado está disponible. Su guardado se completará al finalizar el análisis individual.</p>}
 
       {historical && (
         <div className="analysis-notice analysis-notice--warning" role="status">
@@ -419,15 +454,22 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
             : `Este análisis pertenece a la revisión ${historical.geometry_revision} de «${historical.geometry_name}». La revisión actual es la ${historical.current_geometry_revision}.`}</span>
         </div>
       )}
-      {historical && <p className="area-analysis-message">{sourceAvailabilityLabel(historical.source_availability)} Fecha de cálculo: {new Date(historical.calculated_at).toLocaleString("es-ES")} · algoritmo {historical.algorithm_version}.</p>}
       {persistenceState?.selectedHistoryId && persistenceState.historicalDetail.status === "error" && <div className="analysis-notice analysis-notice--warning" role="alert"><AlertCircle size={15} aria-hidden="true" /><span>{persistenceState.historicalDetail.message} El resultado se conserva en el servidor.</span></div>}
       {persistenceState?.selectedHistoryId && <Button variant="ghost" size="small" onClick={() => identity && persistence.controller.returnToCurrent(identity)}>Volver a la revisión actual</Button>}
       {displayResult && <SolarResults result={displayResult} />}
 
+      {identity?.persistentIdentity && <Button variant="ghost" size="small" className="analysis-history-trigger" onClick={() => setHistoryOpen(true)}>
+        <Clock3 size={14} aria-hidden="true" /> Historial de análisis
+      </Button>}
       {identity?.persistentIdentity && (
-        <details className="analysis-results-section solar-analysis-history" onToggle={(event) => setHistoryOpen(event.currentTarget.open)}>
-          <summary><span>Historial de análisis solares</span><ChevronDown size={14} aria-hidden="true" /></summary>
-          <div className="solar-analysis-history__controls">
+        <dialog ref={historyDialog} className="analysis-detail-dialog" aria-labelledby="solar-analysis-history-title" onClose={() => setHistoryOpen(false)}>
+          <div className="analysis-detail-dialog__shell">
+            <header className="analysis-detail-dialog__header">
+              <div><span className="project-manager-eyebrow">ÁREA · SOLAR</span><h2 id="solar-analysis-history-title">Historial de análisis</h2></div>
+              <Button variant="ghost" size="small" aria-label="Cerrar historial" onClick={() => setHistoryOpen(false)}><X size={16} aria-hidden="true" /></Button>
+            </header>
+            <div className="analysis-detail-dialog__content solar-analysis-history">
+            <div className="solar-analysis-history__controls">
             <label><span>Ámbito</span><select value={historyScope} onChange={(event) => setHistoryScope(event.currentTarget.value as "all" | "current")}><option value="all">Todas las revisiones</option><option value="current">Revisión guardada actual</option></select></label>
             <label><span>Producto</span><select value={historyProductFilter} onChange={(event) => setHistoryProductFilter(event.currentTarget.value)}><option value="">Todos</option>{[...knownProducts].map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
             <label><span>Revisión</span><input type="number" min="1" step="1" inputMode="numeric" placeholder="Todas" value={historyRevisionFilter} onChange={(event) => setHistoryRevisionFilter(event.currentTarget.value)} /></label>
@@ -440,11 +482,13 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
               <button type="button" className="solar-analysis-history__item" aria-current={persistenceState?.selectedHistoryId === item.id ? "true" : undefined} onClick={() => {
                 setSelectedProductId(item.product_id);
                 if (identity) void persistence.controller.selectHistory(identity, item.id, () => isIdentityCurrent(identity, false));
+                setHistoryOpen(false);
               }}>
-                <strong>{item.source} · {item.plane}</strong>
+                <strong>{item.source} · {historyPlaneLabel(item.plane)}</strong>
                 <span>{historyRevisionLabel(item)}</span>
-                <span>{new Date(item.calculated_at).toLocaleString("es-ES")} · {item.data_status} · {formatPercent(item.coverage.valid_surface_percent)} · {item.algorithm_version}</span>
+                <span>{new Date(item.calculated_at).toLocaleString("es-ES")} · {historyDataLabel(item.data_status)} · {formatPercent(item.coverage.valid_surface_percent)}</span>
               </button>
+              <details className="solar-analysis-history__technical"><summary>Datos técnicos</summary><span>Identificador: {item.id} · Algoritmo: {item.algorithm_version}</span></details>
             </li>)}
           </ul>}
           {historyPage && <div className="solar-analysis-history__pagination">
@@ -452,7 +496,9 @@ export function SolarAnalysisPanel({ catalog, identity, geometry, analysis, pers
             <Button variant="ghost" size="small" disabled={historyPage.offset === 0 || historyState.status === "loading"} onClick={() => loadHistory(Math.max(0, historyPage.offset - historyPage.limit))}>Anterior</Button>
             <Button variant="ghost" size="small" disabled={!historyPage.has_more || historyState.status === "loading" || historyPage.next_offset === null} onClick={() => historyPage.next_offset !== null && loadHistory(historyPage.next_offset)}>Siguiente</Button>
           </div>}
-        </details>
+            </div>
+          </div>
+        </dialog>
       )}
     </section>
   );

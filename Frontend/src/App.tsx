@@ -369,6 +369,7 @@ export default function App() {
   );
   const [panelTab, setPanelTab] = useState<PanelTab>(() => dssIssueId ? "areas" : "layers");
   const [areaPanelView, setAreaPanelView] = useState<AreaPanelView>("list");
+  const [saveAndAnalyzeTarget, setSaveAndAnalyzeTarget] = useState<{ id: string; projectId: string; geometryRevision: number } | null>(null);
   const [dssIssueTerrainTarget, setDssIssueTerrainTarget] = useState<DssIssueTerrainTarget | null>(null);
   useEffect(() => {
     if (issueAlternatives.status === "error") {
@@ -1319,6 +1320,14 @@ export default function App() {
   }, []);
 
   const selectedElement = drawingTools.selectedElementInfo;
+  const selectedDrawnElement = selectedElement
+    ? drawingTools.elements.find((element) => element.id === selectedElement.id)
+    : undefined;
+  const selectedPersistenceView = selectedDrawnElement
+    ? geometryPersistence.viewFor(selectedDrawnElement, projectCatalog.activeProjectId)
+    : null;
+  const saveBeforeAnalyzeSurface = Boolean(projectCatalog.activeProjectId && !dssIssueId
+    && selectedPersistenceView?.dirty && !selectedPersistenceView.busy && !selectedPersistenceView.issue);
   const selectedSolarIdentity = selectedElement
     ? solarAnalysisIdentities.find((identity) => identity.surfaceId === selectedElement.id) ?? null
     : null;
@@ -1889,6 +1898,41 @@ export default function App() {
     if (!plan) return Promise.resolve();
     return surfaceAnalysisCoordinator.run(plan, options);
   }, [buildSurfaceAnalysisPlan, surfaceAnalysisCoordinator.run]);
+
+  const saveAndAnalyzeSelectedSurface = useCallback(async () => {
+    const area = drawingTools.selectedElementInfo;
+    const projectId = projectCatalog.activeProjectId;
+    const element = area ? drawingElementsRef.current.find((item) => item.id === area.id) : null;
+    if (!area || area.geometry.kind !== "Area" || !element || !projectId || dssIssueId || surfaceAnalysisCoordinator.state?.phase === "running" || surfaceAnalysisCoordinator.state?.phase === "stopping") return;
+    const geometryRevision = element.geometryRevision;
+    const workspace = geometryPersistence.captureWorkspace();
+    const saved = await geometryPersistence.saveElement(element, projectId);
+    if (!saved || !geometryPersistence.isWorkspaceCurrent(workspace)) return;
+    setSaveAndAnalyzeTarget({ id: element.id, projectId, geometryRevision });
+  }, [dssIssueId, drawingTools.selectedElementInfo, geometryPersistence.captureWorkspace, geometryPersistence.isWorkspaceCurrent, geometryPersistence.saveElement, projectCatalog.activeProjectId, surfaceAnalysisCoordinator.state?.phase]);
+
+  useEffect(() => {
+    if (!saveAndAnalyzeTarget) return;
+    if (projectCatalog.activeProjectId !== saveAndAnalyzeTarget.projectId
+      || drawingTools.selectedElementInfo?.id !== saveAndAnalyzeTarget.id) {
+      setSaveAndAnalyzeTarget(null);
+      return;
+    }
+    const element = drawingElementsRef.current.find((item) => item.id === saveAndAnalyzeTarget.id);
+    if (!element || element.geometryRevision !== saveAndAnalyzeTarget.geometryRevision) {
+      setSaveAndAnalyzeTarget(null);
+      return;
+    }
+    const persistent = geometryPersistence.analysisIdentityFor(saveAndAnalyzeTarget.id, saveAndAnalyzeTarget.projectId);
+    const solarIdentity = solarAnalysisIdentities.find((item) => item.surfaceId === saveAndAnalyzeTarget.id);
+    if (!persistent?.eligible || !solarIdentity?.persistentIdentity
+      || solarIdentity.geometryRevision !== saveAndAnalyzeTarget.geometryRevision
+      || solarIdentity.persistentIdentity.projectId !== persistent.projectId
+      || solarIdentity.persistentIdentity.geometryId !== persistent.geometryId
+      || solarIdentity.persistentIdentity.geometryRevision !== persistent.geometryRevision) return;
+    setSaveAndAnalyzeTarget(null);
+    void runFullSurfaceAnalysis();
+  }, [drawingTools.selectedElementInfo?.id, geometryPersistence.analysisIdentityFor, geometryPersistence.identityVersion, projectCatalog.activeProjectId, runFullSurfaceAnalysis, saveAndAnalyzeTarget, solarAnalysisIdentities]);
 
   useLayoutEffect(() => {
     geometrySplit.syncWorkspace(
@@ -3018,6 +3062,8 @@ export default function App() {
               );
             }}
             onAnalyzeSurface={() => { void runFullSurfaceAnalysis(); }}
+            onSaveAndAnalyzeSurface={() => { void saveAndAnalyzeSelectedSurface(); }}
+            saveBeforeAnalyze={saveBeforeAnalyzeSurface}
             onRecalculateSurface={() => { void runFullSurfaceAnalysis({ force: true }); }}
             onRetryFailedSurfaceAnalysis={() => { void runFullSurfaceAnalysis({ retryFailedOnly: true }); }}
             onCancelSurfaceAnalysis={surfaceAnalysisCoordinator.cancel}
