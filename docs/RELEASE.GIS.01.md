@@ -1,9 +1,12 @@
 # RELEASE.GIS.01 — Validación integral de Crete Valley GIS
 
-**Fecha:** 13 de diciembre de 2026
+**Fecha del corte inicial:** 13 de diciembre de 2026
+**Actualización:** 14 de diciembre de 2026
 **Rama:** `feat/gis-dss-integration`
 **Checkpoint inicial local/remoto verificado:** `0911b3d1ef8e81315510a39f2cfcd881d3b3671d`
-**Conclusión:** **NO APTO para declarar completa la validación integral previa a la demostración.** El recorrido sintético principal funciona, pero quedan sin probar numerosos flujos esenciales y la comprobación visual NASA no permite confirmar la cobertura de la imagen.
+**Conclusión vigente:** **NO APTO para declarar completa la validación integral previa a la demostración.** Las 43 pruebas de integración omitidas en el corte inicial ya pasan y el recorrido sintético incluye ahora análisis persistidos y comparación solar; siguen pendientes numerosos flujos manuales y la comprobación visual de cobertura NASA.
+
+> Las tablas y conclusiones de las secciones originales reflejan el estado observado el 13 de diciembre. El addendum fechado el 14 de diciembre registra y, cuando corresponde, sustituye ese estado; se conserva el informe inicial como evidencia histórica.
 
 ## Alcance y protección de datos
 
@@ -30,7 +33,7 @@ La consulta de capacidades WMS de `world` y `solar`, también a través del prox
 
 El arranque de Docker también inició contenedores de `real-jaen-analytics`, ajenos a Crete Valley. No se tocaron. Uno de sus contenedores de sports-data aparecía en reinicio; el dashboard y acquisition estaban activos. No es una incidencia atribuida al GIS.
 
-## Conteo de evidencia
+## Conteo de evidencia del corte inicial — 13 de diciembre
 
 Los conteos siguientes son deliberadamente separados: no suman pruebas automatizadas y comprobaciones de navegador como si midieran la misma cobertura.
 
@@ -120,8 +123,82 @@ Se conservaron sin cambios y fuera del commit:
 
 Ambos cambios son locales, no están publicados en el checkpoint remoto y no se incorporan a este commit. El navegador de desarrollo ejecuta la copia local, por lo que la revisión actual sí puede mostrarlos; una versión desplegada desde el SHA remoto no los incluye.
 
-## Conclusión de preparación
+## Conclusión de preparación del corte inicial — 13 de diciembre
 
 **NO APTO para declarar RELEASE.GIS.01 integralmente validado o libre de bloqueos.** El recorrido de demostración más importante —proyecto sintético, geometría guardada, cinco análisis persistidos y modelo 3D disponible— pasó, y todos los scripts frontend y las pruebas backend ejecutables pasaron. Sin embargo, la matriz amplia de casos no fue recorrida por completo, permanecen 43 pruebas de integración omitidas y no se resolvió la observación visual de cobertura NASA. La aplicación queda operativa para revisión manual del flujo sintético; esta evidencia no debe presentarse como certificación completa.
 
 No se realizaron cambios de producto, no se inició DEMO.03 ni 04D y no se modificó el repositorio DSS.
+
+## Addendum de validación — 14 de diciembre de 2026
+
+### Entorno y alcance
+
+Docker se inició manualmente por el usuario. Al cierre, GIS frontend (`5177`), backend (`7200`), PostGIS, QGIS Server (`8085`) y QWC2 (`5176`) estaban levantados; el backend quedó saludable tras reconstruir **solo** ese servicio (`--no-deps`). DSS frontend/backend, Decision Models Service y Model Forge seguían en ejecución. No se modificó DSS, no se probaron transferencias GIS–DSS, no se reiniciaron QGIS ni los servicios DSS, y no se regeneraron datasets. Los checks `typecheck`, `build` y `git diff --check` finalizaron correctamente. El build mantuvo el aviso conocido de chunks mayores de 500 kB.
+
+Las pruebas de integración utilizaron únicamente la base desechable `cretevalleygis_release_011_20261214`, migrada de forma aislada y luego eliminada. El backend temporal usó fixtures de sesión/DSS y claves exclusivas de prueba; las fuentes de datos compartidas se montaron en solo lectura y las salidas temporales se limpiaron. La base habitual y sus volúmenes no se alteraron.
+
+### Las 43 pruebas de integración
+
+| Suite | Resultado final |
+|---|---:|
+| `test_spatial_schema.py` | 9/9 PASS |
+| `test_projects_api_integration.py` | 20/20 PASS |
+| `test_analysis_persistence_api_integration.py` | 2/2 PASS |
+| `test_objective_comparison_api_integration.py` | 2/2 PASS |
+| `test_solar_analysis_persistence_api_integration.py` | 5/5 PASS |
+| Recuperación tras reinicio de análisis solar | 1/1 PASS |
+| `test_solar_objective_criteria_postgres.py` | 4/4 PASS |
+| **Total** | **43/43 PASS** |
+
+También pasaron las regresiones unitarias relacionadas: `test_objective_criteria.py` (14/14) y `test_issue_preparation.py` (14/14). Durante el montaje se corrigieron dos defectos reproducibles del backend GIS:
+
+- **P2 — estado de publicación engañoso:** las celdas `pending` no contribuían al indicador `partial`, por lo que un comparador con criterios aún sin datos podía anunciarse completo. Ahora el resumen considera pendientes e incidencias parciales.
+- **P1 — incompatibilidad de publicación tradicional:** las publicaciones sin criterios solares exigían indebidamente el fingerprint solar e incorporaban su identidad en el documento tradicional. Se recuperó el contrato legacy de publicaciones solo tradicionales (sin fingerprint, identidad estable y esquema 1.1); las publicaciones solares siguen exigiendo fingerprint y conservan el esquema vigente. No se cambió el repositorio DSS ni se ejecutó una transferencia.
+
+La lectura de snapshots solares tras reiniciar falló inicialmente por la configuración del directorio de productos en el fixture temporal; se apuntó a una ruta inexistente dentro del árbol aislado y la prueba pasó. No fue un fallo del servicio habitual. Los dos defectos de producto fallaron sus regresiones antes de corregirse y las suites indicadas pasaron con el código final.
+
+### Casos manuales añadidos
+
+| ID | Caso | Estado | Evidencia y resultado |
+|---|---|---|---|
+| M17 | Segunda geometría sintética | PASS | En el proyecto QA se dibujó y guardó Área 2, polígono separado de 1,57 ha. Área 1 se conservó. |
+| M18 | Análisis nuevo y recuperación | PASS | Se completaron topografía y los cuatro productos solares; la ficha mostró análisis actualizado y guardado. Tras recargar, se recuperaron elevación media 777,4 m, pendiente media 12,6 %, desnivel 18,9 m y 1768 / 1967,8 / 1884,3 / 2176,2 kWh/m²/año. |
+| M19 | Selección y comparación independiente | PASS | Se seleccionaron Área 1 y Área 2 desde sus checkboxes y se abrió la matriz de 25 criterios. El filtro Energía solar mostró los cuatro valores en ambas áreas; coincidieron con los valores redondeados de las fichas. No se guardó una matriz. |
+| M20 | Visores 3D y transición | PASS parcial | Se observó el modelo aislado de Área 2 con elevación y el mapa 3D general; ambos renderizaron. Se volvió a 2D y se mantuvo el análisis de la ficha. Solo se verificó apertura/transición básica, no todas las herramientas ni capas. |
+
+### Estado actualizado del inventario
+
+| Caso | Estado | Evidencia o limitación |
+|---|---|---|
+| Dibujar y guardar un polígono separado | PASS | Área 2 (1,57 ha) nueva en el proyecto QA; Área 1 se conservó. |
+| Crear punto y línea de varios segmentos | NOT TESTED | No se dibujaron en navegador en esta actualización. |
+| Selección desde checkboxes y abrir comparación | PASS | Se marcaron dos áreas y se abrió la matriz de 25 criterios. |
+| Selección por clic en mapa, solapes y selección individual | NOT TESTED | No se comprobó el picking cartográfico ni geometrías solapadas. |
+| Editar una geometría; cancelar, confirmar y comprobar aislamiento | NOT TESTED | No se abrió la herramienta de edición. |
+| Recarga de geometría y análisis persistidos | PASS | Área 2 y los cinco resultados reaparecieron tras recargar. |
+| Geometrías inválidas, autointersección y degeneradas | NOT TESTED | No se probaron por UI ni API en esta actualización. |
+| Medición lineal, multisegmento y de superficie; etiquetas y controles | NOT TESTED | No se inició una medición manual. |
+| Inspector, consultas consecutivas y perfil topográfico de línea | NOT TESTED | No se realizaron consultas ni se abrió una gráfica de perfil. |
+| Unión, intersección, diferencia, diferencia simétrica, buffer interior/exterior, envolvente, simplificación y división | NOT TESTED | Ninguna vista previa/confirmación de operaciones se ejecutó en navegador. |
+| Análisis topográfico y solar de superficie pequeña | PASS | M18 confirma topografía y los cuatro resultados solares persistidos. |
+| Análisis de tamaño medio/regional, MultiPolygon, huecos y superficie de Creta | NOT TESTED | No se ejecutaron esos casos en navegador en este corte. |
+| Cobertura solar parcial y ausencia real de datos | NOT TESTED | No se reprodujeron casos conocidos en esta sesión. |
+| Comparación de dos áreas, 25 criterios y filtro solar | PASS | M19; valores consultables en las cuatro filas de Energía solar. |
+| Análisis pendientes, actualización de incompatibles y versiones topográficas 1.2–1.4 | NOT TESTED | La comparación mostraba análisis completados; no se forzó incompatibilidad ni actualización. |
+| Apertura del 3D aislado y 3D general; transición 2D/3D | PASS parcial | Ambos modelos se observaron; el mapa 3D general volvió a 2D. No se recorrieron sus controles completos. |
+| Cámara avanzada, composición de capas, preferencias, modelos con huecos/MultiPolygon y ciclos repetidos | NOT TESTED | No se validaron en esta sesión. |
+| Seis mapas base, orden/opacidad/ocultar/retirar y NASA en fecha real con máscara | BLOCKED / NOT TESTED | El bloqueo NASA previo sobre tesela RGB/máscara oficial continúa sin resolver; el resto de esta matriz de capas tampoco se recorrió aquí. |
+| Errores HTTP, sesión, conflicto, pérdida de respuesta, timeout y servicios caídos | NOT TESTED | No se inyectaron fallos en navegador. |
+| Viewports 1024×768 y 390×844, ambos temas, teclado y lector | NOT TESTED | No se realizó la ronda responsive/accesible de esta actualización. |
+| Medidas de carga, CPU/memoria y repeticiones | NOT TESTED | No se tomaron medidas de rendimiento. |
+| Estado operativo GIS/DSS | PASS operativo | Backend GIS saludable; frontend, PostGIS, QGIS Server, QWC2 y contenedores DSS permanecieron levantados. No se probó la transferencia GIS–DSS. |
+
+No se detectaron fallos P0. El backend está actualizado y los dos defectos confirmados quedaron corregidos. La advertencia de chunks grandes es una limitación no bloqueante para esta validación.
+
+### Cambios locales protegidos
+
+Se revisaron los diffs locales de `CartographicLayerPanel.tsx` y `DrawingToolbar.tsx`; ambos permanecieron intactos y fuera del staging/commit. El único cambio de producto de esta actualización está en el backend GIS; se publica junto con este informe. El frontend abierto es el de desarrollo en `http://localhost:5177/`.
+
+### Conclusión vigente
+
+**NO APTO para afirmar que RELEASE.GIS.01 está integralmente validado.** Ya no quedan pruebas de integración de las 43 omitidas: todas pasan en la base desechable. El flujo principal de guardar una segunda área, ejecutar y recuperar sus análisis, compararla con Área 1 y abrir 3D también pasó. La cobertura NASA visual sigue bloqueada, y dibujo/edición, operaciones, mediciones, fallos, responsive y rendimiento conservan casos manuales sin probar. El GIS queda disponible para revisión funcional en el proyecto QA; esta evidencia no equivale a certificar toda la matriz de release.

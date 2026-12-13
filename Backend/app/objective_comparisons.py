@@ -759,7 +759,11 @@ def publication_document(
         "analysis_count": len(analyses),
         "analysis_results_available": sum(item["availability"] == "available" for item in analyses),
         "analysis_results_unavailable": sum(item["availability"] != "available" for item in analyses),
-        "partial": any(cell.get("data_status") == "partial_data" or cell.get("status") == "partial_data" for cell in cells)
+        "partial": any(
+            cell.get("data_status") in {"partial_data", "pending"}
+            or cell.get("status") in {"partial_data", "pending"}
+            for cell in cells
+        )
         or any(item["availability"] != "available" for item in analyses),
     }
     result = {

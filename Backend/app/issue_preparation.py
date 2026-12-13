@@ -751,8 +751,11 @@ class IssuePublicationSelection(_IssueSelection):
     @model_validator(mode="after")
     def check_publication_criteria(self) -> IssuePublicationSelection:
         _validate_publication_selection(self.criteria, self.alternatives)
-        if self.criteria and self.preparation_fingerprint is None:
-            raise ValueError("preparationFingerprint is required when GIS criteria are selected.")
+        if (
+            any(item in SOLAR_OBJECTIVE_CRITERIA_BY_ID for item in self.criteria)
+            and self.preparation_fingerprint is None
+        ):
+            raise ValueError("preparationFingerprint is required when solar criteria are selected.")
         return self
 
 
@@ -760,6 +763,8 @@ def publication_identity(principal: Principal, request: IssuePublicationSelectio
     # Keep the byte-for-byte legacy payload for traditional publications. The
     # optional field is included in solar identity only when it is present.
     content = request.model_dump(mode="json", by_alias=True, exclude_none=True)
+    if not any(item in SOLAR_OBJECTIVE_CRITERIA_BY_ID for item in request.criteria):
+        content.pop("preparationFingerprint", None)
     identity = _fingerprint({"owner": principal.user_id, "request": content})
     return {
         item.project_id: uuid5(NAMESPACE_URL, f"cretevalley:issue-preparation:{identity}:{item.project_id}")
@@ -873,7 +878,7 @@ async def publish_issue_preparation(
                     )
                 fingerprint_body = _preparation_fingerprint_payload(principal, payload, comparisons, solar_resolved)
                 computed_fingerprint = _preparation_fingerprint(fingerprint_body)
-                if payload.criteria and not hmac.compare_digest(computed_fingerprint, payload.preparation_fingerprint or ""):
+                if solar_ids and not hmac.compare_digest(computed_fingerprint, payload.preparation_fingerprint or ""):
                     raise HTTPException(status_code=409, detail={
                         "code": "preparation_changed",
                         "message": "La preparación cambió desde la revisión. Actualiza y revisa de nuevo los valores antes de publicar.",
@@ -937,8 +942,10 @@ async def publish_issue_preparation(
                         comparison, source, geometry_rows, analyses,
                         solar_analyses=project_solar_snapshots,
                         solar_compatibility=(fingerprint_body["solar_global_compatibility"] if solar_ids else None),
-                        preparation_identity=preparation_identity,
+                        preparation_identity=preparation_identity if solar_ids else None,
                     )
+                    if not solar_ids:
+                        document["publication_schema_version"] = "objective-comparison-publication-1.1"
                     _assert_response_size(document)
                     archived_bytes += len(canonical_json_bytes(document))
                     if archived_bytes > 8 * 1024 * 1024 - 4096:
