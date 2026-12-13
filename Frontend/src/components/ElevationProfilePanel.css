@@ -139,40 +139,6 @@
   background: var(--surface-soft);
 }
 
-.elevation-profile-metrics {
-  display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 8px;
-  margin: 9px 0 1px;
-}
-
-.elevation-profile-metrics > div {
-  min-width: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--surface) 76%, transparent);
-}
-
-.elevation-profile-metrics dt {
-  overflow: hidden;
-  color: var(--muted);
-  font-size: 8px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.elevation-profile-metrics dd {
-  margin: 2px 0 0;
-  overflow: hidden;
-  color: var(--text);
-  font-size: 10px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .elevation-profile-chart {
   height: 172px;
   margin-top: 4px;
@@ -257,17 +223,11 @@
   stroke-linejoin: round;
 }
 
-.elevation-profile-source,
-.elevation-profile-disclaimer,
 .elevation-profile-message {
   margin: 3px 0 0;
   color: var(--muted);
   font-size: 8px;
   line-height: 1.35;
-}
-
-.elevation-profile-disclaimer {
-  margin-top: 4px;
 }
 
 .elevation-profile-message {
@@ -317,9 +277,6 @@
     left: 12px;
   }
 
-  .elevation-profile-metrics {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 560px) {
@@ -351,23 +308,9 @@
     font-size: 8px;
   }
 
-  .elevation-profile-metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 5px;
-    margin-top: 7px;
-  }
-
-  .elevation-profile-metrics > div {
-    padding: 4px 6px;
-  }
-
   .elevation-profile-chart {
     height: 125px;
     margin-top: 3px;
   }
 
-  .elevation-profile-source,
-  .elevation-profile-disclaimer {
-    font-size: 7px;
-  }
 }

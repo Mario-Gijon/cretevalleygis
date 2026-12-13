@@ -25,6 +25,13 @@ const SURFACE_TABS: readonly { id: SurfaceTab; label: string }[] = [
   { id: "solar", label: "Solar" },
 ];
 
+const profileNumberFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 0 });
+const profilePercentFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 });
+
+function formatElevation(value: number | null): string {
+  return value === null ? "—" : `${profileNumberFormat.format(value)} m`;
+}
+
 type GeometryDetailsProps = {
   element: FocusedElementInfo;
   analysis?: AreaAnalysisState;
@@ -82,6 +89,7 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
   const rename = () => onRename(element.id, name);
   const value = element.geometry;
   const isArea = value.kind === "Area";
+  const profileStats = elevationProfile?.result?.statistics;
   const geometryLabel = value.kind === "Point"
     ? "Punto"
     : value.kind === "LineString"
@@ -164,7 +172,7 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
 
   const nameInput = (
     <>
-      <label className="sr-only" htmlFor="geometry-element-name">Nombre de la superficie</label>
+      <label className="sr-only" htmlFor="geometry-element-name">{isArea ? "Nombre de la superficie" : "Nombre del elemento"}</label>
       <input
         id="geometry-element-name"
         className="geometry-name-input"
@@ -184,14 +192,14 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
     <section className={`geometry-details${isArea ? " geometry-details--surface" : ""}`} aria-labelledby="geometry-details-title">
       {isArea ? (
         <>
-          <div className="surface-detail-heading">
+          <div className="geometry-detail-heading-row">
             <Button variant="ghost" size="small" className="geometry-back-button" title="Volver a áreas" aria-label="Volver a áreas" onClick={onBackToList}>
               <ArrowLeft size={15} aria-hidden="true" />
             </Button>
             {nameInput}
             {persistenceActions}
             <InfoTooltip label="Estado de guardado y análisis">{analysisStatusSummary}</InfoTooltip>
-            <details className="surface-detail-menu">
+            <details className="geometry-detail-menu">
               <summary aria-label={`Más opciones para ${element.name}`} title="Más opciones"><Ellipsis size={17} aria-hidden="true" /></summary>
               <div className="drawn-element-menu-actions">
                 <button type="button" className="drawn-element-delete" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); onDeleteElement(element.id); }}>
@@ -324,15 +332,22 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
         </>
       ) : (
         <>
-          <div className="geometry-details-heading">
-            <Button variant="ghost" size="small" className="geometry-back-button" onClick={onBackToList}>
-              <ArrowLeft size={15} aria-hidden="true" /> Volver a áreas
+          <div className="geometry-detail-heading-row">
+            <Button variant="ghost" size="small" className="geometry-back-button" title="Volver a áreas" aria-label="Volver a áreas" onClick={onBackToList}>
+              <ArrowLeft size={15} aria-hidden="true" />
             </Button>
-            <span className="geometry-type-badge">{geometryLabel}</span>
+            {nameInput}
+            {persistenceActions}
+            <details className="geometry-detail-menu">
+              <summary aria-label={`Más opciones para ${element.name}`} title="Más opciones"><Ellipsis size={17} aria-hidden="true" /></summary>
+              <div className="drawn-element-menu-actions">
+                <button type="button" className="drawn-element-delete" onClick={(event) => { event.currentTarget.closest("details")?.removeAttribute("open"); onDeleteElement(element.id); }}>
+                  <Trash2 size={14} aria-hidden="true" /> Eliminar {geometryLabel.toLocaleLowerCase("es-ES")}
+                </button>
+              </div>
+            </details>
           </div>
-          <h2 className="eyebrow" id="geometry-details-title">PROPIEDADES DEL ELEMENTO</h2>
-          {nameInput}
-          {persistenceActions}
+          <h2 className="sr-only" id="geometry-details-title">{geometryLabel} {element.name}</h2>
           <dl className="geometry-metrics-list">
             {value.kind === "Point" && <>
               <div><dt>Latitud</dt><dd>{formatCoordinate(value.latitude, "N", "S")}</dd></div>
@@ -348,14 +363,54 @@ export function GeometryDetails({ element, analysis, analysisHydration, analysis
           )}
           {previewActionsAvailable && value.kind === "LineString" && element.geoJsonLineString && (
             <section className="geometry-profile-action" aria-label="Perfil de elevación">
-              <Button variant="outline" size="small" onClick={onGenerateProfile} disabled={elevationProfile?.status === "loading"}>
+              <Button variant="outline" size="small" className="geometry-profile-button" onClick={onGenerateProfile} disabled={elevationProfile?.status === "loading"}>
                 {elevationProfile?.status === "loading" ? <LoaderCircle size={14} className="spinner" aria-hidden="true" /> : <Activity size={14} aria-hidden="true" />}
-                {elevationProfile?.result ? elevationProfile.status === "partial" ? "Ver perfil parcial" : "Ver perfil de elevación" : elevationProfile?.status === "loading" ? "Generando perfil…" : "Generar perfil de elevación"}
+                Perfil de elevación
               </Button>
               {elevationProfile?.status === "loading" && <Button variant="ghost" size="small" onClick={onCancelProfile} aria-label="Detener consulta del perfil"><X size={14} aria-hidden="true" /> Detener</Button>}
               {elevationProfile?.status === "error" && <p className="geometry-profile-message geometry-profile-message--error" role="alert">{elevationProfile.message}</p>}
               {elevationProfile?.status === "cancelled" && <p className="geometry-profile-message">{elevationProfile.message}</p>}
-              {elevationProfile?.status === "partial" && !elevationProfile.result && <p className="geometry-profile-message">{elevationProfile.message}</p>}
+              {elevationProfile?.status === "partial" && elevationProfile.message && <p className="geometry-profile-message">{elevationProfile.message}</p>}
+            </section>
+          )}
+          {profileStats && (
+            <section className="geometry-profile-summary" aria-label="Estadísticas del perfil de elevación">
+              <header className="geometry-profile-summary__header">
+                <h3>Estadísticas</h3>
+                <InfoTooltip label="Procedencia y muestreo del perfil">
+                  <div className="geometry-profile-method-info">
+                    <p>Perfil exploratorio: los valores dependen del muestreo. El píxel nominal no garantiza la resolución nativa del modelo y los huecos sin datos no se interpolan.</p>
+                    <p>Fuente: Mapzen Terrain Tiles · Terrarium. Niveles z{profileStats.minimumSourceZoom ?? "—"}–{profileStats.maximumSourceZoom ?? "—"}.</p>
+                    <p>{profileStats.minimumPixelGroundDistanceMeters !== null && profileStats.maximumPixelGroundDistanceMeters !== null
+                      ? `Resolución nominal de píxel: ${formatDistance(profileStats.minimumPixelGroundDistanceMeters)}–${formatDistance(profileStats.maximumPixelGroundDistanceMeters)}.`
+                      : "Resolución nominal de píxel no disponible."} Paso medio: {formatDistance(profileStats.meanSampleSpacingMeters)}; {profileStats.requestedTileCount} peticiones nuevas.</p>
+                  </div>
+                </InfoTooltip>
+              </header>
+              <div className="geometry-profile-summary__groups">
+                <section>
+                  <h4>Elevación</h4>
+                  <dl>
+                    <div><dt>Inicio · final</dt><dd>{formatElevation(profileStats.initialElevationMeters)} · {formatElevation(profileStats.finalElevationMeters)}</dd></div>
+                    <div><dt>Mínima · máxima</dt><dd>{formatElevation(profileStats.minimumElevationMeters)} · {formatElevation(profileStats.maximumElevationMeters)}</dd></div>
+                    <div><dt>Media · relieve</dt><dd>{formatElevation(profileStats.meanElevationMeters)} · {formatElevation(profileStats.maximumReliefMeters)}</dd></div>
+                  </dl>
+                </section>
+                <section>
+                  <h4>Recorrido</h4>
+                  <dl>
+                    <div><dt>Longitud</dt><dd>{formatDistance(profileStats.totalDistanceMeters)}</dd></div>
+                    <div><dt>Ascenso · descenso</dt><dd>{profileStats.cumulativeAscentMeters === null ? "—" : `+${formatDistance(profileStats.cumulativeAscentMeters)}`} · {profileStats.cumulativeDescentMeters === null ? "—" : `−${formatDistance(profileStats.cumulativeDescentMeters)}`}</dd></div>
+                  </dl>
+                </section>
+                <section>
+                  <h4>Cobertura</h4>
+                  <dl>
+                    <div><dt>Muestras válidas</dt><dd>{profileNumberFormat.format(profileStats.validSampleCount)} / {profileNumberFormat.format(profileStats.totalSampleCount)}</dd></div>
+                    <div><dt>Datos disponibles</dt><dd>{profilePercentFormat.format(profileStats.coveragePercent)} %</dd></div>
+                  </dl>
+                </section>
+              </div>
             </section>
           )}
         </>

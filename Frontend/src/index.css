@@ -1287,7 +1287,7 @@ button {
   gap: 9px;
 }
 
-.surface-detail-heading {
+.geometry-detail-heading-row {
   position: relative;
   display: flex;
   min-width: 0;
@@ -1782,34 +1782,6 @@ button {
   .surface-analysis-progress * { scroll-behavior: auto; }
 }
 
-.geometry-details-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 0;
-}
-
-.geometry-details-heading > div {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.geometry-type-badge {
-  padding: 3px 7px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--cv-blue);
-  font-size: 10px;
-  font-weight: 620;
-}
-
-.app-shell[data-theme="dark"] .geometry-type-badge {
-  color: #91dedb;
-}
-
 .geometry-name-label {
   display: block;
   margin-bottom: 5px;
@@ -1867,11 +1839,15 @@ button {
 }
 
 .geometry-profile-action {
-  display: grid;
-  justify-items: start;
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 5px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border);
+}
+
+.geometry-profile-action .geometry-profile-message {
+  flex: 1 0 100%;
 }
 
 .geometry-preview-availability {
@@ -1904,6 +1880,100 @@ button {
 
 .app-shell[data-theme="dark"] .geometry-profile-message--error {
   color: #ffaaa3;
+}
+
+.geometry-profile-summary {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
+}
+
+.geometry-profile-summary__header {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.geometry-profile-summary__header h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.geometry-profile-summary__header .criterion-help > button {
+  width: 23px;
+  height: 23px;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+.geometry-profile-summary__header .criterion-help [role="tooltip"] {
+  inset: calc(100% + 4px) auto auto -8px;
+  width: min(320px, 72vw);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.geometry-profile-method-info p {
+  margin: 0;
+}
+
+.geometry-profile-method-info p + p {
+  margin-top: 5px;
+}
+
+.geometry-profile-summary__groups {
+  display: grid;
+  gap: 5px;
+}
+
+.geometry-profile-summary__groups > section {
+  min-width: 0;
+  padding: 6px 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-raised) 55%, transparent);
+}
+
+.geometry-profile-summary__groups h4 {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 650;
+}
+
+.geometry-profile-summary__groups dl {
+  display: grid;
+  gap: 3px;
+  margin: 0;
+}
+
+.geometry-profile-summary__groups dl > div {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  align-items: baseline;
+  gap: 6px;
+}
+
+.geometry-profile-summary__groups dt {
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.geometry-profile-summary__groups dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 620;
+  text-align: right;
 }
 
 .geometry-metrics-note {
@@ -8087,7 +8157,7 @@ dialog.geometry-operations-dialog::backdrop { background: rgb(5 26 44 / 58%); ba
 .drawn-elements-fit,
 .drawn-elements-clear-selection,
 .geometry-persistence-save,
-.surface-detail-menu > summary {
+.geometry-detail-menu > summary {
   display: inline-grid;
   width: 32px;
   min-width: 32px;
@@ -8104,11 +8174,11 @@ dialog.geometry-operations-dialog::backdrop { background: rgb(5 26 44 / 58%); ba
 .drawn-elements-fit:hover,
 .drawn-elements-clear-selection:hover,
 .geometry-persistence-save:hover,
-.surface-detail-menu > summary:hover { border-color: var(--border-strong); color: var(--text); }
+.geometry-detail-menu > summary:hover { border-color: var(--border-strong); color: var(--text); }
 .drawn-elements-fit:focus-visible,
 .drawn-elements-clear-selection:focus-visible,
 .geometry-persistence-save:focus-visible,
-.surface-detail-menu > summary:focus-visible { outline: 2px solid var(--cv-teal); outline-offset: 2px; }
+.geometry-detail-menu > summary:focus-visible { outline: 2px solid var(--cv-teal); outline-offset: 2px; }
 .drawn-elements-action-footer {
   display: flex;
   min-width: 0;
@@ -8157,16 +8227,16 @@ dialog.geometry-operations-dialog::backdrop { background: rgb(5 26 44 / 58%); ba
 .geometry-persistence--compact .geometry-persistence-message,
 .geometry-persistence--compact .geometry-persistence-actions { flex: 1 0 100%; }
 .drawn-element-row > .geometry-persistence--compact .geometry-persistence-message { margin: 0 4px 4px 42px; }
-.surface-detail-heading > .geometry-back-button { width: 32px; min-width: 32px; min-height: 32px; flex: 0 0 32px; justify-content: center; padding: 0; }
-.surface-detail-heading > .geometry-name-input { min-width: 0; min-height: 34px; flex: 1 1 auto; padding-inline: 7px; font-size: 11px; }
-.surface-detail-heading .geometry-persistence--compact .geometry-persistence-status,
-.surface-detail-heading .geometry-persistence-save,
-.surface-detail-menu > summary { width: 30px; min-width: 30px; height: 30px; min-height: 30px; flex-basis: 30px; }
-.surface-detail-menu { position: relative; flex: 0 0 30px; }
-.surface-detail-menu > summary { list-style: none; }
-.surface-detail-menu > summary::-webkit-details-marker,
-.surface-detail-menu > summary::marker { display: none; content: ""; }
-.surface-detail-menu > .drawn-element-menu-actions { top: calc(100% + 4px); right: 0; }
+.geometry-detail-heading-row > .geometry-back-button { width: 32px; min-width: 32px; min-height: 32px; flex: 0 0 32px; justify-content: center; padding: 0; }
+.geometry-detail-heading-row > .geometry-name-input { min-width: 0; min-height: 34px; flex: 1 1 auto; padding-inline: 7px; font-size: 11px; }
+.geometry-detail-heading-row .geometry-persistence--compact .geometry-persistence-status,
+.geometry-detail-heading-row .geometry-persistence-save,
+.geometry-detail-menu > summary { width: 30px; min-width: 30px; height: 30px; min-height: 30px; flex-basis: 30px; }
+.geometry-detail-menu { position: relative; flex: 0 0 30px; }
+.geometry-detail-menu > summary { list-style: none; }
+.geometry-detail-menu > summary::-webkit-details-marker,
+.geometry-detail-menu > summary::marker { display: none; content: ""; }
+.geometry-detail-menu > .drawn-element-menu-actions { top: calc(100% + 4px); right: 0; }
 .surface-analysis-action--compact { display: contents; }
 .surface-analysis-action--compact .surface-analysis-action__controls { display: contents; }
 .surface-analysis-action--compact .surface-analysis-action__primary {
@@ -8211,11 +8281,11 @@ dialog.geometry-operations-dialog::backdrop { background: rgb(5 26 44 / 58%); ba
   .drawn-elements-action-footer { gap: 4px; }
   .drawn-elements-action-footer > span { flex-basis: 100%; }
   .drawn-elements-action-button { flex: 1 1 auto; }
-  .surface-detail-heading > .geometry-back-button { width: 30px; min-width: 30px; flex-basis: 30px; }
-  .surface-detail-heading .geometry-persistence--compact .geometry-persistence-status,
-  .surface-detail-heading .geometry-persistence-save,
-  .surface-detail-menu > summary { width: 28px; min-width: 28px; height: 30px; flex-basis: 28px; }
-  .surface-detail-menu { flex-basis: 28px; }
+  .geometry-detail-heading-row > .geometry-back-button { width: 30px; min-width: 30px; flex-basis: 30px; }
+  .geometry-detail-heading-row .geometry-persistence--compact .geometry-persistence-status,
+  .geometry-detail-heading-row .geometry-persistence-save,
+  .geometry-detail-menu > summary { width: 28px; min-width: 28px; height: 30px; flex-basis: 28px; }
+  .geometry-detail-menu { flex-basis: 28px; }
   .surface-detail-actions { gap: 4px; }
   .surface-detail-toolbar-button { min-height: 34px; padding-inline: 6px; font-size: 9px; }
 }

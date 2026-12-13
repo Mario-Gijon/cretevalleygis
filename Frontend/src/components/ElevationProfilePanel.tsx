@@ -14,14 +14,9 @@ type ElevationProfilePanelProps = {
 };
 
 const numberFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 0 });
-const decimalFormat = new Intl.NumberFormat("es-ES", { maximumFractionDigits: 1 });
 
 function formatElevation(value: number | null | undefined): string {
   return value === null || value === undefined ? "—" : `${numberFormat.format(value)} m`;
-}
-
-function formatPercent(value: number | undefined): string {
-  return value === undefined ? "—" : `${decimalFormat.format(value)} %`;
 }
 
 function ProfileChart({
@@ -214,32 +209,7 @@ export function ElevationProfilePanel({ name, profile, onClose, onCancel, onSamp
 
       {profile?.message && <p className={`elevation-profile-message${profile.status === "error" ? " elevation-profile-message--error" : ""}`} role={profile.status === "error" ? "alert" : "status"}>{profile.message}</p>}
 
-      {stats && (
-        <>
-          <dl className="elevation-profile-metrics">
-            <div><dt>Recorrido</dt><dd>{formatDistance(stats.totalDistanceMeters)}</dd></div>
-            <div><dt>Inicio · final</dt><dd>{formatElevation(stats.initialElevationMeters)} · {formatElevation(stats.finalElevationMeters)}</dd></div>
-            <div><dt>Mín. · máx.</dt><dd>{formatElevation(stats.minimumElevationMeters)} · {formatElevation(stats.maximumElevationMeters)}</dd></div>
-            <div><dt>Media · relieve</dt><dd>{formatElevation(stats.meanElevationMeters)} · {formatElevation(stats.maximumReliefMeters)}</dd></div>
-            <div><dt>Ascenso · descenso</dt><dd>
-              {stats.cumulativeAscentMeters === null ? "—" : `+${formatDistance(stats.cumulativeAscentMeters)}`}
-              {" · "}
-              {stats.cumulativeDescentMeters === null ? "—" : `−${formatDistance(stats.cumulativeDescentMeters)}`}
-            </dd></div>
-            <div><dt>Cobertura</dt><dd>{formatPercent(stats.coveragePercent)} · {stats.validSampleCount}/{stats.totalSampleCount}</dd></div>
-          </dl>
-          <ProfileChart samples={result.samples} totalDistanceMeters={stats.totalDistanceMeters} onSampleHover={onSampleHover} />
-          <p className="elevation-profile-source">
-            Mapzen Terrain Tiles · Terrarium · z{stats.minimumSourceZoom ?? "—"}–{stats.maximumSourceZoom ?? "—"}
-            {stats.minimumPixelGroundDistanceMeters !== null && stats.maximumPixelGroundDistanceMeters !== null
-              ? ` · píxel nominal ${formatDistance(stats.minimumPixelGroundDistanceMeters)}–${formatDistance(stats.maximumPixelGroundDistanceMeters)}`
-              : " · píxel nominal no disponible"}
-            {` · paso medio ${formatDistance(stats.meanSampleSpacingMeters)} · ${stats.requestedTileCount} peticiones nuevas`}
-          </p>
-        </>
-      )}
-
-      <p className="elevation-profile-disclaimer">Perfil exploratorio: media, ascensos y descensos dependen del muestreo. El píxel nominal no garantiza la resolución nativa del modelo y los huecos sin datos no se interpolan.</p>
+      {stats && <ProfileChart samples={result.samples} totalDistanceMeters={stats.totalDistanceMeters} onSampleHover={onSampleHover} />}
     </section>
   );
 }
