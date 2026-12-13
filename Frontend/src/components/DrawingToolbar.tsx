@@ -192,19 +192,7 @@ export function DrawingToolbar({
             <span>Cancelar</span>
           </Button>
         )}
-        {measurementResult && !(activeMeasurement && drawingInProgress) && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="drawing-action-button"
-            aria-label="Borrar medición"
-            title="Borrar medición temporal"
-            onClick={onClearMeasurements}
-          >
-            <Trash2 size={16} aria-hidden="true" />
-          </Button>
-        )}
-        {selectedCount > 0 && !activeMeasurement && !measurementResult && (
+        {selectedCount > 0 && !activeMeasurement && (
           <Button
             variant="ghost"
             size="small"
@@ -219,18 +207,30 @@ export function DrawingToolbar({
         )}
       </div>
       {(instruction || measurementResult) && (
-        <div className="drawing-instruction" role="status" aria-live="polite">
-          {instruction && !(measurementResult && !activeMeasurement) && <span>{instruction}</span>}
+        <div className={`drawing-instruction${measurementResult ? " drawing-instruction--measurement" : ""}`} role="status" aria-live="polite">
+          {instruction && <span>{instruction}</span>}
           {measurementResult && (
-            <strong className={`measurement-readout ${activeMeasurement && drawingInProgress ? "measurement-readout--provisional" : ""}`}>
-              {activeMeasurement && drawingInProgress ? "Provisional · " : "Medición · "}
-              {measurementResult.kind === "distance" ? formatDistance(measurementResult.value) : formatArea(measurementResult.value)}
-              {measurementResult.kind === "distance" && ` · ${measurementResult.vertices} puntos`}
-              {measurementResult.kind === "area" && ` · ${measurementResult.vertices} vértices`}
-            </strong>
-          )}
-          {measurementResult && !(activeMeasurement && drawingInProgress) && (
-            <span className="measurement-hint">Medición temporal. Pulsa «Borrar medición» para quitarla.</span>
+            <div className="measurement-readout-row">
+              <strong className={`measurement-readout ${activeMeasurement && drawingInProgress ? "measurement-readout--provisional" : ""}`}>
+                {activeMeasurement && drawingInProgress ? "Provisional · " : "Medición · "}
+                {measurementResult.kind === "distance" ? formatDistance(measurementResult.value) : formatArea(measurementResult.value)}
+                {measurementResult.kind === "distance" && ` · ${measurementResult.vertices} puntos`}
+                {measurementResult.kind === "area" && ` · ${measurementResult.vertices} vértices`}
+              </strong>
+              {!(activeMeasurement && drawingInProgress) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="measurement-readout-remove"
+                  aria-label="Eliminar medición"
+                  title="Eliminar medición"
+                  onClick={onClearMeasurements}
+                >
+                  <X size={14} aria-hidden="true" />
+                </Button>
+              )}
+            </div>
           )}
         </div>
       )}

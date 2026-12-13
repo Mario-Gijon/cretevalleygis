@@ -6350,7 +6350,7 @@ button {
   backdrop-filter: blur(10px);
 }
 
-.map-stage--exploring .drawing-instruction {
+.map-stage--exploring .drawing-instruction:not(.drawing-instruction--measurement) {
   display: none;
 }
 
@@ -6358,9 +6358,15 @@ button {
   display: block;
 }
 
+.measurement-readout-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 4px;
+}
+
 .measurement-readout {
   display: block;
-  margin-top: 4px;
   color: var(--cv-blue);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -6374,12 +6380,20 @@ button {
   border-radius: 6px;
 }
 
-.measurement-hint {
-  display: block;
-  margin-top: 4px;
+.measurement-readout-remove {
+  width: 23px;
+  height: 23px;
+  min-height: 23px;
+  flex: 0 0 auto;
+  padding: 0;
+  border-radius: 6px;
   color: var(--muted);
-  font-size: 9px;
-  line-height: 1.4;
+  pointer-events: auto;
+}
+
+.measurement-readout-remove:hover {
+  background: var(--surface);
+  color: var(--text);
 }
 
 .app-shell[data-theme="dark"] .measurement-readout {
