@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertCircle, Check, ChevronDown, CircleHelp, Clock3, LoaderCircle, Play, RefreshCw, Save, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { InfoTooltip } from "@/components/InfoTooltip";
 import type { useSolarAnalysis } from "@/hooks/useSolarAnalysis";
 import type { GeoJSONSurfaceGeometry } from "@/lib/geometry-types";
 import { formatArea } from "@/lib/geometry-metrics";
@@ -69,10 +70,17 @@ function coveragePercent(result: SolarZonalStatistics): number {
 
 function SolarCoverage({ result }: { result: SolarZonalStatistics }) {
   const percentage = coveragePercent(result);
+  const validCellCount = result.quality.valid_cell_count;
+  const validCellLabel = validCellCount === 1 ? "celda válida" : "celdas válidas";
   return (
     <div className="solar-analysis-coverage">
       <div className="solar-analysis-coverage__heading">
-        <span>Cobertura efectiva · {result.quality.valid_cell_count.toLocaleString("es-ES")} celdas válidas</span>
+        <span className="solar-analysis-coverage__label">
+          <span>Cobertura efectiva · {validCellCount.toLocaleString("es-ES")} {validCellLabel}</span>
+          {validCellCount === 1 && <InfoTooltip label="Información sobre la representatividad de una celda solar">
+            Toda el área está representada por una única celda de datos solares. El resultado permite estimar la irradiación media, pero no distinguir pequeñas variaciones dentro del terreno.
+          </InfoTooltip>}
+        </span>
         <strong>{formatPercent(percentage)}</strong>
       </div>
       <div className="solar-analysis-coverage__track" role="img" aria-label={"Cobertura efectiva: " + formatPercent(percentage)}>
@@ -104,12 +112,6 @@ function SolarResults({ result }: { result: SolarZonalStatistics }) {
         <div className="analysis-notice analysis-notice--muted" role="status">
           <CircleHelp size={15} aria-hidden="true" />
           <span>No se encontraron datos solares válidos para esta geometría y producto. Puedes elegir otra fuente o plano de forma explícita.</span>
-        </div>
-      )}
-      {representative === "single_cell" && (
-        <div className="analysis-notice analysis-notice--warning" role="status">
-          <AlertCircle size={15} aria-hidden="true" />
-          <span>Una única celda representa la superficie válida. La cobertura completa y la desviación cero no describen variaciones dentro del píxel.</span>
         </div>
       )}
       {representative === "multiple_cells" && (

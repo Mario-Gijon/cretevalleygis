@@ -1963,6 +1963,10 @@ button {
   color: var(--muted);
   font-size: 9px;
 }
+.solar-analysis-coverage__label { display: inline-flex; min-width: 0; align-items: center; gap: 2px; }
+.solar-analysis-coverage__label .criterion-help > button { width: 18px; height: 18px; justify-content: center; padding: 2px; border: 0; background: transparent; color: var(--muted); }
+.solar-analysis-coverage__label .criterion-help > button:hover { color: var(--text); }
+.solar-analysis-coverage__label .criterion-help [role="tooltip"] { width: min(280px, 68vw); font-size: 11px; line-height: 1.45; }
 
 .solar-analysis-coverage__heading strong {
   color: var(--text);
