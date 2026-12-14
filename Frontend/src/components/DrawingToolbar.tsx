@@ -41,7 +41,7 @@ const tools = [
 ] as const;
 
 const instructions = {
-  navigate: "",
+  navigate: "Arrastra para mover el mapa. Pulsa Explorar o Escape para salir de una herramienta.",
   point: "Pulsa en el mapa para colocar un punto. Se guarda al instante; Escape sale.",
   line: "Añade 2 puntos. Termina con clic derecho, Enter o Terminar; doble clic también funciona. Ctrl+Z deshace; Escape cancela.",
   polygon: "Marca 3 vértices. Termina con clic derecho, Enter o Terminar; doble clic también funciona. Ctrl+Z deshace; Escape cancela.",

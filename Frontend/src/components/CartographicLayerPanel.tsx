@@ -682,10 +682,13 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
     if (visible) activeSelection.includeLayer(id);
     setVisible(id, visible);
   };
-  const toggleVisualLayer = (id: CartographicLayerId) => setLayerVisibility(id, !isVisible(id));
   const removeActiveLayer = (id: CartographicLayerId) => {
     setVisible(id, false);
     activeSelection.removeLayer(id);
+  };
+  const handleVisualLayerCardClick = (id: CartographicLayerId) => {
+    if (isVisible(id)) removeActiveLayer(id);
+    else setLayerVisibility(id, true);
   };
   const renderOpacity = (label: string, id: string, value: number, onChange: (value: number) => void, max = 100) => (
     <label className="topographic-opacity" htmlFor={id}>
@@ -919,7 +922,7 @@ function GlobalCartographicLayerPanel({ props }: { props: GlobalProps }) {
       </div>
       <div className="visual-layer-grid">
         {visualItems.map((item) => <div className="visual-layer-card-wrap" key={item.id}>
-          <button type="button" className={"visual-layer-card" + (isVisible(item.id) ? " is-active" : "")} aria-pressed={isVisible(item.id)} aria-label={(isVisible(item.id) ? "Desactivar " : "Activar ") + item.title} disabled={item.id === SOLAR_CARTOGRAPHIC_LAYER_ID && !props.solarSelectedProduct?.cartographic.available} onClick={() => toggleVisualLayer(item.id)}>
+          <button type="button" className={"visual-layer-card" + (isVisible(item.id) ? " is-active" : "")} aria-pressed={isVisible(item.id)} aria-label={(isVisible(item.id) ? "Retirar " + item.title + " de Capas activas" : "Activar " + item.title)} disabled={item.id === SOLAR_CARTOGRAPHIC_LAYER_ID && !props.solarSelectedProduct?.cartographic.available} onClick={() => handleVisualLayerCardClick(item.id)}>
             <span className={"base-map-preview base-map-preview--" + item.preview} aria-hidden="true" />
             <span className="visual-layer-card__copy"><strong>{item.title}</strong><small>{item.subtitle}</small></span>
             <span className="visual-layer-card__state" aria-hidden="true">{isVisible(item.id) ? "●" : ""}</span>
@@ -1015,6 +1018,10 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
     if (id === "topography:elevation" && layers.topographicElevationRequired) return;
     setVisible(id, false);
     activeSelection.removeLayer(id);
+  };
+  const handleVisualLayerCardClick = (id: CartographicLayerId) => {
+    if (visible(id)) removeActiveLayer(id);
+    else setLayerVisibility(id, true);
   };
   const renderOpacity = (label: string, id: string, value: number, onChange: (value: number) => void) => (
     <label className="topographic-opacity" htmlFor={id}>
@@ -1138,7 +1145,7 @@ function IsolatedTerrainLayerPanel({ props }: { props: IsolatedProps }) {
               : layers.topographicInfo[layerId],
           })),
         ] as Array<{ id: CartographicLayerId; title: string; preview: string; subtitle: string; info: string }>).map((item) => <div className="visual-layer-card-wrap" key={item.id}>
-          <button type="button" className={"visual-layer-card" + (visible(item.id) ? " is-active" : "")} aria-pressed={visible(item.id)} aria-label={(visible(item.id) ? "Desactivar " : "Activar ") + item.title} disabled={item.id.startsWith("topography:") ? !layers.topographicAvailability[item.id.slice(11) as TopographicLayerId] || item.id === "topography:elevation" && layers.topographicElevationRequired : item.id === SOLAR_CARTOGRAPHIC_LAYER_ID && !layers.solarProduct?.cartographic.available} onClick={() => setLayerVisibility(item.id, !visible(item.id))}>
+          <button type="button" className={"visual-layer-card" + (visible(item.id) ? " is-active" : "")} aria-pressed={visible(item.id)} aria-label={(visible(item.id) ? "Retirar " + item.title + " de Capas activas" : "Activar " + item.title)} disabled={item.id.startsWith("topography:") ? !layers.topographicAvailability[item.id.slice(11) as TopographicLayerId] || item.id === "topography:elevation" && layers.topographicElevationRequired : item.id === SOLAR_CARTOGRAPHIC_LAYER_ID && !layers.solarProduct?.cartographic.available} onClick={() => handleVisualLayerCardClick(item.id)}>
             <span className={"base-map-preview base-map-preview--" + item.preview} aria-hidden="true" />
             <span className="visual-layer-card__copy"><strong>{item.title}</strong><small>{item.subtitle}</small></span><span className="visual-layer-card__state" aria-hidden="true">{visible(item.id) ? "●" : ""}</span>
           </button>

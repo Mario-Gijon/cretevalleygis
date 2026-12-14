@@ -21,7 +21,7 @@ function criterionLabel(criterion: IssuePreparationCriterion): string {
   if (!isSolarIssueCriterion(criterion)) return criterion.name;
   const product = criterion.name.match(/PVGIS 6 · (ERA5|SARAH3) · (horizontal|inclinación óptima del producto)/i);
   if (!product) return criterion.name;
-  return `${product[1]} · ${product[2].toLocaleLowerCase("es") === "horizontal" ? "Horizontal" : "Óptima"}`;
+  return `Irradiación ${product[1]} ${product[2].toLocaleLowerCase("es") === "horizontal" ? "horizontal" : "óptima"}`;
 }
 
 function criterionUnit(unit: string): string {
