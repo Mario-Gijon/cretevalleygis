@@ -389,7 +389,7 @@ export default function App() {
   const geometryWorkflowInSidebar = geometrySplit.isOpen || geometryOperationsSpatialReview;
   const [geometryOperationInitialSelection, setGeometryOperationInitialSelection] = useState<string[]>([]);
   const [projectLoadBusy, setProjectLoadBusy] = useState(false);
-  const [issueSelectorOpen, setIssueSelectorOpen] = useState(false);
+  const [issueSelectorOpen, setIssueSelectorOpen] = useState(() => Boolean(draftId));
   const [issueReturnError, setIssueReturnError] = useState<string | null>(null);
   const [projectManagerOpen, setProjectManagerOpen] = useState(() => !dssIssueId);
   const [workspaceFitMessage, setWorkspaceFitMessage] = useState<string | null>(null);
