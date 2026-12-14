@@ -44,6 +44,8 @@ El GIS puede abrirse directamente: si no hay una sesión DSS válida, redirige a
 
 El DSS vuelve a validar la publicación al crear el Issue y guarda una referencia compacta, no las geometrías ni los rásteres. Solo usa mediciones GIS automáticamente en TOPSIS cuando el dominio numérico, las unidades, el rango y la cobertura son compatibles; en otros casos conserva la medición como referencia. Las celdas de valores GIS verificadas quedan bloqueadas durante la evaluación.
 
+En el asistente DSS, cada criterio GIS hoja muestra su modo efectivo («Objective values» o «Expert evaluation»). La representación de una única celda solar se ofrece como información de representatividad, no como advertencia de cobertura; los avisos reales por cobertura parcial o ausencia de datos se conservan. La integración sigue siendo de desarrollo local: el Compose de producción DSS no habilita el puente GIS y el Compose GIS actual está orientado a Vite en loopback. No usar estos valores locales como configuración de despliegue público.
+
 ## PostgreSQL y PostGIS local
 
 El servicio `postgis` utiliza la imagen oficial `postgis/postgis:18-3.7`, fijada al digest verificado para `linux/amd64`. Su volumen Docker `postgis_data` se monta en `/var/lib/postgresql`; `PGDATA` es `/var/lib/postgresql/18/docker`, dentro de ese volumen según el diseño de PostgreSQL 18. Este volumen es independiente de `qgis_world_data`, que conserva los GeoTIFF, datos Natural Earth y proyectos de QGIS. No borres volúmenes para reiniciar los servicios.

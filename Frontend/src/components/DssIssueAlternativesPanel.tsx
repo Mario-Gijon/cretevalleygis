@@ -72,6 +72,28 @@ const PROVENANCE_LABELS: Record<string, string> = {
   zonal_statistics_schema_version: "Esquema estadístico", analysis_configuration_version: "Configuración del análisis",
   pixel_inclusion: "Inclusión de píxeles", reproducibility_limit: "Límite de reproducibilidad",
 };
+const DATA_STATUS_LABELS: Record<string, string> = {
+  available: "Disponible",
+  complete: "Completo",
+  partial_data: "Cobertura parcial",
+  no_valid_data: "Sin datos válidos",
+  no_data: "Sin datos",
+  coverage_unverified: "Cobertura no verificada",
+  insufficient_data: "Datos insuficientes",
+  not_applicable: "No aplicable",
+  pending: "Pendiente",
+  unavailable: "No disponible",
+};
+const WARNING_LABELS: Record<string, string> = {
+  "No positive-area valid raster cells intersect the geometry.": "No hay celdas solares válidas en esta geometría.",
+  "Part of the geometry is outside the product extent or overlaps NoData.": "Parte de la geometría queda fuera del producto o coincide con zonas sin datos.",
+  "Part of the geometry lies outside the product extent.": "Parte de la geometría queda fuera de la cobertura del producto.",
+  "Some intersected native cells have NoData or an invalid raster mask.": "Algunas celdas intersectadas no contienen datos válidos.",
+  "Valid raster cells do not cover the full polygon footprint.": "Los datos ráster no cubren toda la superficie.",
+  "Exact valid-pixel coverage could not be verified within the resource limit.": "No se pudo verificar la cobertura exacta de los píxeles.",
+  "Polygon surface and included pixel surface are approximate; pixel inclusion uses pixel centers.": "La superficie muestreada es aproximada y usa el centro de cada píxel.",
+};
+const SINGLE_CELL_WARNING = "One native raster cell represents the valid surface; full coverage does not describe within-cell variability.";
 
 function record(value: unknown): DetailRecord | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? value as DetailRecord : null;
@@ -85,6 +107,27 @@ function formatDate(value: string | null | undefined) {
   if (!value) return "No disponible";
   const date = new Date(value);
   return Number.isNaN(date.valueOf()) ? value : new Intl.DateTimeFormat("es-ES", { dateStyle: "medium", timeStyle: "short" }).format(date);
+}
+function historicalStatusLabel(value: unknown) {
+  if (typeof value !== "string" || !value.trim()) return "No disponible";
+  return DATA_STATUS_LABELS[value.toLowerCase()] ?? "Estado no disponible";
+}
+function historicalWarningLabel(value: unknown) {
+  const warning = String(value);
+  const prefixed = warning.match(/^(elevation|slope|aspect):\s*(.*)$/i);
+  const prefixLabels: Record<string, string> = { elevation: "Elevación", slope: "Pendiente", aspect: "Orientación" };
+  const message = prefixed?.[2] ?? warning;
+  const translated = WARNING_LABELS[message];
+  if (translated) return prefixed ? `${prefixLabels[prefixed[1].toLowerCase()]}: ${translated}` : translated;
+  const noValid = message.match(/^No valid (elevation|slope|aspect) pixels intersect the polygon\.$/i);
+  if (noValid) return `No hay píxeles válidos de ${prefixLabels[noValid[1].toLowerCase()]} en esta superficie.`;
+  const partial = message.match(/^Only (\d+) of (\d+) included (elevation|slope|aspect) pixels contain valid data\.$/i);
+  if (partial) return `Solo ${partial[1]} de ${partial[2]} píxeles incluidos de ${prefixLabels[partial[3].toLowerCase()]} contienen datos válidos.`;
+  const excluded = message.match(/^(\d+) (negative slope|out-of-range aspect) pixels were excluded as invalid\.$/i);
+  if (excluded) return `Se excluyeron ${excluded[1]} píxeles no válidos de ${excluded[2] === "negative slope" ? "pendiente" : "orientación"}.`;
+  const oneSample = message.match(/^One valid (elevation|slope|aspect) sample represents the source at its native resolution; spatial variability cannot be assessed\.$/i);
+  if (oneSample) return `Una muestra nativa de ${prefixLabels[oneSample[1].toLowerCase()]} no permite evaluar la variación espacial.`;
+  return warning;
 }
 function detailErrorMessage(payload: unknown, fallback: string) {
   const detail = record(payload)?.detail;
@@ -124,7 +167,7 @@ function VariableStatistics({ name, value }: { name: string; value: unknown }) {
   const categories = Array.isArray(distribution?.categories) ? distribution.categories.map(record).filter((item): item is DetailRecord => item !== null) : [];
   const unit = typeof variable.unit === "string" ? variable.unit : "";
   return <section className="dss-alternative-variable">
-    <header><strong>{VARIABLE_LABELS[name] ?? name}</strong><span className={variable.status === "available" ? "is-available" : ""}>{unit ? `Unidad: ${unit} · ` : ""}{variable.status === "available" ? "Disponible" : variable.status === "no_data" ? "Sin datos" : String(variable.status ?? "Estado no indicado")}</span></header>
+    <header><strong>{VARIABLE_LABELS[name] ?? name}</strong><span className={variable.status === "available" ? "is-available" : ""}>{unit ? `Unidad: ${unit} · ` : ""}{historicalStatusLabel(variable.status)}</span></header>
     {statistics && <dl className="dss-alternative-detail-grid">
       {Object.entries(STAT_LABELS).filter(([key]) => typeof statistics[key] === "number").map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{formatNumber(statistics[key], unit)}</dd></div>)}
     </dl>}
@@ -139,7 +182,7 @@ function VariableStatistics({ name, value }: { name: string; value: unknown }) {
     {categories.length > 0 && <div className="dss-alternative-categories" aria-label={`Distribución de ${VARIABLE_LABELS[name] ?? name}`}>
       {categories.map((category) => <div key={String(category.id)}><span>{String(category.label ?? category.id)}</span><strong>{formatNumber(category.percentage, "%")}</strong><small>{formatNumber(category.pixel_count)} px</small></div>)}
     </div>}
-    {Array.isArray(variable.warnings) && variable.warnings.length > 0 && <ul className="dss-alternative-warnings">{variable.warnings.map((warning, index) => <li key={index}>{String(warning)}</li>)}</ul>}
+    {Array.isArray(variable.warnings) && variable.warnings.length > 0 && <ul className="dss-alternative-warnings">{variable.warnings.map((warning, index) => <li key={index}>{historicalWarningLabel(warning)}</li>)}</ul>}
   </section>;
 }
 
@@ -409,11 +452,11 @@ export function DssIssueAlternativesPanel(props: Props) {
                     <div><dt>Inclusión espacial</dt><dd>{String(pixelInclusion?.method ?? "—")}</dd></div>
                   </dl>
                   {Object.keys(VARIABLE_LABELS).map((key) => result[key] ? <VariableStatistics key={key} name={key} value={result[key]} /> : null)}
-                  {Array.isArray(result.warnings) && result.warnings.length > 0 && <ul className="dss-alternative-warnings">{result.warnings.map((warning, index) => <li key={index}>{String(warning)}</li>)}</ul>}
+                  {Array.isArray(result.warnings) && result.warnings.length > 0 && <ul className="dss-alternative-warnings">{result.warnings.map((warning, index) => <li key={index}>{historicalWarningLabel(warning)}</li>)}</ul>}
                 </>}
                 {provenance && <details className="dss-alternative-provenance"><summary>Procedencia y método</summary><dl className="dss-alternative-detail-grid dss-alternative-detail-grid--compact">
                   {Object.entries(PROVENANCE_LABELS).filter(([key]) => provenance[key] !== undefined && provenance[key] !== null).map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{typeof provenance[key] === "object" ? JSON.stringify(provenance[key]) : String(provenance[key])}</dd></div>)}
-                  <div><dt>Estado de datos</dt><dd>{analysis.data_status ?? "—"}</dd></div>
+                  <div><dt>Estado de datos</dt><dd>{historicalStatusLabel(analysis.data_status)}</dd></div>
                 </dl></details>}
               </section>;
             })}
@@ -422,7 +465,9 @@ export function DssIssueAlternativesPanel(props: Props) {
               const coverage = record(analysis.result.coverage);
               const quality = record(analysis.result.quality);
               const representativeness = record(analysis.result.representativeness);
-              const singleCell = representativeness?.state === "single_cell";
+              const singleCell = representativeness?.state === "single_cell" || quality?.valid_cell_count === 1;
+              const solarWarnings = (Array.isArray(analysis.result.warnings) ? analysis.result.warnings : [])
+                .filter((warning) => String(warning) !== SINGLE_CELL_WARNING);
               const plane = analysis.plane === "optimal_surface_tilt" ? "inclinación óptima del producto" : "horizontal";
               return <section className="dss-alternative-analysis dss-alternative-analysis--solar" key={analysis.snapshot_id}>
                 <header><strong>Irradiación solar histórica</strong><span>Resultado publicado · solo lectura</span></header>
@@ -431,12 +476,12 @@ export function DssIssueAlternativesPanel(props: Props) {
                   <div><dt>Media anual ponderada</dt><dd>{formatNumber(statistics?.weighted_mean, "kWh/m²/año")}</dd></div>
                   <div><dt>Cobertura válida</dt><dd>{formatNumber(coverage?.valid_surface_percent, "%")}</dd></div>
                   <div><dt>Celdas válidas</dt><dd>{formatNumber(quality?.valid_cell_count)}</dd></div>
-                  <div><dt>Representatividad</dt><dd>{singleCell ? "Una celda nativa · advertencia" : representativeness?.state === "multiple_cells" ? "Varias celdas" : "No disponible"}</dd></div>
-                  <div><dt>Estado</dt><dd>{analysis.data_status === "available" ? "Completo" : String(analysis.data_status || "No disponible")}</dd></div>
+                  <div><dt>Representatividad</dt><dd>{singleCell ? <>Una celda nativa <InfoTooltip label="Representatividad solar">La superficie válida está representada por una única celda solar nativa. El resultado estima su irradiación media, pero no distingue pequeñas variaciones dentro del terreno.</InfoTooltip></> : representativeness?.state === "multiple_cells" ? "Varias celdas" : "No disponible"}</dd></div>
+                  <div><dt>Estado</dt><dd>{historicalStatusLabel(analysis.data_status)}</dd></div>
                 </dl>
                 <p className="dss-alternative-analysis__meta">Este resultado pertenece al snapshot inmutable de la publicación. La cartografía solar actual del mapa puede mostrar otra versión del producto.</p>
-                {Array.isArray(analysis.result.warnings) && analysis.result.warnings.length > 0
-                  && <ul className="dss-alternative-warnings">{analysis.result.warnings.map((warning, index) => <li key={index}>{String(warning)}</li>)}</ul>}
+                {solarWarnings.length > 0
+                  && <ul className="dss-alternative-warnings">{solarWarnings.map((warning, index) => <li key={index}>{historicalWarningLabel(warning)}</li>)}</ul>}
                 <details className="dss-alternative-provenance"><summary>Procedencia solar</summary><dl className="dss-alternative-detail-grid dss-alternative-detail-grid--compact">
                   <div><dt>Producto</dt><dd>{analysis.product_id}</dd></div>
                   <div><dt>Unidad original</dt><dd>{analysis.unit}</dd></div>

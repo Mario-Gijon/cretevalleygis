@@ -273,7 +273,7 @@ export function IssueCriteriaSummary({
     </div>
     <div className="issue-review-table-header">
       <div><h3>Matriz de revisión</h3><span data-state={coverageError ? "error" : coverage ? "ready" : "pending"}>
-        {coverageError ? "Error de recuperación" : coverage ? `${matrixStatus} · ${partialCells} con cobertura parcial` : matrixStatus}
+        {coverageError ? "Error de recuperación" : coverage ? `${matrixStatus}${partialCells > 0 ? ` · ${partialCells} con cobertura parcial` : ""}` : matrixStatus}
       </span></div>
       <div className="issue-review-table-actions">
         {onStartNewDraft && <Button variant="ghost" size="small" className="issue-review-new-draft" onClick={onStartNewDraft}>Empezar otro borrador</Button>}
