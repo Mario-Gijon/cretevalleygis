@@ -49,7 +49,9 @@ MAX_BUFFER_SUPPORTED_LATITUDE = 84.0
 MAX_WEB_MERCATOR_LATITUDE = 85.0511287798066
 OVERLAY_PROCESSING_CRS = "EPSG:3857"
 SPLIT_AREA_RELATIVE_TOLERANCE = 1e-12
-SPLIT_AREA_ABSOLUTE_TOLERANCE_M2 = 1e-12
+# A WGS84/EPSG:3857 round-trip can leave sub-mm² area noise on small cuts.
+SPLIT_AREA_ABSOLUTE_TOLERANCE_M2 = 1e-6
+SPLIT_AREA_ABSOLUTE_TOLERANCE_MAX_RELATIVE_FRACTION = 1e-6
 SPLIT_AREA_MAX_TOLERANCE_M2 = 1e-3
 SPLIT_LINEAR_TOLERANCE_M = 1e-6
 
@@ -725,9 +727,13 @@ def _check_split_intermediate(geometry: ogr.Geometry, label: str) -> None:
 
 
 def _split_area_tolerance(source_area: float) -> float:
+    absolute_tolerance = min(
+        SPLIT_AREA_ABSOLUTE_TOLERANCE_M2,
+        source_area * SPLIT_AREA_ABSOLUTE_TOLERANCE_MAX_RELATIVE_FRACTION,
+    )
     return min(
         SPLIT_AREA_MAX_TOLERANCE_M2,
-        max(SPLIT_AREA_ABSOLUTE_TOLERANCE_M2, source_area * SPLIT_AREA_RELATIVE_TOLERANCE),
+        max(absolute_tolerance, source_area * SPLIT_AREA_RELATIVE_TOLERANCE),
     )
 
 

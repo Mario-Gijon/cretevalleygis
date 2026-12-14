@@ -760,11 +760,9 @@ class IssuePublicationSelection(_IssueSelection):
 
 
 def publication_identity(principal: Principal, request: IssuePublicationSelection) -> dict[UUID, UUID]:
-    # Keep the byte-for-byte legacy payload for traditional publications. The
-    # optional field is included in solar identity only when it is present.
+    # A missing optional field preserves legacy traditional UUIDs. A current
+    # client-provided fingerprint binds traditional retries to the reviewed data.
     content = request.model_dump(mode="json", by_alias=True, exclude_none=True)
-    if not any(item in SOLAR_OBJECTIVE_CRITERIA_BY_ID for item in request.criteria):
-        content.pop("preparationFingerprint", None)
     identity = _fingerprint({"owner": principal.user_id, "request": content})
     return {
         item.project_id: uuid5(NAMESPACE_URL, f"cretevalley:issue-preparation:{identity}:{item.project_id}")
@@ -816,8 +814,20 @@ async def publish_issue_preparation(
     comparison_selection = payload.model_copy(update={"criteria": traditional_ids})
     identities = publication_identity(principal, payload)
     publication_ids = list(identities.values())
-    # Both publication modes serialize on the same logical preparation identity.
-    # Traditional UUIDv5 identities remain byte-for-byte unchanged for retries.
+    result_identities = identities
+    legacy_identities = None
+    if payload.preparation_fingerprint is not None and not solar_ids:
+        legacy_request = payload.model_copy(update={"preparation_fingerprint": None})
+        legacy_identities = publication_identity(principal, legacy_request)
+    expected_identity_sets = [set(publication_ids)]
+    if legacy_identities is not None:
+        legacy_identity_set = set(legacy_identities.values())
+        if legacy_identity_set != expected_identity_sets[0]:
+            expected_identity_sets.append(legacy_identity_set)
+    query_publication_ids = list(dict.fromkeys(
+        publication_ids + (list(legacy_identities.values()) if legacy_identities is not None else [])
+    ))
+    # Both publication modes serialize on the same logical draft version.
     lock_key = publication_lock_key(principal, payload)
 
     try:
@@ -828,18 +838,40 @@ async def publish_issue_preparation(
                 "WHERE owner_user_id = %s AND ("
                 "(source_comparison_id = %s AND source_comparison_version = %s "
                 "AND publication_payload->'source'->>'kind' = 'issue_preparation') OR id = ANY(%s))",
-                (principal.user_id, payload.draft_id, payload.draft_version, publication_ids),
+                (principal.user_id, payload.draft_id, payload.draft_version, query_publication_ids),
             )
             existing = await existing_cursor.fetchall()
             if existing:
                 existing_by_id = {row["id"]: _json_document(row["publication_payload"]) for row in existing}
-                expected_ids = set(publication_ids)
-                if set(existing_by_id) != expected_ids:
+                existing_ids = set(existing_by_id)
+                matching_identity = next(
+                    (candidate for candidate in expected_identity_sets if candidate == existing_ids),
+                    None,
+                )
+                if matching_identity is None:
+                    if payload.preparation_fingerprint is not None and not solar_ids:
+                        current_comparisons = await prepare_issue_comparisons(
+                            connection, principal, comparison_selection, lock=True,
+                        )
+                        current_fingerprint_body = _preparation_fingerprint_payload(
+                            principal, payload, current_comparisons, None,
+                        )
+                        if not hmac.compare_digest(
+                            _preparation_fingerprint(current_fingerprint_body),
+                            payload.preparation_fingerprint,
+                        ):
+                            raise HTTPException(status_code=409, detail={
+                                "code": "preparation_changed",
+                                "message": "La preparación cambió desde la revisión. Actualiza y revisa de nuevo los valores antes de publicar.",
+                                "preparation_format_version": PREPARATION_FINGERPRINT_FORMAT,
+                            })
                     raise HTTPException(status_code=409, detail={
                         "code": "publication_set_conflict",
                         "message": "This draft version already has a different or incomplete immutable GIS publication set.",
                     })
-                if payload.criteria and any(
+                if legacy_identities is not None and matching_identity == set(legacy_identities.values()):
+                    result_identities = legacy_identities
+                if solar_ids and any(
                     (document.get("preparation_identity") or {}).get("fingerprint") != payload.preparation_fingerprint
                     for document in existing_by_id.values()
                 ):
@@ -847,6 +879,39 @@ async def publish_issue_preparation(
                         "code": "preparation_fingerprint_conflict",
                         "message": "This draft version was already published from a different reviewed preparation.",
                     })
+                if (
+                    legacy_identities is not None
+                    and existing_ids == set(legacy_identities.values())
+                    and existing_ids != set(publication_ids)
+                ):
+                    # Publications made before traditional fingerprints were
+                    # part of their UUID may be recovered only when the current
+                    # review still matches both the supplied fingerprint and
+                    # the immutable archived comparison.
+                    comparisons = await prepare_issue_comparisons(
+                        connection, principal, comparison_selection, lock=True,
+                    )
+                    fingerprint_body = _preparation_fingerprint_payload(
+                        principal, payload, comparisons, None,
+                    )
+                    computed_fingerprint = _preparation_fingerprint(fingerprint_body)
+                    if not hmac.compare_digest(computed_fingerprint, payload.preparation_fingerprint):
+                        raise HTTPException(status_code=409, detail={
+                            "code": "preparation_changed",
+                            "message": "La preparación cambió desde la revisión. Actualiza y revisa de nuevo los valores antes de publicar.",
+                            "preparation_format_version": PREPARATION_FINGERPRINT_FORMAT,
+                        })
+                    for project_id, comparison in comparisons.items():
+                        legacy_document = existing_by_id[legacy_identities[project_id]]
+                        archived_comparison = legacy_document.get("comparison")
+                        if (
+                            not isinstance(archived_comparison, dict)
+                            or archived_comparison.get("content_fingerprint") != _comparison_fingerprint(comparison)
+                        ):
+                            raise HTTPException(status_code=409, detail={
+                                "code": "preparation_fingerprint_conflict",
+                                "message": "La publicación histórica no coincide con la preparación revisada actual.",
+                            })
                 published = existing_by_id
             else:
                 comparisons = await prepare_issue_comparisons(connection, principal, comparison_selection, lock=True)
@@ -878,7 +943,10 @@ async def publish_issue_preparation(
                     )
                 fingerprint_body = _preparation_fingerprint_payload(principal, payload, comparisons, solar_resolved)
                 computed_fingerprint = _preparation_fingerprint(fingerprint_body)
-                if solar_ids and not hmac.compare_digest(computed_fingerprint, payload.preparation_fingerprint or ""):
+                if (
+                    payload.preparation_fingerprint is not None
+                    and not hmac.compare_digest(computed_fingerprint, payload.preparation_fingerprint)
+                ):
                     raise HTTPException(status_code=409, detail={
                         "code": "preparation_changed",
                         "message": "La preparación cambió desde la revisión. Actualiza y revisa de nuevo los valores antes de publicar.",
@@ -964,7 +1032,8 @@ async def publish_issue_preparation(
                         (publication_id, project_id, payload.draft_id, payload.draft_version, _fingerprint(document), Jsonb(document), principal.user_id),
                     )
                     published[publication_id] = document
-            body = {"publications": [_draft_publication_result(item, published[item]) for item in publication_ids]}
+            result_ids = list(result_identities.values())
+            body = {"publications": [_draft_publication_result(item, published[item]) for item in result_ids]}
             _assert_response_size(body)
     except Error as error:
         raise _database_error(error) from error

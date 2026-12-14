@@ -130,6 +130,18 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def publication_count(self, draft_id: str) -> int:
+        async def run() -> int:
+            async with await psycopg.AsyncConnection.connect(DATABASE_URL, row_factory=dict_row) as connection:
+                cursor = await connection.execute(
+                    "SELECT count(*) AS count FROM gis.objective_comparison_publications "
+                    "WHERE owner_user_id = %s AND source_comparison_id = %s",
+                    (OWNER_ID, UUID(draft_id)),
+                )
+                return int((await cursor.fetchone())["count"])
+
+        return asyncio.run(run())
+
     def create_geometry(self, project: dict, geometry: dict, name: str) -> dict:
         project_path = f"/api/projects/{project['id']}"
         status, _, created = http_request("POST", f"{project_path}/geometries", {"name": name, "geometry": geometry})
@@ -309,6 +321,200 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
         )
         self.assertEqual(retry_status, 200, retry)
         self.assertEqual(retry["publications"][0]["id"], str(expected_id))
+        self.assertEqual(self.publication_count(request["draftId"]), 1)
+
+        # A current client can safely recover this legacy-ID archive when its
+        # fingerprint still matches the immutable comparison.
+        preview_status, _, preview = http_request("POST", "/api/issue-preparation/preview", {
+            "alternatives": request["alternatives"], "criteria": request["criteria"],
+        }, headers=service_headers)
+        self.assertEqual(preview_status, 200, preview)
+        current_retry = {**request, "preparationFingerprint": preview["preparation_fingerprint"]}
+        current_retry_status, _, current_retry_result = http_request(
+            "POST", "/api/issue-preparation/publications", current_retry, headers=service_headers,
+        )
+        self.assertEqual(current_retry_status, 200, current_retry_result)
+        self.assertEqual(current_retry_result["publications"][0]["id"], str(expected_id))
+        self.assertEqual(self.publication_count(request["draftId"]), 1)
+
+        geometry_path = f"/api/projects/{self.project_a['id']}/geometries/{geometry['id']}"
+        get_status, geometry_headers, current_geometry = http_request("GET", geometry_path)
+        self.assertEqual(get_status, 200, current_geometry)
+        changed_geometry = rectangle(24.72, 35.18, 24.74, 35.195)
+        edit_status, _, edited = http_request(
+            "PATCH", geometry_path, {"geometry": changed_geometry}, {"If-Match": geometry_headers["ETag"]},
+        )
+        self.assertEqual(edit_status, 200, edited)
+        stale_current_retry = {
+            **current_retry,
+            "alternatives": [{**request["alternatives"][0], "version": edited["version"]}],
+        }
+        stale_status, _, stale = http_request(
+            "POST", "/api/issue-preparation/publications", stale_current_retry, headers=service_headers,
+        )
+        self.assertEqual(stale_status, 409, stale)
+        self.assertEqual(stale["detail"]["code"], "preparation_changed")
+        # The old, fingerprint-free request can still retrieve its immutable archive.
+        legacy_history_status, _, legacy_history = http_request(
+            "POST", "/api/issue-preparation/publications", request, headers=service_headers,
+        )
+        self.assertEqual(legacy_history_status, 200, legacy_history)
+        self.assertEqual(legacy_history["publications"][0]["id"], str(expected_id))
+        self.assertEqual(self.publication_count(request["draftId"]), 1)
+
+    def test_traditional_publication_rejects_fingerprint_after_geometry_changes(self) -> None:
+        geometry = self.create_geometry(
+            self.project_a, rectangle(-3.80, 37.765, -3.79, 37.775),
+            "Traditional stale fingerprint",
+        )
+        geometry_path = f"/api/projects/{self.project_a['id']}/geometries/{geometry['id']}"
+        alternative = {
+            "projectId": self.project_a["id"], "geometryId": geometry["id"], "version": geometry["version"],
+        }
+        service_headers = {
+            "X-GIS-Service-Token": os.environ["GIS_SERVICE_TOKEN"],
+            "X-GIS-Actor-User": OWNER_ID,
+        }
+        preview_status, _, preview = http_request("POST", "/api/issue-preparation/preview", {
+            "alternatives": [alternative], "criteria": ["geometry-area-ha"],
+        }, headers=service_headers)
+        self.assertEqual(preview_status, 200, preview)
+
+        get_status, geometry_headers, _ = http_request("GET", geometry_path)
+        self.assertEqual(get_status, 200)
+        edit_status, _, edited = http_request(
+            "PATCH", geometry_path,
+            {"geometry": rectangle(-3.801, 37.765, -3.79, 37.775)},
+            {"If-Match": geometry_headers["ETag"]},
+        )
+        self.assertEqual(edit_status, 200, edited)
+        stale_request = {
+            "draftId": str(uuid4()),
+            "draftVersion": 1,
+            "alternatives": [{**alternative, "version": edited["version"]}],
+            "criteria": ["geometry-area-ha"],
+            "preparationFingerprint": preview["preparation_fingerprint"],
+        }
+        status, _, error = http_request(
+            "POST", "/api/issue-preparation/publications", stale_request, headers=service_headers,
+        )
+        self.assertEqual(status, 409, error)
+        self.assertEqual(error["detail"]["code"], "preparation_changed")
+        self.assertEqual(self.publication_count(stale_request["draftId"]), 0)
+
+    def test_current_traditional_fingerprint_retry_and_changed_review(self) -> None:
+        geometry = self.create_geometry(
+            self.project_a, rectangle(-3.795, 37.765, -3.785, 37.775),
+            "Fingerprinted traditional publication",
+        )
+        alternative = {
+            "projectId": self.project_a["id"], "geometryId": geometry["id"], "version": geometry["version"],
+        }
+        service_headers = {
+            "X-GIS-Service-Token": os.environ["GIS_SERVICE_TOKEN"],
+            "X-GIS-Actor-User": OWNER_ID,
+        }
+        draft_id = str(uuid4())
+        preview_status, _, preview = http_request("POST", "/api/issue-preparation/preview", {
+            "alternatives": [alternative], "criteria": ["geometry-area-ha"],
+        }, headers=service_headers)
+        self.assertEqual(preview_status, 200, preview)
+        request = {
+            "draftId": draft_id,
+            "draftVersion": 1,
+            "alternatives": [alternative],
+            "criteria": ["geometry-area-ha"],
+            "preparationFingerprint": preview["preparation_fingerprint"],
+        }
+
+        first_status, _, first = http_request(
+            "POST", "/api/issue-preparation/publications", request, headers=service_headers,
+        )
+        self.assertEqual(first_status, 200, first)
+        publication_id = first["publications"][0]["id"]
+        read_status, _, document = http_request(
+            "GET", f"/api/objective-comparison-publications/{publication_id}",
+        )
+        self.assertEqual(read_status, 200, document)
+        self.assertEqual(document["publication_schema_version"], "objective-comparison-publication-1.1")
+        self.assertNotIn("preparation_identity", document)
+        self.assertEqual(self.publication_count(draft_id), 1)
+
+        retry_status, _, retry = http_request(
+            "POST", "/api/issue-preparation/publications", request, headers=service_headers,
+        )
+        self.assertEqual(retry_status, 200, retry)
+        self.assertEqual(retry["publications"][0]["id"], publication_id)
+        self.assertEqual(self.publication_count(draft_id), 1)
+
+        # Exact retries recover the frozen publication even if the live geometry
+        # changes later; a different current review for the same draft conflicts.
+        geometry_path = f"/api/projects/{self.project_a['id']}/geometries/{geometry['id']}"
+        get_status, geometry_headers, _ = http_request("GET", geometry_path)
+        self.assertEqual(get_status, 200)
+        edit_status, _, edited = http_request(
+            "PATCH", geometry_path,
+            {"geometry": rectangle(-3.796, 37.765, -3.785, 37.775)},
+            {"If-Match": geometry_headers["ETag"]},
+        )
+        self.assertEqual(edit_status, 200, edited)
+        immutable_retry_status, _, immutable_retry = http_request(
+            "POST", "/api/issue-preparation/publications", request, headers=service_headers,
+        )
+        self.assertEqual(immutable_retry_status, 200, immutable_retry)
+        self.assertEqual(immutable_retry["publications"][0]["id"], publication_id)
+
+        updated_alternative = {**alternative, "version": edited["version"]}
+        updated_preview_status, _, updated_preview = http_request("POST", "/api/issue-preparation/preview", {
+            "alternatives": [updated_alternative], "criteria": ["geometry-area-ha"],
+        }, headers=service_headers)
+        self.assertEqual(updated_preview_status, 200, updated_preview)
+        changed_request = {
+            **request,
+            "alternatives": [updated_alternative],
+            "preparationFingerprint": updated_preview["preparation_fingerprint"],
+        }
+        conflict_status, _, conflict = http_request(
+            "POST", "/api/issue-preparation/publications", changed_request, headers=service_headers,
+        )
+        self.assertEqual(conflict_status, 409, conflict)
+        self.assertEqual(conflict["detail"]["code"], "publication_set_conflict")
+        self.assertEqual(self.publication_count(draft_id), 1)
+
+        # A fingerprint reviewed before a geometry change cannot create a first
+        # publication, even when the request uses the new optimistic-lock token.
+        stale_geometry = self.create_geometry(
+            self.project_a, rectangle(-3.80, 37.765, -3.79, 37.775), "Stale fingerprint geometry",
+        )
+        stale_path = f"/api/projects/{self.project_a['id']}/geometries/{stale_geometry['id']}"
+        stale_alternative = {
+            "projectId": self.project_a["id"], "geometryId": stale_geometry["id"], "version": stale_geometry["version"],
+        }
+        stale_preview_status, _, stale_preview = http_request("POST", "/api/issue-preparation/preview", {
+            "alternatives": [stale_alternative], "criteria": ["geometry-area-ha"],
+        }, headers=service_headers)
+        self.assertEqual(stale_preview_status, 200, stale_preview)
+        stale_draft_id = str(uuid4())
+        _, stale_headers, _ = http_request("GET", stale_path)
+        changed_status, _, changed = http_request(
+            "PATCH", stale_path,
+            {"geometry": rectangle(-3.801, 37.765, -3.79, 37.775)},
+            {"If-Match": stale_headers["ETag"]},
+        )
+        self.assertEqual(changed_status, 200, changed)
+        stale_request = {
+            "draftId": stale_draft_id,
+            "draftVersion": 1,
+            "alternatives": [{**stale_alternative, "version": changed["version"]}],
+            "criteria": ["geometry-area-ha"],
+            "preparationFingerprint": stale_preview["preparation_fingerprint"],
+        }
+        stale_publish_status, _, stale_error = http_request(
+            "POST", "/api/issue-preparation/publications", stale_request, headers=service_headers,
+        )
+        self.assertEqual(stale_publish_status, 409, stale_error)
+        self.assertEqual(stale_error["detail"]["code"], "preparation_changed")
+        self.assertEqual(self.publication_count(stale_draft_id), 0)
 
     def test_solar_and_traditional_publications_share_draft_version_exclusion(self) -> None:
         product = irradiation_product("SARAH3", "horizontal")

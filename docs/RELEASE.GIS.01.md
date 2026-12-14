@@ -195,6 +195,41 @@ La lectura de snapshots solares tras reiniciar falló inicialmente por la config
 
 No se detectaron fallos P0. El backend está actualizado y los dos defectos confirmados quedaron corregidos. La advertencia de chunks grandes es una limitación no bloqueante para esta validación.
 
+## Cierre práctico complementario — 14 de diciembre de 2026
+
+Esta sección actualiza las filas del inventario anterior para las que se obtuvo evidencia práctica adicional en el navegador y en regresiones focalizadas. No amplía el alcance a DSS ni convierte los casos no ejecutados en aprobados.
+
+### Defectos confirmados y correcciones
+
+| Área | Causa confirmada | Corrección y evidencia |
+|---|---|---|
+| Reintento de publicación GIS tradicional | Un cliente actual podía revisar con fingerprint, generar el UUID nuevo y, al recuperar un archivo legacy inmutable, recibir 409 aunque el contenido siguiera coincidiendo. La rama de revisión existente tampoco comprobaba siempre que un fingerprint actual siguiera representando geometría y análisis vigentes. | La identidad mantiene el UUID legacy para peticiones sin fingerprint y distingue peticiones actuales con fingerprint. La recuperación de archivos legacy valida fingerprint y comparación archivada; publicaciones solares mantienen su validación específica. Las cuatro regresiones Postgres focalizadas pasaron en una base desechable. Se cubren primera publicación, reintento sin duplicado, identidad histórica, fingerprint obsoleto y conflicto de revisión. No se modificaron publicaciones históricas ni DSS. |
+| División de Área 2 | Una ida y vuelta de la geometría por WGS84/EPSG:3857 producía residuos de área de aproximadamente `3,79 × 10⁻⁷ m²` en una partición válida, por encima de la tolerancia absoluta anterior (`1 × 10⁻¹² m²`), y la rechazaba. | La tolerancia absoluta se elevó a `1 × 10⁻⁶ m²` y se limita además a `1 × 10⁻⁶` del área de origen, con el tope existente. Cuatro regresiones de división pasaron: la geometría irregular real de Área 2, particiones básicas, pérdida/expansión/solape deliberados y piezas microscópicas. No se debilita la detección de particiones incompletas ni de piezas solapadas. |
+
+### Recorridos funcionales realmente completados
+
+| Flujo | Estado y evidencia |
+|---|---|
+| Operaciones geométricas | PASS. En el proyecto QA se obtuvieron y guardaron resultados de unión, intersección, diferencia, diferencia simétrica, buffer interior y exterior, envolvente convexa y simplificación. Una división de Área 2 produjo dos piezas (aprox. 1,06 ha y 5.014,64 m²); la superficie original permaneció intacta. Un corte fuera del polígono produjo cero tramos y cero piezas, sin añadir geometrías. |
+| Herramientas, edición y análisis de línea | PASS. Se recorrieron punto, línea y área; selección desde la interfaz, edición de un vértice, guardado y recuperación; mediciones de distancia y superficie; inspección; perfil de elevación, lectura de su gráfica, invalidación del perfil al editar la línea y recálculo. La longitud de Línea 1 cambió de 333,5 a 364,52 m al editarse, y su perfil anterior dejó de presentarse como vigente. |
+| Guardado y recuperación | PASS. Tras guardar las piezas de la división, el proyecto QA mostró 15 geometrías. Después de recargar, las 15 aparecieron guardadas. Área 2 recuperó elevación media `777,4 m`, pendiente media `12,6 %`, desnivel máximo `18,9 m` y los cuatro resultados solares (`1768`, `1967,8`, `1884,3`, `2176,2 kWh/m²/año`). |
+| Comparador independiente | PASS. Área 1 y Área 2 mostraron la matriz de 25 criterios; los cuatro valores solares coincidieron con los de las fichas individuales. No se guardó una matriz ni se inició una publicación. |
+| Visores 3D | PASS. El 3D general abrió y permitió la transición de vuelta a 2D. El visor aislado representó una geometría compuesta multipolígono y, al cierre, Área 2 con análisis guardados: malla y textura visibles, extensión con entorno, volumen, elevación relativa, leyenda y cobertura de cuadrícula 120/120. Se comprobaron controles de volumen/superficie, exageración y capas; preferencias se restauraron al reabrir. |
+| Cancelación y conservación | PASS parcial. El intento de división sin tramos dentro de Área 2 no dejó piezas ni alteró la entrada; se cerró el flujo y la lista persistida mantuvo sus 15 elementos. No se ejecutó una campaña separada de cancelación para cada tipo de operación. |
+| Viewport reducido | PASS con observación. A 1024 × 768 y tema claro, la aplicación siguió utilizable; la barra del mapa se distribuyó en dos filas y el control Inspeccionar quedó debajo, ocupando parte del área visible del mapa. Se restauró el tema oscuro y la ventana normal. No se corrigió este comportamiento porque no se pidió un ajuste visual en este cierre. |
+
+### Inventario corregido y límites de la evidencia
+
+Los recorridos anteriores sustituyen los estados `NOT TESTED` de las filas de dibujo/edición, medición, perfil de línea, operaciones geométricas, recuperación del proyecto, comparación de 25 criterios y apertura/uso básico de los dos visores. Siguen sin probarse de forma dedicada: selección por clic en polígonos superpuestos; autointersecciones y geometrías degeneradas; cancelación de análisis, peticiones lentas o fallidas, cambio de proyecto con cambios sucios y selección durante una solicitud; cada combinación de mapas base/capas y todas las opciones de cámara/estilo; viewports móviles y accesibilidad; rendimiento de navegador; transferencia GIS–DSS. La comprobación de NASA GIBS y su máscara oficial continúa pendiente: no se afirma cobertura visual válida para las teselas oscuras observadas.
+
+La consulta comparativa y el 3D se comprobaron sobre el mismo proyecto QA y datos persistidos, pero no se creó ningún Issue ni se ejecutó transferencia o publicación a DSS. Los 15 elementos sintéticos se conservaron; no se borraron datos del proyecto.
+
+### Preparación resultante
+
+**Apto para una demostración de escritorio de los recorridos verificados, con reservas.** No se encontró un defecto bloqueante activo en publicación GIS, operaciones, guardado/recuperación, comparación o modelos 3D dentro de los casos ejecutados. La validez visual de NASA y las filas pendientes de la matriz anterior siguen siendo límites expresos; por ello, esta conclusión no es una certificación integral ni una aprobación para producción.
+
+El navegador queda en el proyecto `RELEASE.GIS.01 QA 20261213`, ficha de Área 2, con su modelo 3D aislado abierto. Se conserva sin modificar y fuera de este commit el diff local de `CartographicLayerPanel.tsx` y `DrawingToolbar.tsx`; el navegador muestra el código local de desarrollo.
+
 ### Cambios locales protegidos
 
 Se revisaron los diffs locales de `CartographicLayerPanel.tsx` y `DrawingToolbar.tsx`; ambos permanecieron intactos y fuera del staging/commit. El único cambio de producto de esta actualización está en el backend GIS; se publica junto con este informe. El frontend abierto es el de desarrollo en `http://localhost:5177/`.

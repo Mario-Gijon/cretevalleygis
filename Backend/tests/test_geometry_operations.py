@@ -971,6 +971,21 @@ class GeometryOperationTests(unittest.TestCase):
                 self.assertEqual(source, original)
                 self.assertEqual(result, self.split(source, *cuts), "equivalent requests must keep a deterministic piece order")
 
+    def test_split_small_irregular_area_survives_wgs84_serialization_round_trip(self) -> None:
+        source = polygon([
+            [-3.814402327543487, 37.76959054835319],
+            [-3.8120413341356993, 37.76959054835319],
+            [-3.81311451355289, 37.77094697575319],
+            [-3.814402327543487, 37.76959054835319],
+        ])
+        cutter = line((-3.815, 37.7703), (-3.8115, 37.7703))
+        original = json.loads(json.dumps(source))
+
+        result = self.split(source, cutter)
+
+        self.assert_split_pieces_reconstruct(source, result, 2)
+        self.assertEqual(source, original)
+
     def test_split_handles_closed_cuts_duplicates_and_multilinestring_equivalence(self) -> None:
         source = rectangle(0, 0, 1, 1)
         closed = line((0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75), (0.25, 0.25))
@@ -1216,8 +1231,8 @@ class GeometryOperationTests(unittest.TestCase):
 
     def test_split_rejects_deliberate_partition_loss_expansion_and_overlap(self) -> None:
         source = projected_geometry(rectangle(0, 0, 1, 1), 3857)
-        self.assertEqual(_split_area_tolerance(0), 1e-12)
-        self.assertEqual(_split_area_tolerance(1e5), 1e-7)
+        self.assertEqual(_split_area_tolerance(0), 0)
+        self.assertEqual(_split_area_tolerance(1e5), 1e-6)
         self.assertEqual(_split_area_tolerance(1e12), 1e-3)
         incomplete = projected_geometry(rectangle(0, 0, 0.5, 1), 3857)
         expanded = projected_geometry(rectangle(-0.1, 0, 1.1, 1), 3857)
@@ -1256,14 +1271,18 @@ class GeometryOperationTests(unittest.TestCase):
         _validate_split_partition(source_with_vertex_contact, vertex_only, label="shared vertex")
 
         tiny = ogr.CreateGeometryFromJson(json.dumps(rectangle(0, 0, 1e-7, 1e-7)))
+        self.assertEqual(_split_area_tolerance(tiny.GetArea()), tiny.GetArea() * 1e-6)
         tiny_reordered = ogr.CreateGeometryFromJson(json.dumps(polygon(
             [[1e-7, 1e-7], [1e-7, 0], [0, 0], [0, 1e-7], [1e-7, 1e-7]],
         )))
-        self.assertLess(tiny.GetArea(), _split_area_tolerance(tiny.GetArea()))
+        self.assertGreater(tiny.GetArea(), _split_area_tolerance(tiny.GetArea()))
         self.assertTrue(tiny.SymDifference(tiny_reordered).IsEmpty())
         self.assertTrue(_split_has_overlapping_interiors([tiny.Clone(), tiny_reordered], 1e-12))
         with self.assertRaisesRegex(GeometryOperationError, "solapan"):
             _validate_split_partition(tiny, [tiny.Clone(), tiny_reordered], label="tiny duplicate")
+        missing_half = ogr.CreateGeometryFromJson(json.dumps(rectangle(0, 0, 0.5e-7, 1e-7)))
+        with self.assertRaisesRegex(GeometryOperationError, "pierden, añaden o solapan"):
+            _validate_split_partition(tiny, [missing_half], label="tiny incomplete partition")
 
     def test_split_checks_pairwise_overlap_even_when_area_residual_is_negative(self) -> None:
         source = ogr.CreateGeometryFromJson(json.dumps(rectangle(0, 0, 3, 3)))
