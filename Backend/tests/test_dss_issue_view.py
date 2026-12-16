@@ -134,6 +134,7 @@ class DssIssueViewTests(IsolatedAsyncioTestCase):
     async def test_saved_decision_result_is_optional_and_forwarded_without_expert_data(self) -> None:
         decision = {
             "version": 1,
+            "discriminates": False,
             "ranking": [{"alternativeId": ALTERNATIVE_ID, "name": "A", "score": 0.75, "rank": 1}],
             "criteria": [{"id": "criterion", "name": "Area", "type": "benefit",
                           "evaluationMode": "objective", "unit": "ha", "weight": 1}],
@@ -145,10 +146,12 @@ class DssIssueViewTests(IsolatedAsyncioTestCase):
             result = await dss_issue_view.get_issue_alternatives(ISSUE_ID, issue_request())
         self.assertEqual(result["decisionResult"]["ranking"], decision["ranking"])
         self.assertEqual(result["decisionResult"]["criteria"], decision["criteria"])
+        self.assertIs(result["decisionResult"]["discriminates"], False)
         self.assertNotIn("privateEvaluations", result["decisionResult"])
         self.assertIsNone(dss_issue_view._decision_result(None))
         for invalid in (
             {**decision, "version": 2},
+            {**decision, "discriminates": "false"},
             {**decision, "ranking": [{**decision["ranking"][0], "score": float("nan")}]},
             {**decision, "criteria": [{**decision["criteria"][0], "weight": -1}]},
         ):

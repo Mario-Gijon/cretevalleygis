@@ -375,6 +375,7 @@ export function DssIssueAlternativesPanel(props: Props) {
       </div>
       {decisionResult?.version === 1 && <details className="dss-issue-comparison">
         <summary>Resultado de la decisión <span>{decisionResult.ranking.length}</span></summary>
+        {decisionResult.discriminates === false && <p role="status">Los criterios no distinguen las alternativas. Todas comparten posición.</p>}
         <div className="dss-issue-matrix-wrap"><table className="dss-issue-matrix">
           <thead><tr><th>Posición</th><th>Alternativa</th><th>Puntuación</th></tr></thead>
           <tbody>{decisionResult.ranking.map((item) => <tr key={item.alternativeId}>

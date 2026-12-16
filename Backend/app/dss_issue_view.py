@@ -42,6 +42,8 @@ def _decision_result(value: Any) -> dict[str, Any] | None:
         raise HTTPException(status_code=502, detail="DSS returned an invalid decision result.")
     ranking = value["ranking"]
     criteria = value["criteria"]
+    if "discriminates" in value and type(value["discriminates"]) is not bool:
+        raise HTTPException(status_code=502, detail="DSS returned invalid decision diagnostics.")
     if any(not isinstance(item, dict) or not isinstance(item.get("alternativeId"), str)
            or not isinstance(item.get("name"), str) or not finite_number(item.get("score"))
            or type(item.get("rank")) is not int or item["rank"] < 1 for item in ranking):
@@ -53,6 +55,7 @@ def _decision_result(value: Any) -> dict[str, Any] | None:
         raise HTTPException(status_code=502, detail="DSS returned invalid decision criteria.")
     return {
         "version": 1,
+        **({"discriminates": value["discriminates"]} if "discriminates" in value else {}),
         "ranking": [{key: item[key] for key in ("alternativeId", "name", "score", "rank")} for item in ranking],
         "criteria": [{key: item.get(key) for key in ("id", "name", "type", "evaluationMode", "unit", "weight")} for item in criteria],
     }

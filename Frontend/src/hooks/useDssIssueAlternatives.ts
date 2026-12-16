@@ -38,6 +38,7 @@ export type DssIssueCriterion = {
 };
 export type DssDecisionResult = {
   version: 1;
+  discriminates?: boolean;
   ranking: Array<{ alternativeId: string; name: string; score: number; rank: number }>;
   criteria: Array<{ id: string; name: string; type: string; evaluationMode: "objective" | "expert"; unit: string | null; weight: number }>;
 };
