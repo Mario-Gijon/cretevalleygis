@@ -36,9 +36,15 @@ export type DssIssueCriterion = {
   unit: string; autoEvaluation: boolean;
   values: Array<{ alternativeId: string; value: number | null; status: string; unit: string }>;
 };
+export type DssDecisionResult = {
+  version: 1;
+  ranking: Array<{ alternativeId: string; name: string; score: number; rank: number }>;
+  criteria: Array<{ id: string; name: string; type: string; evaluationMode: "objective" | "expert"; unit: string | null; weight: number }>;
+};
 type IssueContext = {
   issue: { id: string; name: string; status: "active" | "finished" };
   alternatives: DssIssueAlternative[]; criteria: DssIssueCriterion[];
+  decisionResult?: DssDecisionResult;
   snapshot: "frozen_issue_sources"; terrainModel: "current_cartography";
 };
 const COLORS = ["#134f8a", "#d97706", "#008c86", "#7c3aed", "#c2415b", "#475569", "#65a30d", "#0369a1"];

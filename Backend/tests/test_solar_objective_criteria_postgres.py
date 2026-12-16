@@ -436,8 +436,8 @@ class SolarObjectivePostgresIntegrationTests(unittest.TestCase):
             "GET", f"/api/objective-comparison-publications/{publication_id}",
         )
         self.assertEqual(read_status, 200, document)
-        self.assertEqual(document["publication_schema_version"], "objective-comparison-publication-1.1")
-        self.assertNotIn("preparation_identity", document)
+        self.assertEqual(document["publication_schema_version"], "objective-comparison-publication-1.3")
+        self.assertEqual(document["preparation_identity"]["fingerprint"], preview["preparation_fingerprint"])
         self.assertEqual(self.publication_count(draft_id), 1)
 
         retry_status, _, retry = http_request(

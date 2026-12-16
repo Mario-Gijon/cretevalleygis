@@ -970,6 +970,9 @@ async def publish_issue_preparation(
 
                 solar_snapshots = []
                 preparation_identity = _preparation_identity(computed_fingerprint, fingerprint_body) if payload.criteria else None
+                # Reviewed traditional selections use the same verified policy
+                # contract as solar selections. Unreviewed legacy clients retain 1.1.
+                use_policy_contract = bool(solar_ids or payload.preparation_fingerprint)
                 if solar_ids:
                     solar_snapshots = await _publication_solar_snapshots(
                         connection, payload, comparisons, solar_resolved,
@@ -1010,9 +1013,9 @@ async def publish_issue_preparation(
                         comparison, source, geometry_rows, analyses,
                         solar_analyses=project_solar_snapshots,
                         solar_compatibility=(fingerprint_body["solar_global_compatibility"] if solar_ids else None),
-                        preparation_identity=preparation_identity if solar_ids else None,
+                        preparation_identity=preparation_identity if use_policy_contract else None,
                     )
-                    if not solar_ids:
+                    if not use_policy_contract:
                         document["publication_schema_version"] = "objective-comparison-publication-1.1"
                     _assert_response_size(document)
                     archived_bytes += len(canonical_json_bytes(document))

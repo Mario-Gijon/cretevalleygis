@@ -3179,6 +3179,7 @@ export default function App() {
             issueName={issueAlternatives.context?.issue.name ?? null}
             alternatives={issueAlternatives.alternatives}
             criteria={issueAlternatives.criteria}
+            decisionResult={issueAlternatives.context?.decisionResult}
             status={issueAlternatives.status}
             error={issueAlternatives.error}
             selectedId={issueAlternatives.selectedId}

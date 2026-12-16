@@ -30,6 +30,34 @@ SOLAR_CRITERION_IDS = {
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
+def _decision_result(value: Any) -> dict[str, Any] | None:
+    """Validate the optional, model-independent saved decision view."""
+    if value is None:
+        return None
+
+    def finite_number(number: Any) -> bool:
+        return type(number) in (int, float) and math.isfinite(number)
+
+    if not isinstance(value, dict) or value.get("version") != 1 or not isinstance(value.get("ranking"), list) or not isinstance(value.get("criteria"), list):
+        raise HTTPException(status_code=502, detail="DSS returned an invalid decision result.")
+    ranking = value["ranking"]
+    criteria = value["criteria"]
+    if any(not isinstance(item, dict) or not isinstance(item.get("alternativeId"), str)
+           or not isinstance(item.get("name"), str) or not finite_number(item.get("score"))
+           or type(item.get("rank")) is not int or item["rank"] < 1 for item in ranking):
+        raise HTTPException(status_code=502, detail="DSS returned an invalid decision ranking.")
+    if any(not isinstance(item, dict) or not isinstance(item.get("id"), str)
+           or not isinstance(item.get("name"), str) or item.get("evaluationMode") not in ("objective", "expert")
+           or not finite_number(item.get("weight")) or not 0 <= item["weight"] <= 1
+           or not (item.get("unit") is None or isinstance(item.get("unit"), str)) for item in criteria):
+        raise HTTPException(status_code=502, detail="DSS returned invalid decision criteria.")
+    return {
+        "version": 1,
+        "ranking": [{key: item[key] for key in ("alternativeId", "name", "score", "rank")} for item in ranking],
+        "criteria": [{key: item.get(key) for key in ("id", "name", "type", "evaluationMode", "unit", "weight")} for item in criteria],
+    }
+
+
 async def _dss_issue_context(issue_id: str, actor_id: str) -> dict[str, Any]:
     token = os.environ.get("GIS_SERVICE_TOKEN", "")
     base = os.environ.get("DSS_GIS_ISSUE_CONTEXT_URL", "").rstrip("/")
@@ -367,6 +395,9 @@ async def get_issue_alternatives(issue_id: str, request: Request) -> dict[str, A
         "snapshot": "frozen_issue_sources",
         "terrainModel": "current_cartography",
     }
+    decision_result = _decision_result(context.get("decisionResult"))
+    if decision_result is not None:
+        result["decisionResult"] = decision_result
     encoded = json.dumps(result, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     if len(encoded) > MAX_CONTEXT_BYTES:
         raise HTTPException(status_code=413, detail="The combined issue geometry snapshots are too large to display.")

@@ -4,11 +4,12 @@ import { AlertCircle, Box, Eye, EyeOff, Info, LocateFixed, LoaderCircle, Refresh
 import { InfoTooltip } from "@/components/InfoTooltip";
 import GeoJSON from "ol/format/GeoJSON.js";
 import { formatArea, formatDistance, getGeometryInfo } from "@/lib/geometry-metrics";
-import type { DssIssueAlternative, DssIssueCriterion } from "@/hooks/useDssIssueAlternatives";
+import type { DssDecisionResult, DssIssueAlternative, DssIssueCriterion } from "@/hooks/useDssIssueAlternatives";
 
 type Props = {
   issueId: string;
   issueName: string | null; alternatives: DssIssueAlternative[]; criteria: DssIssueCriterion[];
+  decisionResult?: DssDecisionResult;
   status: "idle" | "loading" | "ready" | "error"; error: string | null;
   selectedId: string | null; visibleIds: Set<string>;
   onSelect: (id: string) => void; onToggleVisibility: (id: string) => void;
@@ -242,7 +243,7 @@ function displayValue(value: number | null, unit: string, status: string) {
 }
 
 export function DssIssueAlternativesPanel(props: Props) {
-  const { issueId, issueName, alternatives, criteria, status, error, selectedId, visibleIds, onSelect, onToggleVisibility, onFocus, onRetry, onOpenModel, onRegisterModelNavigation } = props;
+  const { issueId, issueName, alternatives, criteria, decisionResult, status, error, selectedId, visibleIds, onSelect, onToggleVisibility, onFocus, onRetry, onOpenModel, onRegisterModelNavigation } = props;
   const [detailState, setDetailState] = useState<{ alternativeId: string; status: "loading" } | { alternativeId: string; status: "ready"; data: AlternativeDetails } | { alternativeId: string; status: "error"; message: string } | null>(null);
   const [modelStates, setModelStates] = useState<Record<string, ModelState>>({});
   const detailAbortRef = useRef<AbortController | null>(null);
@@ -372,6 +373,24 @@ export function DssIssueAlternativesPanel(props: Props) {
           </article>;
         })}
       </div>
+      {decisionResult?.version === 1 && <details className="dss-issue-comparison">
+        <summary>Resultado de la decisión <span>{decisionResult.ranking.length}</span></summary>
+        <div className="dss-issue-matrix-wrap"><table className="dss-issue-matrix">
+          <thead><tr><th>Posición</th><th>Alternativa</th><th>Puntuación</th></tr></thead>
+          <tbody>{decisionResult.ranking.map((item) => <tr key={item.alternativeId}>
+            <td>{item.rank}</td><th>{item.name}</th>
+            <td title={String(item.score)}>{new Intl.NumberFormat("es-ES", { maximumFractionDigits: 6 }).format(item.score)}</td>
+          </tr>)}</tbody>
+        </table></div>
+        <div className="dss-issue-matrix-wrap"><table className="dss-issue-matrix">
+          <thead><tr><th>Criterio</th><th>Modalidad</th><th>Peso</th></tr></thead>
+          <tbody>{decisionResult.criteria.map((item) => <tr key={item.id}>
+            <th>{item.name}{item.unit && <small>{item.unit}</small>}</th>
+            <td>{item.evaluationMode === "objective" ? "Objetiva" : "Experta"}</td>
+            <td title={String(item.weight)}>{new Intl.NumberFormat("es-ES", { style: "percent", maximumFractionDigits: 3 }).format(item.weight)}</td>
+          </tr>)}</tbody>
+        </table></div>
+      </details>}
       {criteria.length ? <details className="dss-issue-comparison">
         <summary>Comparar criterios <span>{criteria.length}</span></summary>
         <div className="dss-issue-matrix-wrap"><table className="dss-issue-matrix">

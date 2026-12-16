@@ -131,6 +131,30 @@ class FakeConnection:
 
 
 class DssIssueViewTests(IsolatedAsyncioTestCase):
+    async def test_saved_decision_result_is_optional_and_forwarded_without_expert_data(self) -> None:
+        decision = {
+            "version": 1,
+            "ranking": [{"alternativeId": ALTERNATIVE_ID, "name": "A", "score": 0.75, "rank": 1}],
+            "criteria": [{"id": "criterion", "name": "Area", "type": "benefit",
+                          "evaluationMode": "objective", "unit": "ha", "weight": 1}],
+            "privateEvaluations": {"expert": 0.5},
+        }
+        context = {"issue": {"id": ISSUE_ID, "status": "finished"}, "alternatives": [], "criteria": [],
+                   "decisionResult": decision}
+        with patch.object(dss_issue_view, "_authorized_issue_context", new=AsyncMock(return_value=context)):
+            result = await dss_issue_view.get_issue_alternatives(ISSUE_ID, issue_request())
+        self.assertEqual(result["decisionResult"]["ranking"], decision["ranking"])
+        self.assertEqual(result["decisionResult"]["criteria"], decision["criteria"])
+        self.assertNotIn("privateEvaluations", result["decisionResult"])
+        self.assertIsNone(dss_issue_view._decision_result(None))
+        for invalid in (
+            {**decision, "version": 2},
+            {**decision, "ranking": [{**decision["ranking"][0], "score": float("nan")}]},
+            {**decision, "criteria": [{**decision["criteria"][0], "weight": -1}]},
+        ):
+            with self.assertRaises(HTTPException):
+                dss_issue_view._decision_result(invalid)
+
     async def test_alternative_count_is_bounded_by_payload_size_not_fixed_count(self) -> None:
         geometry_ids = [str(UUID(int=index + 10)) for index in range(101)]
         alternatives = [
