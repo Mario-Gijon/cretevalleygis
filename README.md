@@ -2,19 +2,19 @@
 
 Aplicación cartográfica para dibujar áreas y comparar alternativas sobre el terreno. Desde el mapa se pueden consultar elevaciones y perfiles, analizar pendiente y orientación, calcular estadísticas por zona y combinar geometrías. Las comparaciones publicadas se pueden abrir desde un issue en [Crete Valley DSS](https://github.com/Mario-Gijon/cretevalleydss).
 
-El [frontend](Frontend) usa OpenLayers. El [backend](Backend) ofrece la API de terreno y persistencia, QGIS Server sirve mapas y PostGIS almacena proyectos y geometrías cuando está configurado. QWC2 se conserva como demo de referencia.
+El [frontend](Frontend) usa OpenLayers. El [backend](Backend) ofrece la API de terreno y persistencia, QGIS Server sirve mapas y PostGIS almacena proyectos y geometrías cuando está configurado.
 
 ## Arranque local
 
 Requiere Git, Docker y el complemento Compose.
 
 ```bash
-git clone --recurse-submodules https://github.com/Mario-Gijon/cretevalleygis.git
+git clone https://github.com/Mario-Gijon/cretevalleygis.git
 cd cretevalleygis
 cp .env.example .env
 ```
 
-Sustituye los dos valores de ejemplo de `POSTGIS_*_PASSWORD` en `.env` por contraseñas aleatorias distintas. Después ejecuta `docker compose up --build -d`. El mapa está en [localhost:5177](http://localhost:5177) y la [demo de QWC2](http://localhost:5176/?t=qwc_demo) en el puerto 5176.
+Sustituye los dos valores de ejemplo de `POSTGIS_*_PASSWORD` en `.env` por contraseñas aleatorias distintas. Después ejecuta `docker compose up --build -d`. El mapa está en [localhost:5177](http://localhost:5177).
 
 ## Capas e imágenes satelitales
 

@@ -1,6 +1,6 @@
 # Manual de desarrollo de Crete Valley GIS
 
-Entorno local de desarrollo con el frontend OpenLayers, QGIS Server y la demo de referencia QWC2. La imagen oficial de QGIS Server está fijada en `qgis/qgis-server:3.44.16-noble`.
+Entorno local de desarrollo con el frontend OpenLayers y QGIS Server. La imagen oficial de QGIS Server está fijada en `qgis/qgis-server:3.44.16-noble`.
 
 ## Entorno local habitual DSS–GIS
 
@@ -17,7 +17,7 @@ Para comprobaciones manuales utiliza las cuentas de desarrollo existentes. Mant�
 Requiere Git, Docker y Docker Compose.
 
 ```bash
-git clone --recurse-submodules https://github.com/Mario-Gijon/cretevalleygis.git CreteValleyGIS
+git clone https://github.com/Mario-Gijon/cretevalleygis.git CreteValleyGIS
 cd CreteValleyGIS
 cp .env.example .env
 # Edit .env and replace the two POSTGIS_*_PASSWORD examples with different random secrets.
@@ -26,7 +26,7 @@ docker compose up --build -d
 
 Abre el frontend propio en <http://localhost:5177>. QGIS Server se publica localmente en <http://localhost:8085>; el frontend le consulta mediante el proxy del mismo origen `/qgis`. Si QGIS Server no responde, el mapa vuelve a OpenStreetMap y muestra un aviso no bloqueante.
 
-La demo QWC2 permanece disponible en <http://localhost:5176/?t=qwc_demo>. Si solo quieres iniciar el frontend propio y QGIS Server, usa `docker compose up --build -d frontend qgis-server`. Vite conserva hot reload. Para ver los registros de este hito: `docker compose logs -f frontend qgis-server qgis-world-data`. Para detener el entorno: `docker compose down`.
+Si solo quieres iniciar el frontend propio y QGIS Server, usa `docker compose up --build -d frontend qgis-server`. Vite conserva hot reload. Para ver los registros de este hito: `docker compose logs -f frontend qgis-server qgis-world-data`. Para detener el entorno: `docker compose down`.
 
 El contenedor Vite ejecuta con el UID/GID del host para que los archivos de `Frontend/dist` sigan siendo editables. El valor predeterminado es `1000:1000`; si tu usuario usa otros identificadores, define `HOST_UID` y `HOST_GID` en `.env` antes de arrancar Compose.
 
@@ -34,7 +34,7 @@ El contenedor Vite ejecuta con el UID/GID del host para que los archivos de `Fro
 
 El modo de entrega de publicaciones se habilita únicamente en Vite de desarrollo y necesita el puente Docker `cretevalleygis-dss-integration`. Compose crea una red interna (`10.254.241.0/24` por defecto) para que el backend DSS alcance FastAPI; los servicios publicados siguen ligados a `127.0.0.1`. En `.env` se puede ajustar `GIS_INTEGRATION_NETWORK`, `GIS_INTEGRATION_SUBNET` y `DSS_RETURN_URL` (por defecto `http://localhost:5173/dashboard/create`). Mantén ese retorno en loopback. La publicación seleccionada en el panel de comparación vuelve al DSS como una referencia opaca; el backend DSS obtiene los datos a través de `GIS_SERVICE_URL`, sin enviar credenciales en la URL.
 
-Para iniciar el backend GIS y la red de integración sin reiniciar QWC2:
+Para iniciar el backend GIS y la red de integración:
 
 ```bash
 docker compose up --build -d backend
@@ -52,7 +52,7 @@ El servicio `postgis` utiliza la imagen oficial `postgis/postgis:18-3.7`, fijada
 
 Antes del primer arranque, copia `.env.example` a `.env` si todavía no existe y sustituye los dos valores de ejemplo por secretos aleatorios distintos (por ejemplo, genera cada uno con `openssl rand -hex 32`). El archivo `.env` está ignorado por Git y debe permanecer privado. Compose utiliza las variables `POSTGIS_ADMIN_USER`, `POSTGIS_ADMIN_PASSWORD`, `POSTGIS_APP_PASSWORD` y `POSTGIS_DB`. El administrador de inicialización es propietario de la base y no se pasa al backend. Un script de inicialización crea `cretevalleygis_app` sin superusuario, `CREATEDB`, `CREATEROLE`, propiedad de la base ni privilegios `CREATE` en esquemas. Las tablas de negocio se crean mediante migraciones explícitas ejecutadas por separado con el perfil administrativo. La imagen instala `postgis` y `postgis_topology` en la base configurada `cretevalleygis`. Las tablas `spatial_ref_sys`, `topology.layer` y `topology.topology` son metadatos de esas extensiones, no tablas de negocio. El script local solo configura el rol y el acceso. Las variables de inicialización se aplican únicamente cuando el directorio de datos está vacío: cambiarlas después no altera las credenciales que ya guarda PostgreSQL.
 
-El contenedor de base solo pertenece a la red interna `postgis-private`, sin puerto publicado. Su subred local predeterminada es `10.254.240.0/24` (`POSTGIS_NETWORK_SUBNET`); cámbiala en `.env` si se solapa con otra red del equipo. FastAPI conserva la red Compose habitual para QGIS y se conecta además a la red privada mediante `postgis:5432`. El frontend y QWC2 no pertenecen a esa red. La conexión del backend usa exclusivamente el rol de aplicación y Psycopg 3.3.9; PostgreSQL es opcional para el arranque y para las funcionalidades GIS actuales.
+El contenedor de base solo pertenece a la red interna `postgis-private`, sin puerto publicado. Su subred local predeterminada es `10.254.240.0/24` (`POSTGIS_NETWORK_SUBNET`); cámbiala en `.env` si se solapa con otra red del equipo. FastAPI conserva la red Compose habitual para QGIS y se conecta además a la red privada mediante `postgis:5432`. El frontend no pertenece a esa red. La conexión del backend usa exclusivamente el rol de aplicación y Psycopg 3.3.9; PostgreSQL es opcional para el arranque y para las funcionalidades GIS actuales.
 
 ```bash
 docker compose up --build -d postgis backend
@@ -380,7 +380,7 @@ Natural Earth es una cartografía generalizada: este catálogo no contiene calle
 
 ## Licencias
 
-QWC2 conserva su licencia BSD-2-Clause y atribuciones originales en [`upstream/qwc2/LICENSE`](../upstream/qwc2/LICENSE). QGIS Server conserva los avisos de licencia de su imagen oficial. Consulta [TERCEROS.md](../TERCEROS.md) para las licencias y fuentes de software y datos.
+QGIS Server conserva los avisos de licencia de su imagen oficial. Consulta [TERCEROS.md](../TERCEROS.md) para las licencias y fuentes de software y datos.
 
 ## Backend local y preparación bajo demanda
 
