@@ -14,6 +14,7 @@ import type { ImageSourceEvent } from "ol/source/Image.js";
 import TileState from "ol/TileState.js";
 import type DataTileSource from "ol/source/DataTile.js";
 import ImageWMS from "ol/source/ImageWMS.js";
+import { appPath } from "@/lib/app-path";
 import type DataTile from "ol/DataTile.js";
 import type { TileSourceEvent } from "ol/source/Tile.js";
 import OlMap from "ol/Map.js";
@@ -652,7 +653,7 @@ export default function MapView({
     nasaObservationLayer.set("imageryStatus", "loading");
     const naturalEarthAttribution = '<a href="https://www.naturalearthdata.com/" target="_blank" rel="noreferrer">Made with Natural Earth</a>';
     const qgisSource = new ImageWMS({
-      url: "/qgis/ogc/world",
+      url: appPath("/qgis/ogc/world"),
       ratio: 1,
       hidpi: true,
       interpolate: true,
@@ -701,7 +702,7 @@ export default function MapView({
       ]),
     ) as VectorBaseMapLayers;
     const geographicOverlayCompositeSource = new ImageWMS({
-      url: "/qgis/ogc/world",
+      url: appPath("/qgis/ogc/world"),
       ratio: 1,
       hidpi: true,
       interpolate: true,
@@ -724,7 +725,7 @@ export default function MapView({
       Object.entries(GEOGRAPHIC_OVERLAYS).map(([id, overlay]) => [
         id,
         new ImageWMS({
-          url: "/qgis/ogc/world",
+          url: appPath("/qgis/ogc/world"),
           ratio: 1,
           hidpi: true,
           interpolate: true,
@@ -897,7 +898,7 @@ export default function MapView({
         solarImageReceived = false;
         solarViewKey = "";
         const source = new ImageWMS({
-          url: wms.wms_service_url ?? undefined,
+          url: wms.wms_service_url ? appPath(wms.wms_service_url) : undefined,
           ratio: 1,
           hidpi: true,
           interpolate: false,

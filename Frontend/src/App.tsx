@@ -50,6 +50,7 @@ import { DrawingToolbar } from "@/components/DrawingToolbar";
 import { PointInspectorControl } from "@/components/PointInspectorControl";
 import { PlaceSearchControl } from "@/components/PlaceSearchControl";
 import { Button } from "@/components/ui/button";
+import { APP_BASE_PATH } from "@/lib/app-path";
 import { useDrawingTools } from "@/hooks/useDrawingTools";
 import type { DrawnElement } from "@/hooks/useDrawingTools";
 import { useGISProjects } from "@/hooks/useGISProjects";
@@ -2913,7 +2914,7 @@ export default function App() {
       });
       if (!confirmed) { setProjectManagerOpen(true); return; }
     }
-    const destination = new URL("/", window.location.origin);
+    const destination = new URL(APP_BASE_PATH, window.location.origin);
     destination.searchParams.set("dss_issue_id", id);
     destination.searchParams.set("dss_return_view", issueStatus);
     integrationLeavingRef.current = true;

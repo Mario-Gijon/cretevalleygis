@@ -5,6 +5,7 @@ import {
   parseGibsDateCatalog,
 } from "@/lib/nasa-gibs";
 import type { NasaGibsProductId } from "@/lib/nasa-gibs";
+import { appPath } from "@/lib/app-path";
 
 type CachedDates = { expiresAt: number; dates: string[] };
 const dateCache = new Map<NasaGibsProductId, CachedDates>();
@@ -64,9 +65,7 @@ export function useNasaGibsDates(productId: NasaGibsProductId, enabled: boolean)
     setError(false);
     setDateResult({ productId, dates: safeCachedDates });
     const absoluteUrl = buildGibsDescribeDomainsUrl(productId);
-    const url = import.meta.env.DEV
-      ? `/gibs-metadata?${new URL(absoluteUrl).searchParams.toString()}`
-      : absoluteUrl;
+    const url = appPath(`/gibs-metadata?${new URL(absoluteUrl).searchParams.toString()}`);
 
     void fetch(url, { signal: controller.signal, headers: { Accept: "application/xml, text/xml" } })
       .then(async (response) => {

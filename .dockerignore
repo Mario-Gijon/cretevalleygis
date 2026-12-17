@@ -1,0 +1,13 @@
+.git
+**/node_modules
+**/dist
+**/.vite
+**/.DS_Store
+.env
+.env.*
+**/.env
+**/.env.*
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache

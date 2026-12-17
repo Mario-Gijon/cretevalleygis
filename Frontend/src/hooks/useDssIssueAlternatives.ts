@@ -1,4 +1,5 @@
 import { protectedFetch } from "../auth/protectedFetch.ts";
+import { appPath } from "../lib/app-path.ts";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Feature from "ol/Feature.js";
 import type Map from "ol/Map.js";
@@ -123,7 +124,7 @@ export function useDssIssueAlternatives(issueId: string | null) {
     try {
       let response = await getContext();
       if (response.status === 401) {
-        const refreshed = await fetch("/dss-auth/refresh", {
+        const refreshed = await fetch(appPath("/dss-auth/refresh"), {
           credentials: "include", cache: "no-store", signal: controller.signal,
         });
         if (refreshed.ok) response = await getContext();

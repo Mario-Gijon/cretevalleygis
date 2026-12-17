@@ -1,3 +1,5 @@
+import { appPath } from "./app-path.ts";
+
 export type PlaceType = "country" | "capital" | "regional-capital" | "city" | "locality";
 
 export type PlaceSearchResult = {
@@ -80,7 +82,7 @@ function isPlaceSearchResult(value: unknown): value is PlaceSearchResult {
 }
 
 export async function searchPlaces(query: string, signal: AbortSignal): Promise<PlaceSearchResult[]> {
-  const response = await fetch(`/api/search/places?q=${encodeURIComponent(query)}`, {
+  const response = await fetch(appPath(`/api/search/places?q=${encodeURIComponent(query)}`), {
     signal,
     headers: { Accept: "application/json" },
   });

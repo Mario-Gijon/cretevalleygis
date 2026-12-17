@@ -1,0 +1,204 @@
+name: ${GIS_COMPOSE_PROJECT_NAME:-cretevalleygis-production}
+
+services:
+  gis-frontend:
+    build:
+      context: .
+      dockerfile: Frontend/Dockerfile.production
+      args:
+        VITE_BASE_PATH: ${GIS_BASE_PATH:-/gis}/
+        GIS_BASE_PATH: ${GIS_BASE_PATH:-/gis}
+        VITE_DSS_FRONTEND_URL: ${VITE_DSS_FRONTEND_URL:-https://cretevalleydss.ujaen.es}
+        VITE_DSS_RETURN_URL: ${VITE_DSS_RETURN_URL:-https://cretevalleydss.ujaen.es/dashboard/create}
+    expose:
+      - "80"
+    environment:
+      GIS_BASE_PATH: ${GIS_BASE_PATH:-/gis}
+    networks:
+      - gis-app
+      - dss-upstream
+      - dss-edge
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1${GIS_BASE_PATH:-/gis}/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
+    restart: unless-stopped
+
+  gis-api:
+    build:
+      context: .
+      dockerfile: Backend/Dockerfile.production
+    environment:
+      QGIS_PREFIX_PATH: /usr
+      QT_QPA_PLATFORM: offscreen
+      DATABASE_HOST: gis-postgis
+      DATABASE_PORT: "5432"
+      DATABASE_NAME: ${POSTGIS_DB:-cretevalleygis}
+      DATABASE_USER: cretevalleygis_app
+      DATABASE_PASSWORD: ${POSTGIS_APP_PASSWORD:?Set POSTGIS_APP_PASSWORD in the GIS production environment file}
+      TERRAIN_REGION_ROOT: /io/data/terrain/regions
+      SOLAR_PRODUCTS_ROOT: /io/data/solar
+      TERRAIN_SCRIPT_PATH: /io/scripts/prepare-terrain.py
+      TERRAIN_STYLE_REFRESH_SCRIPT_PATH: /io/scripts/refresh-terrain-style.py
+      TERRAIN_MAX_TILES: ${TERRAIN_MAX_TILES:-16}
+      TERRAIN_MAX_SPAN_DEGREES: ${TERRAIN_MAX_SPAN_DEGREES:-4}
+      TERRAIN_MAX_RASTER_PIXELS: ${TERRAIN_MAX_RASTER_PIXELS:-30000000}
+      TERRAIN_JOB_TIMEOUT_SECONDS: ${TERRAIN_JOB_TIMEOUT_SECONDS:-1800}
+      TERRAIN_STYLE_REFRESH_TIMEOUT_SECONDS: ${TERRAIN_STYLE_REFRESH_TIMEOUT_SECONDS:-120}
+      PUBLIC_QGIS_WMS_URL: ${GIS_BASE_PATH:-/gis}/qgis/ogc/world
+      GIS_FRONTEND_ORIGIN: ${GIS_FRONTEND_ORIGIN:?Set GIS_FRONTEND_ORIGIN in the GIS production environment file}
+      DSS_JWT_SECRET: ${DSS_JWT_SECRET:?Set the DSS production JWT secret in the GIS production environment file}
+      GIS_SERVICE_TOKEN: ${GIS_SERVICE_TOKEN:?Set the shared GIS service token in the GIS production environment file}
+      DSS_AUTH_SERVICE_URL: http://backend:5000/api/auth/gis/users
+      DSS_AUTH_SESSION_URL: http://backend:5000/api/auth/gis/sessions
+      DSS_GIS_ISSUE_CONTEXT_URL: http://backend:5000/api/auth/gis/issues
+    volumes:
+      - gis-world-data:/io/data
+    depends_on:
+      gis-db-migrate:
+        condition: service_completed_successfully
+      gis-qgis-world-data:
+        condition: service_completed_successfully
+      gis-qgis-server:
+        condition: service_healthy
+      gis-postgis:
+        condition: service_healthy
+    networks:
+      gis-app: {}
+      gis-db-private: {}
+      gis-egress: {}
+      dss-upstream:
+        aliases:
+          - gis-backend
+    cpus: "1.0"
+    mem_limit: 768m
+    healthcheck:
+      test:
+        - CMD
+        - /opt/backend-venv/bin/python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7200/health', timeout=2)"
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
+  gis-db-migrate:
+    build:
+      context: .
+      dockerfile: Backend/Dockerfile.production
+    entrypoint: ["/opt/backend-venv/bin/alembic", "-c", "/app/alembic.ini"]
+    command: ["upgrade", "head"]
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      MIGRATIONS_DATABASE_HOST: gis-postgis
+      MIGRATIONS_DATABASE_PORT: "5432"
+      MIGRATIONS_DATABASE_NAME: ${POSTGIS_DB:-cretevalleygis}
+      MIGRATIONS_DATABASE_USER: ${POSTGIS_ADMIN_USER:-cretevalleygis_admin}
+      MIGRATIONS_DATABASE_PASSWORD: ${POSTGIS_ADMIN_PASSWORD:?Set POSTGIS_ADMIN_PASSWORD in the GIS production environment file}
+    depends_on:
+      gis-postgis:
+        condition: service_healthy
+    networks:
+      - gis-db-private
+    cpus: "1.0"
+    mem_limit: 512m
+    restart: "no"
+
+  gis-postgis:
+    build:
+      context: .
+      dockerfile: PostGIS/Dockerfile.production
+    environment:
+      POSTGRES_DB: ${POSTGIS_DB:-cretevalleygis}
+      POSTGRES_USER: ${POSTGIS_ADMIN_USER:-cretevalleygis_admin}
+      POSTGRES_PASSWORD: ${POSTGIS_ADMIN_PASSWORD:?Set POSTGIS_ADMIN_PASSWORD in the GIS production environment file}
+      POSTGIS_APP_PASSWORD: ${POSTGIS_APP_PASSWORD:?Set POSTGIS_APP_PASSWORD in the GIS production environment file}
+      PGDATA: /var/lib/postgresql/18/docker
+    volumes:
+      - gis-postgis-data:/var/lib/postgresql
+      - ./PostGIS/initdb/10-create-application-role.sh:/docker-entrypoint-initdb.d/20-create-application-role.sh:ro
+    networks:
+      - gis-db-private
+    cpus: "2.0"
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
+  gis-qgis-world-data:
+    build:
+      context: .
+      dockerfile: Backend/Dockerfile.production
+    entrypoint: ["/bin/bash", "/io/scripts/prepare-production-world.sh"]
+    environment:
+      QT_QPA_PLATFORM: offscreen
+      QGIS_PREFIX_PATH: /usr
+    volumes:
+      - gis-world-data:/io/data
+    networks:
+      - gis-app
+      - gis-egress
+    cpus: "1.0"
+    mem_limit: 1g
+    restart: "no"
+
+  gis-qgis-server:
+    build:
+      context: .
+      dockerfile: QGIS/Dockerfile.production
+    expose:
+      - "80"
+    volumes:
+      - gis-world-data:/io/data:ro
+    depends_on:
+      gis-qgis-world-data:
+        condition: service_completed_successfully
+    networks:
+      - gis-app
+    cpus: ${QGIS_SERVER_CPUS:-1.0}
+    mem_limit: ${QGIS_SERVER_MEMORY:-1g}
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/python3
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1/ogc/world?SERVICE=WMS&REQUEST=GetCapabilities', timeout=5)"
+      interval: 20s
+      timeout: 8s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+volumes:
+  gis-world-data:
+  gis-postgis-data:
+
+networks:
+  gis-app:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${GIS_APP_NETWORK_SUBNET:-10.254.247.0/24}
+  gis-db-private:
+    internal: true
+    ipam:
+      config:
+        - subnet: ${GIS_POSTGIS_NETWORK_SUBNET:-10.254.243.0/24}
+  gis-egress:
+    ipam:
+      config:
+        - subnet: ${GIS_EGRESS_NETWORK_SUBNET:-10.254.248.0/24}
+  dss-edge:
+    external: true
+    name: ${GIS_DSS_EDGE_NETWORK:-cretevalleydss-production_frontend-edge}
+  dss-upstream:
+    external: true
+    name: ${GIS_DSS_AUTH_NETWORK:-cretevalleydss-production_dss-gis-upstream}

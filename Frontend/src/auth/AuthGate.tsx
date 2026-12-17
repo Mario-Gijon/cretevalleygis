@@ -6,6 +6,7 @@ import { buildLoginUrl, clearLoginRedirect, configuredDssLocation, readGisLocati
 import { establishSession, SessionCheckError, validateDraftHandoff } from "./session";
 import { getSharedIssueDraft, IssueDraftApiError } from "@/lib/issue-drafts-api";
 import { invalidateProtectedRequests, watchUnauthorized } from "./protectedFetch";
+import { APP_BASE_PATH, appPath } from "../lib/app-path.ts";
 
 type Status = "loading" | "ready" | "login" | "denied" | "error" | "context";
 const DSS_RETURN_URL = configuredDssLocation(import.meta.env.VITE_DSS_RETURN_URL, "/dashboard/create");
@@ -14,7 +15,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [location] = useState(() => {
     const source = new URL(window.location.href);
     const handoff = window.history.state?.dssHandoff;
-    if (source.pathname === "/" && !source.search && !source.hash && typeof handoff === "string") {
+    if ((source.pathname === APP_BASE_PATH || source.pathname === APP_BASE_PATH.slice(0, -1))
+      && !source.search && !source.hash && typeof handoff === "string") {
       source.searchParams.set("dss_state", handoff);
     }
     return readGisLocation(source);
@@ -58,7 +60,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
       if (controller.signal.aborted) return;
       setUser(current);
       setStatus("ready");
-      if (location.state) window.history.replaceState({ dssHandoff: location.state }, "", "/");
+      if (location.state) window.history.replaceState({ dssHandoff: location.state }, "", APP_BASE_PATH);
     } catch (error) {
       if (controller.signal.aborted) return;
       invalidateProtectedRequests();
@@ -107,10 +109,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
     setUser(null);
     setStatus("loading");
     try {
-      const response = await fetch("/dss-auth/logout", { method: "POST", credentials: "same-origin", cache: "no-store" });
+      const response = await fetch(appPath("/dss-auth/logout"), { method: "POST", credentials: "same-origin", cache: "no-store" });
       if (!response.ok) throw new Error("Logout unavailable");
       clearLoginRedirect();
-      window.location.replace(login ? new URL("/login", login) : "/");
+      window.location.replace(login ? new URL("/login", login) : APP_BASE_PATH);
     } catch {
       logoutFailed.current = true;
       setStatus("error");
@@ -143,7 +145,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         {status === "context" && <>
           <p role="alert">El enlace no es válido, ha caducado o no pertenece a esta cuenta.</p>
           <Button asChild><a href={DSS_RETURN_URL?.toString() ?? "/"}>Volver a un espacio seguro</a></Button>
-          <a href="/">Abrir GIS</a>
+          <a href={APP_BASE_PATH}>Abrir GIS</a>
         </>}
         {status === "error" && <p role="alert">{logoutFailed.current ? "No se pudo cerrar la sesión en el DSS." : "Comprueba la conexión o vuelve a intentarlo en unos instantes."}</p>}
         {(status === "error" || status === "denied") && <Button variant="ghost" size="small" onClick={() => {

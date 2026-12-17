@@ -16,6 +16,12 @@ cp .env.example .env
 
 Sustituye los dos valores de ejemplo de `POSTGIS_*_PASSWORD` en `.env` por contraseñas aleatorias distintas. Después ejecuta `docker compose up --build -d`. El mapa está en [localhost:5177](http://localhost:5177).
 
+## Arquitectura de producción
+
+`compose.production.yaml` construye un frontend estático con Nginx, una API GIS con QGIS, QGIS Server, PostgreSQL/PostGIS y las tareas de migración e inicialización cartográfica. El GIS no publica puertos: el Nginx del DSS reenvía `/gis/` por `cretevalleydss-production_frontend-edge`. La API, QGIS, autenticación DSS, NASA GIBS y PNOA se enrutan desde el Nginx GIS. La inicialización conserva la cobertura global Natural Earth y ETOPO y descarga los productos PVGIS fijados en su volumen cartográfico; el DEM Copernicus regional se prepara por área bajo demanda.
+
+La composición requiere que el DSS productivo haya creado las redes `cretevalleydss-production_frontend-edge` y `cretevalleydss-production_dss-gis-upstream`. El valor de `GIS_BASE_PATH` debe coincidir con la ruta GIS del Nginx DSS (`/gis` por defecto). La configuración deja las llamadas DSS y el servicio GIS protegidos por sus secretos; la validación completa de esa integración productiva sigue en el siguiente hito. No se debe ejecutar esta composición contra los volúmenes del entorno local.
+
 ## Capas e imágenes satelitales
 
 El panel **Capas** distingue mapas base, capas visuales, información geográfica y capas activas reordenables. NASA VIIRS y MODIS permiten consultar fechas disponibles por producto y cambiar entre días publicados sin mezclar observaciones ni rellenar huecos. En España, el modo automático selecciona PNOA a escalas cercanas y usa Sentinel-2 Cloudless global como cobertura visual alternativa; durante el cambio conserva la imagen anterior hasta que la nueva está disponible. Las imágenes RGB son para exploración, no sustituyen bandas originales para análisis. La fuente efectiva, fecha, resolución y atribución aparecen en la interfaz.
@@ -27,6 +33,7 @@ Consulta [la guía detallada de capas](docs/manual-desarrollo.md#catálogo-de-ca
 ## Guías
 
 - [Entorno local e integración con DSS](docs/manual-desarrollo.md#entorno-local-habitual-dssgis)
+- [Despliegue DEPLOY.02 y validaciones](docs/DEPLOY.02.md)
 - [PostGIS y persistencia de proyectos](docs/manual-desarrollo.md#postgresql-y-postgis-local)
 - [Análisis de terreno desde el mapa](docs/manual-desarrollo.md#análisis-desde-la-interfaz-gis)
 - [Diseño de integración](DESIGN.md) y [componentes de terceros](TERCEROS.md)

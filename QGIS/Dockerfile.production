@@ -1,0 +1,8 @@
+FROM qgis/qgis-server:3.44.16-noble@sha256:4d23c1ee7e885567f0236a42a707b1114902d0a2cb3224d83d7e078d8d68e86f
+
+# Keep runtime packages on available security updates. Kernel headers are not
+# needed to run QGIS Server and otherwise dominate its container scan results.
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && apt-get purge -y --no-auto-remove linux-libc-dev \
+    && rm -rf /var/lib/apt/lists/*

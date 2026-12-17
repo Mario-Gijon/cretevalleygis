@@ -4,6 +4,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { AlertCircle, ArrowLeft, ArrowRight, ArrowUp, Compass, LoaderCircle, Mountain, RefreshCw, RotateCcw, X } from "lucide-react";
 import { formatArea } from "@/lib/geometry-metrics";
+import { appPath } from "@/lib/app-path";
 import { booleanPreferenceOrDefault, isBoundedPreferenceNumber, numberPreferenceOrDefault } from "@/lib/display-preferences";
 import {
   buildTerrainMesh,
@@ -1357,7 +1358,7 @@ export default function IsolatedTerrainView({ areaName, areaAreaM2, analysisId, 
         id: "solar",
         opacity: textureState.solarOpacity,
         productId: solarProduct.id,
-        serviceUrl: solarProduct.cartographic.wms_service_url,
+        serviceUrl: appPath(solarProduct.cartographic.wms_service_url),
         layerName: solarProduct.cartographic.wms_layer_name,
         title: solarProduct.title,
         attribution: solarProduct.attribution,

@@ -4,6 +4,7 @@ import { buildGibsTileUrls, loadNasaGibsTileBlob, NasaGibsHttpError, NASA_GIBS_P
 import { terrainGridFrame, type TerrainMeshData } from "@/lib/terrain-model-mesh";
 import type { TerrainModelResponse } from "@/lib/terrain-model";
 import { inverseUtmToWgs84, wgs84ToWebMercator } from "@/lib/terrain-coordinate-projection";
+import { appPath } from "@/lib/app-path";
 
 const WEB_MERCATOR_LIMIT = 20_037_508.342789244;
 const MAX_TEXTURE_TILES = 16;
@@ -262,7 +263,7 @@ export async function buildTerrainMapTexture(
       raster = { canvas: await wmsCanvas(request.serviceUrl, [request.layerName], extent, signal), extent, partialCoverage: false, coverageVerified: true };
     } else {
       raster = {
-        canvas: await wmsCanvas("/qgis/ogc/world", [...GEOGRAPHIC_OVERLAYS[request.overlay].layers], extent, signal),
+        canvas: await wmsCanvas(appPath("/qgis/ogc/world"), [...GEOGRAPHIC_OVERLAYS[request.overlay].layers], extent, signal),
         extent,
         partialCoverage: false,
         coverageVerified: true,

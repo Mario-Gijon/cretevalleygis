@@ -1,3 +1,5 @@
+import { appPath } from "./app-path.ts";
+
 export const BASE_MAP_WMS_LAYERS = [
   "land_110m",
   "land_50m",
@@ -106,7 +108,7 @@ export const HIGH_RESOLUTION_IMAGERY = {
     period: "La fecha varía por hoja; consultar el producto oficial",
     license: "CC BY 4.0 · scne.es",
     attribution: '<a href="https://pnoa.ign.es/" target="_blank" rel="noreferrer">PNOA Máxima Actualidad · CC BY 4.0 scne.es</a>',
-    url: "/pnoa/wms-inspire/pnoa-ma",
+    url: appPath("/pnoa/wms-inspire/pnoa-ma"),
     layer: "OI.OrthoimageCoverage",
     maxZoom: 19,
   },

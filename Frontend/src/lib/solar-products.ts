@@ -1,3 +1,5 @@
+import { appPath } from "./app-path.ts";
+
 export type SolarSource = "ERA5" | "SARAH3";
 export type SolarPlane = "horizontal" | "optimal_surface_tilt";
 export type SolarAvailabilityState =
@@ -349,7 +351,7 @@ export function buildSolarWmsTileTemplate(product: SolarProduct, baseUrl: string
   const { available, eligible, wms_layer_name: layerName, wms_service_url: serviceUrl } = product.cartographic;
   if (!available || !eligible || !layerName || !serviceUrl) return null;
 
-  const url = new URL(serviceUrl, baseUrl);
+  const url = new URL(appPath(serviceUrl), baseUrl);
   const parameters = url.searchParams;
   parameters.set("SERVICE", "WMS");
   parameters.set("VERSION", "1.1.1");

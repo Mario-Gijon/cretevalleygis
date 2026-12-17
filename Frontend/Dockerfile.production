@@ -1,0 +1,28 @@
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS build
+
+WORKDIR /app
+
+COPY Frontend/package.json Frontend/package-lock.json ./
+RUN npm ci
+
+COPY Frontend/ .
+
+ARG VITE_BASE_PATH=/gis/
+ARG VITE_DSS_FRONTEND_URL=https://cretevalleydss.ujaen.es
+ARG VITE_DSS_RETURN_URL=https://cretevalleydss.ujaen.es/dashboard/create
+ENV VITE_BASE_PATH=${VITE_BASE_PATH} \
+    VITE_DSS_FRONTEND_URL=${VITE_DSS_FRONTEND_URL} \
+    VITE_DSS_RETURN_URL=${VITE_DSS_RETURN_URL}
+
+RUN npm run build
+
+FROM nginx:stable-alpine3.24@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+
+RUN apk upgrade --no-cache
+
+ARG GIS_BASE_PATH=/gis
+ENV GIS_BASE_PATH=${GIS_BASE_PATH}
+COPY Frontend/nginx/default.conf.template /etc/nginx/templates/default.conf.template
+COPY --from=build /app/dist /usr/share/nginx/html
+
+EXPOSE 80

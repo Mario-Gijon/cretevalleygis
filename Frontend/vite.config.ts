@@ -7,6 +7,7 @@ import { defineConfig } from "vite";
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
+  base: process.env.VITE_BASE_PATH ?? "/",
   plugins: [react(), tailwindcss()],
   cacheDir: process.env.VITE_CACHE_DIR ?? path.resolve(projectRoot, ".vite"),
   resolve: {

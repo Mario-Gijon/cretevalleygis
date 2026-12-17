@@ -1,4 +1,5 @@
 import type { GISSessionUser } from "./GISSessionContext";
+import { appPath } from "../lib/app-path.ts";
 
 export class SessionCheckError extends Error {
   readonly status: number;
@@ -10,7 +11,7 @@ export class SessionCheckError extends Error {
 }
 
 async function check(path: string, signal: AbortSignal, init?: RequestInit): Promise<Response> {
-  const response = await fetch(path, { ...init, credentials: "same-origin", cache: "no-store", signal });
+  const response = await fetch(appPath(path), { ...init, credentials: "same-origin", cache: "no-store", signal });
   if (!response.ok) throw new SessionCheckError(response.status);
   return response;
 }

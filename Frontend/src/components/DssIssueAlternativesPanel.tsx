@@ -1,4 +1,5 @@
 import { protectedFetch } from "../auth/protectedFetch.ts";
+import { appPath } from "@/lib/app-path";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Box, Eye, EyeOff, Info, LocateFixed, LoaderCircle, RefreshCw, X } from "lucide-react";
 import { InfoTooltip } from "@/components/InfoTooltip";
@@ -153,7 +154,7 @@ async function issueFetch(url: string, init: RequestInit, signal: AbortSignal): 
   const request = () => protectedFetch(url, { ...init, credentials: "include", cache: "no-store", signal });
   let response = await request();
   if (response.status === 401) {
-    const refreshed = await fetch("/dss-auth/refresh", { credentials: "include", cache: "no-store", signal });
+    const refreshed = await fetch(appPath("/dss-auth/refresh"), { credentials: "include", cache: "no-store", signal });
     if (refreshed.ok) response = await request();
   }
   return response;
