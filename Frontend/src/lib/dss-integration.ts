@@ -24,10 +24,12 @@ export function buildDssIssueReturnUrl(
   returnView: string | null | undefined,
   returnTab?: number,
 ): URL | null {
-  if (!dssReturnUrl) return null;
+  const configured = configuredDssLocation(import.meta.env.VITE_DSS_RETURN_URL, "/dashboard/create");
+  if (!dssReturnUrl || !configured) return null;
   try {
     const url = new URL(dssReturnUrl);
-    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null;
+    if (url.origin !== configured.origin || url.pathname !== configured.pathname
+      || url.username || url.password || url.search || url.hash) return null;
     const view = returnView === "finished" ? "finished" : "active";
     url.pathname = `/dashboard/${view}`;
     url.search = "";

@@ -51,6 +51,7 @@ services:
       GIS_FRONTEND_ORIGIN: ${GIS_FRONTEND_ORIGIN:?Set GIS_FRONTEND_ORIGIN in the GIS production environment file}
       DSS_JWT_SECRET: ${DSS_JWT_SECRET:?Set the DSS production JWT secret in the GIS production environment file}
       GIS_SERVICE_TOKEN: ${GIS_SERVICE_TOKEN:?Set the shared GIS service token in the GIS production environment file}
+      FORWARDED_ALLOW_IPS: ${GIS_APP_NETWORK_SUBNET:-10.254.247.0/24}
       DSS_AUTH_SERVICE_URL: http://backend:5000/api/auth/gis/users
       DSS_AUTH_SESSION_URL: http://backend:5000/api/auth/gis/sessions
       DSS_GIS_ISSUE_CONTEXT_URL: http://backend:5000/api/auth/gis/issues

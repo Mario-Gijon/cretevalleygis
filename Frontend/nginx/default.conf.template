@@ -19,7 +19,9 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 1860s;
+        proxy_send_timeout 1860s;
+        send_timeout 1860s;
     }
 
     location ~ ^${GIS_BASE_PATH}/qgis(/.*)$ {
@@ -31,7 +33,19 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
-        proxy_read_timeout 300s;
+        proxy_read_timeout 1860s;
+        proxy_send_timeout 1860s;
+        send_timeout 1860s;
+    }
+
+    # These backend routes require the private GIS service token and must only
+    # be reached directly over the DSS/GIS internal Docker network.
+    location ~ ^${GIS_BASE_PATH}/dss-auth/gis/(users|sessions)(/|$) {
+        return 404;
+    }
+
+    location ~ ^${GIS_BASE_PATH}/dss-auth/gis/issues/[^/]+/alternatives/?$ {
+        return 404;
     }
 
     location ~ ^${GIS_BASE_PATH}/dss-auth(/.*)$ {
@@ -43,7 +57,9 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
-        proxy_read_timeout 60s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
+        send_timeout 300s;
     }
 
     location = ${GIS_BASE_PATH}/gibs-metadata {
