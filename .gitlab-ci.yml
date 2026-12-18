@@ -1,0 +1,34 @@
+stages:
+  - deploy
+
+deploy_gis_desarrollo:
+  stage: deploy
+  timeout: 240m
+  interruptible: false
+  allow_failure: false
+  resource_group: cretevalleygis-desarrollo
+  environment:
+    name: desarrollo
+    deployment_tier: development
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "desarrollo" && $CI_COMMIT_REF_PROTECTED == "true"'
+      when: on_success
+    - when: never
+  script:
+    - bash scripts/ci-deploy.sh desarrollo
+
+deploy_gis_production:
+  stage: deploy
+  timeout: 240m
+  interruptible: false
+  allow_failure: false
+  resource_group: cretevalleygis-production
+  environment:
+    name: production
+    deployment_tier: production
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main" && $CI_COMMIT_REF_PROTECTED == "true"'
+      when: on_success
+    - when: never
+  script:
+    - bash scripts/ci-deploy.sh production

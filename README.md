@@ -33,6 +33,7 @@ Consulta [la guía detallada de capas](docs/manual-desarrollo.md#catálogo-de-ca
 ## Guías
 
 - [Entorno local e integración con DSS](docs/manual-desarrollo.md#entorno-local-habitual-dssgis)
+- [Preparación de GitLab CI/CD DEPLOY.04](docs/DEPLOY.04.md)
 - [Despliegue DEPLOY.02 y validaciones](docs/DEPLOY.02.md)
 - [PostGIS y persistencia de proyectos](docs/manual-desarrollo.md#postgresql-y-postgis-local)
 - [Análisis de terreno desde el mapa](docs/manual-desarrollo.md#análisis-desde-la-interfaz-gis)

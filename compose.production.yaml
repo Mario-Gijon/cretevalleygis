@@ -1,7 +1,8 @@
-name: ${GIS_COMPOSE_PROJECT_NAME:-cretevalleygis-production}
+name: ${GIS_COMPOSE_PROJECT_NAME:?GIS_COMPOSE_PROJECT_NAME is required}
 
 services:
   gis-frontend:
+    image: local/cretevalleygis-${GIS_DEPLOY_ENV:?GIS_DEPLOY_ENV is required}/gis-frontend:${GIS_IMAGE_TAG:?GIS_IMAGE_TAG is required}
     build:
       context: .
       dockerfile: Frontend/Dockerfile.production
@@ -27,6 +28,7 @@ services:
     restart: unless-stopped
 
   gis-api:
+    image: local/cretevalleygis-${GIS_DEPLOY_ENV:?GIS_DEPLOY_ENV is required}/gis-api:${GIS_IMAGE_TAG:?GIS_IMAGE_TAG is required}
     build:
       context: .
       dockerfile: Backend/Dockerfile.production
@@ -88,6 +90,7 @@ services:
     restart: unless-stopped
 
   gis-db-migrate:
+    image: local/cretevalleygis-${GIS_DEPLOY_ENV:?GIS_DEPLOY_ENV is required}/gis-db-migrate:${GIS_IMAGE_TAG:?GIS_IMAGE_TAG is required}
     build:
       context: .
       dockerfile: Backend/Dockerfile.production
@@ -110,6 +113,7 @@ services:
     restart: "no"
 
   gis-postgis:
+    image: local/cretevalleygis-${GIS_DEPLOY_ENV:?GIS_DEPLOY_ENV is required}/gis-postgis:${GIS_IMAGE_TAG:?GIS_IMAGE_TAG is required}
     build:
       context: .
       dockerfile: PostGIS/Dockerfile.production
@@ -135,6 +139,7 @@ services:
     restart: unless-stopped
 
   gis-qgis-world-data:
+    image: local/cretevalleygis-${GIS_DEPLOY_ENV:?GIS_DEPLOY_ENV is required}/gis-qgis-world-data:${GIS_IMAGE_TAG:?GIS_IMAGE_TAG is required}
     build:
       context: .
       dockerfile: Backend/Dockerfile.production
@@ -152,6 +157,7 @@ services:
     restart: "no"
 
   gis-qgis-server:
+    image: local/cretevalleygis-${GIS_DEPLOY_ENV:?GIS_DEPLOY_ENV is required}/gis-qgis-server:${GIS_IMAGE_TAG:?GIS_IMAGE_TAG is required}
     build:
       context: .
       dockerfile: QGIS/Dockerfile.production
@@ -187,19 +193,19 @@ networks:
     internal: true
     ipam:
       config:
-        - subnet: ${GIS_APP_NETWORK_SUBNET:-10.254.247.0/24}
+        - subnet: ${GIS_APP_NETWORK_SUBNET:?Set a unique GIS_APP_NETWORK_SUBNET per environment}
   gis-db-private:
     internal: true
     ipam:
       config:
-        - subnet: ${GIS_POSTGIS_NETWORK_SUBNET:-10.254.243.0/24}
+        - subnet: ${GIS_POSTGIS_NETWORK_SUBNET:?Set a unique GIS_POSTGIS_NETWORK_SUBNET per environment}
   gis-egress:
     ipam:
       config:
-        - subnet: ${GIS_EGRESS_NETWORK_SUBNET:-10.254.248.0/24}
+        - subnet: ${GIS_EGRESS_NETWORK_SUBNET:?Set a unique GIS_EGRESS_NETWORK_SUBNET per environment}
   dss-edge:
     external: true
-    name: ${GIS_DSS_EDGE_NETWORK:-cretevalleydss-production_frontend-edge}
+    name: ${GIS_DSS_EDGE_NETWORK:?Set the DSS edge network for this environment}
   dss-upstream:
     external: true
-    name: ${GIS_DSS_AUTH_NETWORK:-cretevalleydss-production_dss-gis-upstream}
+    name: ${GIS_DSS_AUTH_NETWORK:?Set the DSS GIS authentication network for this environment}
